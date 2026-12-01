@@ -518,6 +518,8 @@ final class NextcloudApiUsage {
      * @var array<string, string> "Class::method" => the call it really is
      */
     public const NAME_CLASHES = [
+        'OC\\Files\\Node\\File::getData' => 'OCP\\AppFramework\\Http\\DataResponse::getData, in Forms and Deck readers',
+        'OC\\Files\\Node\\File::getLastActivity' => 'OCA\\Talk\\Room::getLastActivity, in the Talk conversation reader',
         'OCA\\Files_Versions\\Versions\\VersionManager::__construct' => 'Only inspected as a resolved IVersionManager service; constructor calls belong to application classes.',
         'OCA\\Deck\\Db\\Card::setColor' => 'OCA\\Mail\\Db\\Tag::setColor, in Modules/Mail/Integration/MailTagGateway',
         'OCA\\Talk\\Room::getAttributes' => 'OCP\\Share\\IShare::getAttributes, in Modules/Files/Sharing/ShareAccess',

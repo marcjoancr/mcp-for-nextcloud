@@ -97,6 +97,14 @@ During pre-version harness qualification only, the explicit environment variable
 validation must omit it and repeat every cell. Filtered diagnostic PHPUnit runs
 (`MCP_IT_PHPUNIT_ARGS`) also do not count as full-cell evidence.
 
+To exercise the binary upload boundary with the real Redis locking provider in
+a disposable Nextcloud 35 instance, run the focused MariaDB cell:
+
+```bash
+MCP_IT_REDIS_LOCKING=1 MCP_IT_PHPUNIT_ARGS='--filter BinaryUploadTest' \
+  composer --working-dir=mcp test:integration -- 35 mariadb fresh
+```
+
 See [testing](../../../docs/en/development/testing.md) for the validation layers
 and [upgrade and recovery](../../../docs/en/installation.md#upgrade-and-recovery)
 for coordinated restoration and credential invalidation. Record the exact source,

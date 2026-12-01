@@ -64,8 +64,9 @@ originating account and connection. A file already at the destination is refused
 including an empty file. The receipt includes the destination path, size, ETag and
 native Files ID. The session expires one hour after initialization. Nextcloud's
 background job removes expired staging data.
-Publication uses Nextcloud's qualified database locking setup and renames the
-verified file within the destination mount.
+Publication renames the verified file within the destination mount under
+Nextcloud's default database locking or Redis locking on Nextcloud 35.
+The binary tools require file locking on both paths.
 
 Send standard padded Base64 generated from the original bytes. Base64 adds about
 one third to the payload size. Chunking keeps each MCP request within the body limit.
