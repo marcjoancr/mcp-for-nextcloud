@@ -18,7 +18,7 @@ foreach ($pins as $major => $sources) {
     $destination = __DIR__ . '/' . $major . '.php';
     $fixture = require $destination;
     $parser = new SourceParser($tree);
-    foreach (['OCA\\Files\\Event\\LoadAdditionalScriptsEvent', 'OCP\\AppFramework\\Http\\DataResponse', 'OCP\\FilesMetadata\\Exceptions\\FilesMetadataNotFoundException', 'OCP\\SystemTag\\TagAlreadyExistsException'] as $class) {
+    foreach (['OCA\\Files\\Event\\LoadAdditionalScriptsEvent', 'OCP\\AppFramework\\Http\\DataResponse', 'OCP\\FilesMetadata\\Exceptions\\FilesMetadataNotFoundException', 'OCP\\SystemTag\\TagAlreadyExistsException', 'OCP\\Files\\Storage\\ILockingStorage'] as $class) {
         $fixture['classes'][$class] = $parser->surface($class) ?? throw new RuntimeException('Missing pinned class: ' . $class);
     }
     $header = explode('return [', file_get_contents($destination), 2)[0];

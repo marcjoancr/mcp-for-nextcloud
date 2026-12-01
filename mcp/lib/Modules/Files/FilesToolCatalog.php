@@ -38,6 +38,12 @@ use OCA\Mcp\Modules\Files\Tools\ListTags;
 use OCA\Mcp\Modules\Files\Tools\CreateTag;
 use OCA\Mcp\Modules\Files\Tools\SetFileTags;
 use OCA\Mcp\Modules\Files\Tools\CreateUploadLink;
+use OCA\Mcp\Modules\Files\Tools\UploadBinaryFile;
+use OCA\Mcp\Modules\Files\Tools\InitUploadTransfer;
+use OCA\Mcp\Modules\Files\Tools\AppendUploadChunk;
+use OCA\Mcp\Modules\Files\Tools\CheckUploadStatus;
+use OCA\Mcp\Modules\Files\Tools\CompleteUploadTransfer;
+use OCA\Mcp\Modules\Files\Tools\AbortUploadTransfer;
 
 /** Explicit metadata only: no service lookup or tool construction during discovery. */
 final class FilesToolCatalog {
@@ -73,6 +79,12 @@ final class FilesToolCatalog {
             UnshareFile::class,
             UploadFile::class,
             CreateFile::class,
+            UploadBinaryFile::class,
+            InitUploadTransfer::class,
+            AppendUploadChunk::class,
+            CheckUploadStatus::class,
+            CompleteUploadTransfer::class,
+            AbortUploadTransfer::class,
         ];
     }
 

@@ -11,6 +11,8 @@ use PHPUnit\Framework\TestCase;
 final class FileWritePolicySinksTest extends TestCase {
     private const SINKS = [
         'Modules/Files/Creation/FileCreation.php' => ['newFile' => 1, 'putContent' => 1],
+        'Modules/Files/Upload/UploadDestination.php' => ['newFile' => 1, 'move' => 1],
+        'Modules/Files/Upload/UploadSpool.php' => ['newFile' => 1],
         'Modules/Files/Editing/ContentWriter.php' => ['putContent' => 1],
         'Modules/Files/Editing/FileBackup.php' => ['copy' => 2],
         'Modules/Files/Editing/FileBackupCopy.php' => ['newFile' => 1, 'putContent' => 1],
@@ -58,6 +60,11 @@ final class FileWritePolicySinksTest extends TestCase {
             $source = file_get_contents($lib . $file);
             if (in_array($file, ['Modules/Files/Editing/FileBackup.php', 'Modules/Files/Editing/FileBackupCopy.php', 'Modules/Contacts/Deletion/ContactBackup.php'], true)) {
                 self::assertStringNotContainsString('FileTypeGuard', $source, 'Mandatory internal backups must remain available.');
+            } elseif (str_ends_with($file, '/UploadSpool.php')) {
+                self::assertStringContainsString('private IAppData', $source, 'Transfer chunks are private app data.');
+            } elseif (str_ends_with($file, '/UploadDestination.php')) {
+                self::assertStringContainsString('$this->fileTypes->writeName', $source);
+                self::assertStringContainsString('$storage->acquireLock', $source);
             } elseif (str_contains($file, '/Tools/')) {
                 self::assertStringContainsString('$this->operation->', $source);
             } elseif (isset($methods['move']) && !str_contains($file, '/Notes/')) {

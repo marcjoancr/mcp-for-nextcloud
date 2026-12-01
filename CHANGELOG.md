@@ -2,6 +2,12 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.14.0
+
+- Transfer binary files directly through MCP with inline and resumable uploads.
+- Verify size and SHA-256 before atomic publication. Preserve native permissions, shared-folder confirmations and protection from overwrites.
+- Keep the existing temporary-URL upload and require explicit assignment and selection for the new tools.
+
 ## 2.13.1
 
 - Publish empty MCP tool properties as JSON objects so ChatGPT can refresh the Forms catalog.

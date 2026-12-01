@@ -271,6 +271,9 @@ final class FilesPlanRendererTest extends FilesToolsTestCase {
             'path' => '/Photos/dish.jpg', 'current_description' => 'Old description', 'description' => 'New description', 'source' => 'embedded_exif',
         ];
         $plans['files_create_tag'] = ['name' => 'Tacos', 'reused' => false];
+        foreach (['files_upload_binary', 'files_upload_init', 'files_upload_chunk', 'files_upload_complete', 'files_upload_abort'] as $tool) {
+            $plans[$tool] = ['path' => '/Arquivo/image.png', 'size' => 256];
+        }
         $plans['files_set_tags'] = ['changes' => [['path' => '/Arquivo/dish.jpg', 'current' => ['Old'], 'add' => ['Tacos'], 'remove' => ['Old'], 'shared' => null]]];
         $this->sharePolicy->setGrant('alice', 'files', 'upload_link', true);
         \OCA\Mcp\Tests\Unit\InMemoryConfig::storeToolPolicy($this->configMock, 'user', 'alice', 'files_create_upload_link', 'allow');

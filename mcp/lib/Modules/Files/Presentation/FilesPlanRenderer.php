@@ -32,6 +32,17 @@ final class FilesPlanRenderer {
         if (in_array($tool, ['files_upload', 'files_create'], true)) {
             return CreationPlanRenderer::render($tool, $plan);
         }
+        if (in_array($tool, ['files_upload_binary', 'files_upload_init'], true)) {
+            $path = PlanFormatting::text($plan, 'path');
+            return $path === null ? null : implode("\n", array_merge([
+                Translator::t('Create the new file %s with the content you send.', [PlanFormatting::bold($path)]),
+                '- ' . Translator::t('Size: %s', [PlanFormatting::bytes((int)$plan['size'])]),
+            ], PlanFormatting::sharing($plan)));
+        }
+        if (in_array($tool, ['files_upload_chunk', 'files_upload_complete', 'files_upload_abort'], true)) {
+            $path = PlanFormatting::text($plan, 'path');
+            return $path === null ? null : PlanFormatting::bold($path);
+        }
         if (in_array($tool, ['files_checkout'], true)) {
             return CheckoutPlanRenderer::render($tool, $plan);
         }

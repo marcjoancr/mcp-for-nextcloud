@@ -20,7 +20,10 @@ final class FilesMigrationCompatibilityTest extends FilesToolsTestCase {
     }
 
     public function testAllFilesDefinitionsMatchBaseline(): void {
-        self::assertSame($this->baseline()['definitions'], $this->module->definitions());
+        $baseline = $this->baseline()['definitions'];
+        $names = array_column($baseline, 'name');
+        self::assertSame($baseline, array_values(array_filter($this->module->definitions(),
+            static fn (array $definition): bool => in_array($definition['name'], $names, true))));
     }
 
     public static function publicationModes(): array {
@@ -36,7 +39,9 @@ final class FilesMigrationCompatibilityTest extends FilesToolsTestCase {
         $availability = new \OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability($this->sharePolicy, $this->apps, $this->users);
         $registry = new ToolRegistry([$this->module], $availability, new \OCA\Mcp\Mcp\Tools\Execution\ToolExecutor($availability, $this->createMock(LoggerInterface::class)));
         $actual = array_values(array_filter($registry->list('alice'), static fn(array $t): bool => str_starts_with($t['name'], 'files_')));
-        self::assertSame($this->baseline()['published'][$mode], $actual);
+        $legacy = array_column($this->baseline()['definitions'], 'name');
+        self::assertSame($this->baseline()['published'][$mode], array_values(array_filter($actual,
+            static fn (array $definition): bool => in_array($definition['name'], $legacy, true))));
         self::assertCount(count(array_unique(array_column($actual, 'name'))), $actual);
     }
 }

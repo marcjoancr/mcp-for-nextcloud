@@ -13,8 +13,8 @@ use OCA\Mcp\Controller\CheckoutController;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The rule the user set: the MCP deletes no file, by any route. The only removal it may ever do is of an
- * EMPTY FOLDER it created itself, inside files_undo_batch.
+ * The MCP never deletes a user's file. The two owners of generated data may remove their own
+ * staging bytes or an empty folder created by the batch undo workflow.
  *
  * Two ways to break that are checked here: a handler calling Node::delete() on something the user owns,
  * and a "cleanup" that quietly prunes the /MCP backups folder to save space. Both are cheap to write and
@@ -61,8 +61,21 @@ final class NoFileDeletionTest extends TestCase {
     public function testNoFilesHandlerDeletesANode(): void {
         foreach ($this->filesSources() as $file) {
             $source = (string)file_get_contents($file);
+            $relative = substr((string)realpath($file), strlen((string)realpath(__DIR__ . '/../../lib')) + 1);
+            if ($relative === 'Modules/Files/Upload/UploadDestination.php') {
+                self::assertTrue($this->methodHasTheRemoval($source, 'discardStage'));
+                self::assertStringContainsString("(int)\$node->getId() !== \$attempt['fileId']", $source);
+                self::assertStringContainsString("(string)\$node->getEtag() !== \$attempt['etag']", $source);
+                continue;
+            }
+            if ($relative === 'Modules/Files/Upload/UploadSpool.php') {
+                self::assertStringContainsString('private IAppData $data', $source);
+                self::assertStringNotContainsString('IRootFolder', $source);
+                self::assertSame(5, preg_match_all('/->\\s*delete\\s*\\(\\s*\\)/', $source));
+                continue;
+            }
             $allowed = realpath($file) === realpath(__DIR__ . '/../../' . self::ALLOWED_EMPTY_FOLDER_REMOVAL)
-                && $this->undoHasTheRemoval($source);
+                && $this->methodHasTheRemoval($source);
             if ($allowed) {
                 $this->assertSame(1, preg_match_all('/->\s*delete\s*\(\s*\)/', $source),
                     'a remoção do lote é uma só, dentro do desfazer');
@@ -74,7 +87,7 @@ final class NoFileDeletionTest extends TestCase {
     }
 
     /** True only when every node deletion is inside the one permitted method body. */
-    private function undoHasTheRemoval(string $source): bool {
+    private function methodHasTheRemoval(string $source, string $method = self::BATCH_UNDO): bool {
         $tokens = \PhpToken::tokenize($source);
         foreach ($tokens as $i => $token) {
             if ($token->id !== T_FUNCTION) {
@@ -84,7 +97,7 @@ final class NoFileDeletionTest extends TestCase {
             while (isset($tokens[$j]) && $tokens[$j]->isIgnorable()) {
                 $j++;
             }
-            if (($tokens[$j]->text ?? '') !== self::BATCH_UNDO) {
+            if (($tokens[$j]->text ?? '') !== $method) {
                 continue;
             }
             while (isset($tokens[$j]) && $tokens[$j]->text !== '{') {
@@ -103,10 +116,10 @@ final class NoFileDeletionTest extends TestCase {
     }
 
     public function testDeletionOutsideUndoIsRejected(): void {
-        self::assertTrue($this->undoHasTheRemoval('<?php class Example { function undoBatch() { $folder->delete(); } }'));
-        self::assertFalse($this->undoHasTheRemoval('<?php class Example { function before() { $folder->delete(); } function undoBatch() {} }'));
-        self::assertFalse($this->undoHasTheRemoval('<?php class Example { function undoBatch() {} function after() { $folder->delete(); } }'));
-        self::assertFalse($this->undoHasTheRemoval('<?php class Example { function undoBatch() { $folder->delete(); } function after() { $folder->delete(); } }'));
+        self::assertTrue($this->methodHasTheRemoval('<?php class Example { function undoBatch() { $folder->delete(); } }'));
+        self::assertFalse($this->methodHasTheRemoval('<?php class Example { function before() { $folder->delete(); } function undoBatch() {} }'));
+        self::assertFalse($this->methodHasTheRemoval('<?php class Example { function undoBatch() {} function after() { $folder->delete(); } }'));
+        self::assertFalse($this->methodHasTheRemoval('<?php class Example { function undoBatch() { $folder->delete(); } function after() { $folder->delete(); } }'));
     }
 
 

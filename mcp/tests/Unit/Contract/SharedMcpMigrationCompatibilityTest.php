@@ -124,6 +124,21 @@ final class SharedMcpMigrationCompatibilityTest extends TestCase {
             } elseif ($class === \OCA\Mcp\Modules\People\PeopleModule::class) {
                 $names = array_keys(\OCA\Mcp\Modules\People\PeopleToolCatalog::definitions());
                 $modules[] = new $class(array_fill_keys($names, static fn () => throw new \LogicException('No reads during discovery')));
+            } elseif ($class === \OCA\Mcp\Modules\Files\FilesModule::class) {
+                // Keep the historical snapshot fixed while exercising the current registry and guide.
+                $files = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+                $modules[] = new class($files) implements ToolModule, \OCA\Mcp\Mcp\Guide\ToolGuideNotes {
+                    public function __construct(private \OCA\Mcp\Modules\Files\FilesModule $files) {}
+                    public function definitions(): array {
+                        $transfers = ['files_upload_binary', 'files_upload_init', 'files_upload_chunk', 'files_upload_status', 'files_upload_complete', 'files_upload_abort'];
+                        return array_values(array_filter($this->files->definitions(),
+                            static fn (array $definition): bool => !in_array($definition['name'], $transfers, true)));
+                    }
+                    public function guideNotes(): array { return $this->files->guideNotes(); }
+                    public function call(string $name, array $arguments, string $userId): array {
+                        throw new \LogicException('No Files execution during frozen publication capture');
+                    }
+                };
             } else {
                 // Catalog and guide notes are static; no feature operation may run here.
                 $modules[] = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
