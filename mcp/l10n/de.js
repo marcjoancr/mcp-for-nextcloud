@@ -1452,6 +1452,7 @@ OC.L10N.register(
     "Download file for local editing" : "Datei zur lokalen Bearbeitung herunterladen",
     "Upload new file" : "Neue Datei hochladen",
     "Upload binary file" : "Binärdatei hochladen",
+    "Upload file by reference" : "Datei per Referenz hochladen",
     "Start resumable upload" : "Fortsetzbaren Upload starten",
     "Send file chunk" : "Dateifragment senden",
     "Check file upload status" : "Status des Datei-Uploads prüfen",

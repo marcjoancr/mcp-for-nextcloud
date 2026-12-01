@@ -2,6 +2,11 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.15.0
+
+- Add opt-in uploads from native ChatGPT file references up to 64 MiB or the server's lower configured limit, with no Base64 in the tool arguments.
+- Preserve destination permissions and confirmation. Verify the original size and SHA-256 before publication and return the same receipt on retry.
+
 ## 2.14.1
 
 - Publish binary MCP uploads with Redis file locking on Nextcloud 35 while preserving native permissions and protection from overwrites.

@@ -39,6 +39,7 @@ use OCA\Mcp\Modules\Files\Tools\CreateTag;
 use OCA\Mcp\Modules\Files\Tools\SetFileTags;
 use OCA\Mcp\Modules\Files\Tools\CreateUploadLink;
 use OCA\Mcp\Modules\Files\Tools\UploadBinaryFile;
+use OCA\Mcp\Modules\Files\Tools\UploadFileReference;
 use OCA\Mcp\Modules\Files\Tools\InitUploadTransfer;
 use OCA\Mcp\Modules\Files\Tools\AppendUploadChunk;
 use OCA\Mcp\Modules\Files\Tools\CheckUploadStatus;
@@ -80,6 +81,7 @@ final class FilesToolCatalog {
             UploadFile::class,
             CreateFile::class,
             UploadBinaryFile::class,
+            UploadFileReference::class,
             InitUploadTransfer::class,
             AppendUploadChunk::class,
             CheckUploadStatus::class,

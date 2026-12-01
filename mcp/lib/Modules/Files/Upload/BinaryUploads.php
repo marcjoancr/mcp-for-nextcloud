@@ -34,25 +34,30 @@ final class BinaryUploads {
             'access' => $destination['access'],
             'shared' => $destination['shared'],
             'requiresSharedConfirmation' => $destination['requiresSharedConfirmation'],
-            'maxBytes' => min($destination['maxBytes'], $tool === 'files_upload_init' ? UploadBytes::MAX_FILE : UploadBytes::CHUNK),
+            'maxBytes' => min($destination['maxBytes'], $tool === 'files_upload_binary' ? UploadBytes::CHUNK : UploadBytes::MAX_FILE),
             'expiresInSeconds' => UploadSpool::TTL,
             'message' => 'This upload will create a new file without replacing an existing file.',
         ];
-        $plan[PlanState::ARGUMENT] = $this->plans->of($tool, $user, [
-            $this->connection->current(), $plan, $arguments['request_id'] ?? null,
-        ]);
+        $approval = [$this->connection->current(), $plan, $arguments['request_id'] ?? null];
+        if (isset($arguments['file'])) {
+            $approval[] = hash('sha256', $arguments['file']['file_id']);
+        }
+        $plan[PlanState::ARGUMENT] = $this->plans->of($tool, $user, $approval);
         return $plan;
     }
 
-    /** @param ?string $bytes verified inline data, or null to open a resumable session */
-    public function start(string $tool, string $user, array $arguments, ?string $bytes = null): array {
+    /** @param ?string $bytes verified inline data
+     * @param (\Closure():resource)|null $openSource opens an already verified reference stream for publication
+     */
+    public function start(string $tool, string $user, array $arguments, ?string $bytes = null, ?\Closure $openSource = null): array {
         PlanState::require($arguments);
         $path = PathGuard::normalize($arguments['path']);
         $digest = UploadBytes::digest($arguments['sha256']);
         $size = $arguments['size'];
         $request = $arguments['request_id'] ?? $path . ':' . $size . ':' . $digest;
         $id = $this->plans->of($tool . '/session', $user, [$this->connection->current(), $request]);
-        return $this->spool->locked($id, function () use ($tool, $user, $arguments, $bytes, $path, $digest, $size, $id): array {
+        $source = isset($arguments['file']) ? hash('sha256', $arguments['file']['file_id']) : null;
+        return $this->spool->locked($id, function () use ($tool, $user, $arguments, $bytes, $path, $digest, $size, $id, $source, $openSource): array {
             $folder = $this->spool->find($id);
             $manifest = $folder === null ? null : $this->spool->read($folder, 'manifest');
             if ($folder !== null && $this->spool->expired($folder, $manifest)) {
@@ -75,14 +80,17 @@ final class BinaryUploads {
                     'path' => $path, 'size' => $size, 'digest' => $digest,
                     'folderId' => $plan['destinationFolderId'], 'shared' => $plan['shared'][0] ?? null,
                     'plan' => $plan[PlanState::ARGUMENT],
-                ];
+                ] + ($source === null ? [] : ['source' => $source]);
                 $this->spool->reserve($id, $manifest);
                 [$folder, $manifest] = $this->session($id, $user);
             } elseif ($manifest['path'] !== $path || $manifest['size'] !== $size || $manifest['digest'] !== $digest
-                || !PlanState::matches($manifest['plan'], $arguments)) {
+                || ($manifest['source'] ?? null) !== $source || !PlanState::matches($manifest['plan'], $arguments)) {
                 throw new UploadFailure('request_conflict', 'This request_id already belongs to a different upload.');
             } elseif ($manifest['shared'] !== null && ($arguments['confirm_shared'] ?? false) !== true) {
                 throw new UploadFailure('shared_confirmation_required', 'This upload requires confirm_shared: true.');
+            }
+            if ($openSource !== null) {
+                return $this->finish($id, $folder, $manifest, $openSource);
             }
             if ($bytes === null) {
                 return $this->state($id, $folder, $manifest);
@@ -100,6 +108,9 @@ final class BinaryUploads {
 
     public function chunk(string $id, string $user, array $arguments): array {
         return $this->within($id, $user, function ($folder, $manifest) use ($id, $arguments): array {
+            if (isset($manifest['source'])) {
+                throw new UploadFailure('reference_required', 'Retry this upload with the same file reference.');
+            }
             $offset = $arguments['offset'];
             $size = min(UploadBytes::CHUNK, $manifest['size'] - $offset);
             if ($size <= 0 || $offset % UploadBytes::CHUNK !== 0) {
@@ -220,7 +231,8 @@ final class BinaryUploads {
         $this->spool->forgetAttempt($folder);
     }
 
-    private function finish(string $id, ISimpleFolder $folder, array $manifest): array {
+    /** @param (\Closure():resource)|null $openSource */
+    private function finish(string $id, ISimpleFolder $folder, array $manifest, ?\Closure $openSource = null): array {
         if ($folder->fileExists('aborted')) {
             throw new UploadFailure('upload_aborted', 'This upload was cancelled.');
         }
@@ -229,29 +241,34 @@ final class BinaryUploads {
         }
         if (!$folder->fileExists('receipt')) {
             $size = $manifest['size'];
-            $next = $this->nextOffset($folder, $size);
+            if (isset($manifest['source']) && $openSource === null) {
+                throw new UploadFailure('reference_required', 'Retry this upload with the same file reference.');
+            }
+            $next = $openSource === null ? $this->nextOffset($folder, $size) : $size;
             if ($next !== $size) {
                 throw new UploadFailure('upload_incomplete', 'Send the remaining chunks before completing the upload.', $next);
             }
             // Revalidate the live configured upload limit as well as native destination permissions.
             $this->destination->preview($manifest['user'], $manifest['path'], $size);
-            $stream = tmpfile();
+            $stream = $openSource === null ? tmpfile() : $openSource();
             if ($stream === false) {
                 throw new UploadFailure('spool_write_failed', 'Could not assemble the staged file. Retry completion.');
             }
             try {
-                $digest = hash_init('sha256');
-                for ($offset = 0; $offset < $size; $offset += UploadBytes::CHUNK) {
-                    $bytes = $folder->getFile($this->part($offset))->getContent();
-                    if (strlen($bytes) !== min(UploadBytes::CHUNK, $size - $offset) || fwrite($stream, $bytes) !== strlen($bytes)) {
-                        throw new UploadFailure('spool_read_failed', 'Could not assemble the staged file. Retry completion.');
+                if ($openSource === null) {
+                    $digest = hash_init('sha256');
+                    for ($offset = 0; $offset < $size; $offset += UploadBytes::CHUNK) {
+                        $bytes = $folder->getFile($this->part($offset))->getContent();
+                        if (strlen($bytes) !== min(UploadBytes::CHUNK, $size - $offset) || fwrite($stream, $bytes) !== strlen($bytes)) {
+                            throw new UploadFailure('spool_read_failed', 'Could not assemble the staged file. Retry completion.');
+                        }
+                        hash_update($digest, $bytes);
                     }
-                    hash_update($digest, $bytes);
+                    if (!hash_equals($manifest['digest'], hash_final($digest))) {
+                        throw new UploadFailure('integrity_mismatch', 'The assembled bytes do not match the declared SHA-256. Cancel and restart the upload.');
+                    }
+                    rewind($stream);
                 }
-                if (!hash_equals($manifest['digest'], hash_final($digest))) {
-                    throw new UploadFailure('integrity_mismatch', 'The assembled bytes do not match the declared SHA-256. Cancel and restart the upload.');
-                }
-                rewind($stream);
                 $receipt = $this->destination->publish(
                     $manifest, $stream,
                     fn ($attempt) => $this->spool->record($folder, 'publish-attempt', $attempt),

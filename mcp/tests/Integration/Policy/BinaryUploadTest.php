@@ -11,7 +11,7 @@ use OCA\Mcp\Access\Grants\GrantPolicy;
 use OCA\Mcp\Platform\FileAccess\Locks\GuardedRenameView;
 use OCA\Mcp\Tests\Integration\Fixtures;
 use OCA\Mcp\Tests\Integration\OAuth\OAuthAccountTestCase;
-use OCA\Mcp\Tests\Integration\Support\{LoginFactory, McpClient, ToolPermissionFixture, ToolReply};
+use OCA\Mcp\Tests\Integration\Support\{Http, LoginFactory, McpClient, ToolPermissionFixture, ToolReply};
 use OCP\Files\{File, Folder, IRootFolder, NotPermittedException};
 use OCP\Files\Storage\ILockingStorage;
 use OCP\IConfig;
@@ -19,7 +19,7 @@ use OCP\Lock\{ILockingProvider, LockedException};
 use OCP\Server;
 
 final class BinaryUploadTest extends OAuthAccountTestCase {
-    private const TOOLS = ['files_mkdir', 'files_upload_binary', 'files_upload_init', 'files_upload_chunk', 'files_upload_status', 'files_upload_complete', 'files_upload_abort'];
+    private const TOOLS = ['files_mkdir', 'files_upload_binary', 'files_upload_reference', 'files_upload_init', 'files_upload_chunk', 'files_upload_status', 'files_upload_complete', 'files_upload_abort'];
     private const CHUNK = 262144;
 
     private Folder $folder;
@@ -43,6 +43,100 @@ final class BinaryUploadTest extends OAuthAccountTestCase {
             ToolPermissionFixture::restore($this->permissions);
         }
         parent::tearDown();
+    }
+
+    public function testReferenceUploadAdvertisesNativeFilesAndBindsThePlanWithoutDownloading(): void {
+        $credential = LoginFactory::basic($this->uid);
+        $response = Http::request('POST', Http::BASE . '/index.php/apps/mcp/', [
+            'Authorization: ' . $credential->authorization(),
+            'Content-Type: application/json',
+            'Accept: application/json, text/event-stream',
+        ], '{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
+        self::assertSame(200, $response['status']);
+        $definitions = array_column(json_decode($response['body'], true, 512, JSON_THROW_ON_ERROR)['result']['tools'], null, 'name');
+        $tool = 'files_upload_reference';
+        $schema = $definitions[$tool]['inputSchema'];
+        self::assertSame(['file'], $definitions[$tool]['_meta']['openai/fileParams']);
+        self::assertSame(['download_url', 'file_id'], $schema['properties']['file']['required']);
+        self::assertSame(['download_url', 'file_id', 'mime_type', 'file_name'], array_keys($schema['properties']['file']['properties']));
+        self::assertArrayNotHasKey('content_base64', $schema['properties']);
+        self::assertArrayNotHasKey('_meta', $definitions['files_upload_binary']);
+
+        $bytes = str_repeat("%PDF-1.7\0\xff", 350000);
+        $metadata = $this->metadata('referencia.pdf', $bytes) + ['file' => [
+            'file_id' => 'file-native-contract',
+            'download_url' => 'https://files.oaiusercontent.com/file-native-contract?sig=temporary-contract',
+        ]];
+        $plan = $this->ok($this->mcp->tool($tool, $metadata));
+        self::assertTrue($plan['requiresConfirmation']);
+        self::assertSame(strlen($bytes), $plan['size']);
+        self::assertStringNotContainsString('temporary-contract', json_encode($plan, JSON_THROW_ON_ERROR));
+        self::assertFalse($this->folder->nodeExists('referencia.pdf'));
+
+        $newFile = $metadata;
+        $newFile['file']['file_id'] = 'file-different';
+        $replacement = $this->ok($this->mcp->write($tool, $newFile + ['plan_state' => $plan['plan_state']]));
+        self::assertTrue($replacement['requiresConfirmation']);
+        self::assertNotSame($plan['plan_state'], $replacement['plan_state']);
+
+        $wrongOrigin = $metadata;
+        $wrongOrigin['file']['download_url'] = 'https://example.test/temporary-contract';
+        $failure = $this->mcp->write($tool, $wrongOrigin + ['plan_state' => $plan['plan_state']]);
+        self::assertSame('reference_origin_unsupported', $failure->structured()['code']);
+        self::assertFalse($this->folder->nodeExists('referencia.pdf'));
+    }
+
+    public function testReferenceStreamPublishesMultiMegabyteBytesAndReturnsTheSameReceiptOnRetry(): void {
+        $config = Server::get(IConfig::class);
+        if ($config->getSystemValueString('memcache.locking') !== '\OC\Memcache\Redis') {
+            self::markTestSkipped('Exercises the Redis rename path from the native test process.');
+        }
+
+        $bytes = str_repeat("%PDF-1.7\0\xff", 350000);
+        $stream = tmpfile();
+        self::assertIsResource($stream);
+        self::assertSame(strlen($bytes), fwrite($stream, $bytes));
+        rewind($stream);
+        $response = $this->createMock(\OCP\Http\Client\IResponse::class);
+        $response->method('getStatusCode')->willReturn(200);
+        $response->method('getBody')->willReturn($stream);
+        $response->method('getHeader')->willReturn('');
+        $client = $this->createMock(\OCP\Http\Client\IClient::class);
+        $url = 'https://files.oaiusercontent.com/file-native-fixture?sig=temporary-fixture';
+        $client->expects(self::once())->method('get')->with($url)->willReturn($response);
+        $service = $this->createMock(\OCP\Http\Client\IClientService::class);
+        $service->method('newClient')->willReturn($client);
+        $tool = new \OCA\Mcp\Modules\Files\Tools\UploadFileReference(
+            Server::get(\OCA\Mcp\Modules\Files\Upload\BinaryUploads::class),
+            new \OCA\Mcp\Modules\Files\Upload\ChatGptFileDownload($service),
+        );
+        $metadata = $this->metadata('referencia-real.pdf', $bytes) + ['file' => ['file_id' => 'file-native-fixture', 'download_url' => $url]];
+        $context = new \OCA\Mcp\Mcp\Tools\ToolContext($this->uid);
+        $guard = Server::get(\OCA\Mcp\Modules\Files\Creation\FileCreationLockGuard::class);
+        // The Redis rename uses the same native storage locks in CLI. Only the admission SAPI differs here.
+        $sapi = new \ReflectionProperty($guard, 'sapi');
+        $previousSapi = $sapi->getValue($guard);
+        $sapi->setValue($guard, 'apache2handler');
+        try {
+            $policy = Server::get(GrantPolicy::class);
+            $call = fn (\Closure $operation) => $policy->within($this->uid, fn () => $policy->withinTool(
+                $this->uid, 'files_upload_reference', 'files', 'create', $operation,
+            ));
+            $plan = $call(fn () => $tool->preview($metadata, $context));
+            self::assertFalse($this->folder->nodeExists('referencia-real.pdf'));
+            $confirmed = $metadata + ['plan_state' => $plan['plan_state']];
+            $first = $call(fn () => $tool->execute($confirmed, $context));
+            $receipt = $first['structuredContent'] ?? [];
+            self::assertSame('completed', $receipt['status'] ?? null, json_encode($first, JSON_THROW_ON_ERROR));
+            self::assertSame(hash('sha256', $bytes), $receipt['sha256']);
+            self::assertSame($bytes, $this->folder->get('referencia-real.pdf')->getContent());
+            self::assertSame($receipt, $call(fn () => $tool->execute($confirmed, $context))['structuredContent']);
+        } finally {
+            $sapi->setValue($guard, $previousSapi);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
     }
 
     public function testInlineUploadVerifiesArbitraryBinaryAndKeepsItsReceiptOnRetry(): void {

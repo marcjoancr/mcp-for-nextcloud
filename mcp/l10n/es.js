@@ -1717,6 +1717,7 @@ OC.L10N.register(
     "Not created: what it belongs to was only probably created. Check it, then create this one." : "No creado: aquello a lo que pertenece solo se creó probablemente. Compruébelo y luego cree este.",
     "Upload new file" : "Subir archivo nuevo",
     "Upload binary file" : "Subir un archivo binario",
+    "Upload file by reference" : "Subir un archivo por referencia",
     "Start resumable upload" : "Iniciar una subida reanudable",
     "Send file chunk" : "Enviar un fragmento del archivo",
     "Check file upload status" : "Consultar el estado de la subida",

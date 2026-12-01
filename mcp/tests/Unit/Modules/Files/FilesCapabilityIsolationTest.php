@@ -25,6 +25,7 @@ final class FilesCapabilityIsolationTest extends TestCase {
         'files_create_tag' => 'tags_create',
         'files_set_tags' => 'tags_edit',
         'files_create_upload_link' => 'upload_link',
+        'files_upload_reference' => 'create',
     ];
 
     public function testNewCapabilitiesRequireExplicitUserAndConnectionAssignments(): void {

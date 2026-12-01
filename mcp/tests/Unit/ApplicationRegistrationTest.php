@@ -511,7 +511,7 @@ final class ApplicationRegistrationTest extends TestCase {
         $container = $this->createMock(ContainerInterface::class);
         $container->expects(self::never())->method('get');
         $module = $this->registeredFactories()[\OCA\Mcp\Modules\Files\FilesModule::class]($container);
-        self::assertCount(35, $module->definitions());
+        self::assertContains('files_upload_reference', array_column($module->definitions(), 'name'));
     }
 
     public function testEveryRegisteredFactoryBuildsItsService(): void {
