@@ -21,7 +21,7 @@ use OCP\Files\Search\ISearchOrder;
 use PHPUnit\Framework\TestCase;
 
 /**
- * In-memory file tree whose nodes are PHPUnit mocks of the OCP File/Folder interfaces.
+ * In-memory file tree whose nodes are PHPUnit stubs of the OCP File/Folder interfaces.
  * Every mutating call is recorded in $ops so tests can prove what was (not) written.
  */
 final class FakeTree {
@@ -156,7 +156,8 @@ final class FakeTree {
     }
 
     private function mock(string $interface): object {
-        return (new \ReflectionMethod($this->test, 'createMock'))->invoke($this->test, $interface);
+        // The tree records interactions itself, so PHPUnit can release transient doubles during the test.
+        return (new \ReflectionMethod($this->test, 'createStub'))->invoke(null, $interface);
     }
 
     private function common(object $mock, string $path): void {
