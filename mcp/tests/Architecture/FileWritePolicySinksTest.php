@@ -29,6 +29,7 @@ final class FileWritePolicySinksTest extends TestCase {
         'Modules/Notes/Editing/PartialEditConfirmation.php' => ['putContent' => 1],
         'Modules/Notes/Moving/NoteMover.php' => ['move' => 1],
         'Modules/Contacts/Deletion/ContactBackup.php' => ['newFile' => 1],
+        'Platform/FileAccess/Locks/GuardedRenameView.php' => ['move' => 1],
     ];
     public function testEveryFilenameSinkHasAnExplicitInventoryEntry(): void {
         $lib = dirname(__DIR__, 2) . '/lib/'; $actual = [];
@@ -65,6 +66,11 @@ final class FileWritePolicySinksTest extends TestCase {
             } elseif (str_ends_with($file, '/UploadDestination.php')) {
                 self::assertStringContainsString('$this->fileTypes->writeName', $source);
                 self::assertStringContainsString('$storage->acquireLock', $source);
+                self::assertStringContainsString('GuardedRenameView::moveFile', $source);
+                self::assertStringContainsString('NodeAccess::mutate($move, $this->visibility)', $source);
+            } elseif (str_ends_with($file, '/GuardedRenameView.php')) {
+                self::assertStringContainsString('($this->verify)()', $source);
+                self::assertStringContainsString('parent::changeLock', $source);
             } elseif (str_contains($file, '/Tools/')) {
                 self::assertStringContainsString('$this->operation->', $source);
             } elseif (isset($methods['move']) && !str_contains($file, '/Notes/')) {

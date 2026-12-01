@@ -28,12 +28,12 @@ final class IncomingFileCreation implements IncomingFileWriter {
     ) {}
 
     /** @return array<string, mixed> a no-write preview of the destination and its current Files access */
-    public function preview(string $userId, string $path, int $size): array {
-        return $this->safe(function () use ($userId, $path, $size): array {
+    public function preview(string $userId, string $path, int $size, bool $binary = false): array {
+        return $this->safe(function () use ($userId, $path, $size, $binary): array {
             $this->visibility->assertScopeReadable();
             $root = $this->userRoot($userId);
-            $plan = $this->creation->planUpload($root, $userId, $path, $size);
-            $target = $this->creation->target($root, $plan['path']);
+            $plan = $this->creation->planUpload($root, $userId, $path, $size, $binary);
+            $target = $this->creation->target($root, $plan['path'], $binary);
 
             return [
                 'path' => $plan['path'],

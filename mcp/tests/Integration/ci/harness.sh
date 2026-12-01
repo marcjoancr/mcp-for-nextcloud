@@ -222,12 +222,24 @@ cmd_start_nextcloud() {
             set -- "$@" -e SQLITE_DATABASE=nextcloud
             ;;
     esac
+    if [ "${MCP_IT_REDIS_LOCKING:-0}" = 1 ]; then
+        docker run -d --label "mcp.integration.run=$MCP_IT_RUN_ID" --name "${MCP_IT_REDIS_NAME:?}" --network "$NET" \
+            redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe >/dev/null
+        wait_for Redis 30 docker exec "$MCP_IT_REDIS_NAME" redis-cli ping
+    fi
     docker run -d --label "mcp.integration.run=$MCP_IT_RUN_ID" --name "$NC" --network "$NET" "$@" \
         -v "$WORK/test-source:/mcp-it-src:ro" -v "$TOOLS_DIR:/mcp-it-tools:ro" \
         "$MCP_IT_NC_IMAGE" >/dev/null
     if ! wait_for "Nextcloud $MCP_IT_NC" 600 nextcloud_ready; then
         docker logs "$NC" >&2 || true
         exit 1
+    fi
+    if [ "${MCP_IT_REDIS_LOCKING:-0}" = 1 ]; then
+        docker exec "$NC" php -r 'exit(extension_loaded("redis") ? 0 : 1);'
+        occ config:system:set redis host --value="$MCP_IT_REDIS_NAME"
+        occ config:system:set redis port --value=6379 --type=integer
+        occ config:system:set memcache.locking --value='\OC\Memcache\Redis'
+        [ "$(occ config:system:get memcache.locking)" = '\OC\Memcache\Redis' ]
     fi
 }
 

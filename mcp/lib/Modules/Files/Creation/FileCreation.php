@@ -77,8 +77,8 @@ final class FileCreation {
      * @throws ArgumentValidationException for a path that names no file Nextcloud accepts
      * @throws ToolFailure for a taken name, a missing or read-only folder, the backup folder or a size over the limit
      */
-    public function planUpload(Folder $root, string $userId, string $path, ?int $size): array {
-        $target = $this->target($root, $path);
+    public function planUpload(Folder $root, string $userId, string $path, ?int $size, bool $binary = false): array {
+        $target = $this->target($root, $path, $binary);
         $shared = $this->guard->guard($target['folder'], $userId, $target['path'], false);
         self::assertCreatable($target['folder']);
         $limit = $this->assertSize($size);
@@ -193,13 +193,13 @@ final class FileCreation {
      *
      * @param Folder $root the user's folder
      * @param string $path full path of the new file, as the agent wrote it
-     * @return array{path:string, name:string, folderPath:string, folder:Folder}
+     * @return array{path:string, name:string, folderPath:string, folder:Folder, redisLocking:bool}
      * @throws ArgumentValidationException for traversal, the root or a name Nextcloud refuses, never echoing it
      * @throws ToolFailure for the backup folder, a missing or hidden folder (one answer for both), a file where the
      *         folder should be, or a hidden node at the name
      * @throws FileExists when the name is taken
      */
-    public function target(Folder $root, string $path): array {
+    public function target(Folder $root, string $path, bool $binary = false): array {
         $path = PathGuard::normalize($path);
         if ($path === '/') {
             throw self::invalidName();
@@ -226,8 +226,8 @@ final class FileCreation {
             }
             throw new FileExists(CreationMessages::fileExists());
         }
-        $this->creationLocks->assertAvailable();
-        return ['path' => $path, 'name' => $name, 'folderPath' => $folderPath, 'folder' => $folder];
+        $redisLocking = $this->creationLocks->assertAvailable($binary);
+        return ['path' => $path, 'name' => $name, 'folderPath' => $folderPath, 'folder' => $folder, 'redisLocking' => $redisLocking];
     }
 
     /**

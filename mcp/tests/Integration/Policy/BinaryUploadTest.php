@@ -8,10 +8,14 @@ declare(strict_types=1);
 namespace OCA\Mcp\Tests\Integration\Policy;
 
 use OCA\Mcp\Access\Grants\GrantPolicy;
+use OCA\Mcp\Platform\FileAccess\Locks\GuardedRenameView;
 use OCA\Mcp\Tests\Integration\Fixtures;
 use OCA\Mcp\Tests\Integration\OAuth\OAuthAccountTestCase;
 use OCA\Mcp\Tests\Integration\Support\{LoginFactory, McpClient, ToolPermissionFixture, ToolReply};
-use OCP\Files\{Folder, IRootFolder};
+use OCP\Files\{File, Folder, IRootFolder, NotPermittedException};
+use OCP\Files\Storage\ILockingStorage;
+use OCP\IConfig;
+use OCP\Lock\{ILockingProvider, LockedException};
 use OCP\Server;
 
 final class BinaryUploadTest extends OAuthAccountTestCase {
@@ -85,6 +89,55 @@ final class BinaryUploadTest extends OAuthAccountTestCase {
         self::assertSame('completed', $receipt['status']);
         self::assertSame($bytes, $this->folder->get($name)->getContent());
         self::assertSame($receipt, $this->ok($resumed->write('files_upload_complete', $args)));
+    }
+
+    public function testRedisRenameChecksBothLockedPathsAndPreservesAnUnindexedDestination(): void {
+        $config = Server::get(IConfig::class);
+        if ($config->getSystemValueString('memcache.locking') !== '\OC\Memcache\Redis'
+            || !str_starts_with($config->getSystemValueString('version'), '35.0.')) {
+            self::markTestSkipped('Requires the Nextcloud 35 Redis locking profile.');
+        }
+
+        $root = Server::get(IRootFolder::class);
+        $stage = $this->folder->newFile('stage.zip', "PK\0\xff");
+        self::assertInstanceOf(File::class, $stage);
+        $storage = $this->folder->getStorage();
+        self::assertInstanceOf(ILockingStorage::class, $storage);
+        $target = $this->folder->getPath() . '/native.zip';
+        $internal = $this->folder->getInternalPath() . '/native.zip';
+        $provider = Server::get(ILockingProvider::class);
+        self::assertFalse($storage->getCache()->inCache($internal));
+        self::assertSame(8, $storage->file_put_contents($internal, 'preserve'));
+        self::assertFalse($storage->getCache()->inCache($internal));
+
+        $checked = false;
+        try {
+            try {
+                GuardedRenameView::moveFile($root, $stage, $target, function () use ($storage, $stage, $internal, $provider, &$checked): void {
+                    foreach ([$stage->getInternalPath(), $internal] as $path) {
+                        try {
+                            $storage->acquireLock($path, ILockingProvider::LOCK_EXCLUSIVE, $provider);
+                            $storage->releaseLock($path, ILockingProvider::LOCK_EXCLUSIVE, $provider);
+                            self::fail('A native writer acquired an exclusive lock during verification.');
+                        } catch (LockedException) {
+                            self::assertTrue($storage->file_exists($path));
+                        }
+                    }
+                    $checked = true;
+                });
+                self::fail('An unindexed destination was overwritten.');
+            } catch (NotPermittedException) {
+                self::assertTrue($checked);
+                self::assertSame('preserve', $storage->file_get_contents($internal));
+                self::assertSame("PK\0\xff", $stage->getContent());
+            }
+        } finally {
+            $storage->unlink($internal);
+        }
+
+        $file = GuardedRenameView::moveFile($root, $stage, $target, static function (): void {});
+        self::assertInstanceOf(File::class, $file);
+        self::assertSame("PK\0\xff", $file->getContent());
     }
 
     public function testCancellationDiscardsTransferAndPreventsPublication(): void {

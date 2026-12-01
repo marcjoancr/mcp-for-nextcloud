@@ -2,6 +2,10 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.14.1
+
+- Publish binary MCP uploads with Redis file locking on Nextcloud 35 while preserving native permissions and protection from overwrites.
+
 ## 2.14.0
 
 - Transfer binary files directly through MCP with inline and resumable uploads.
