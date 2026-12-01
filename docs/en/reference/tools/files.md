@@ -38,6 +38,49 @@ New-file creation (`files_create`, upload-link issuance and incoming Mail attach
 
 Use `custom_password` to set or replace the password chosen by the user on a read or upload-only link. The MCP checks it against the server policy and never returns it.
 
+## Transfer binary files through MCP
+
+Use these tools when the client can send MCP calls but cannot reach the temporary
+HTTP PUT endpoint for `files_upload`. Each tool needs an explicit assignment and
+selection in the user's connection. The writes use the Files create operation.
+The destination folder must already exist and Nextcloud must permit creating a
+file there. The filename policy applies to the final name.
+
+| Tool | Arguments | Behavior |
+| --- | --- | --- |
+| `files_upload_binary` | `path`, `size`, `sha256`, `request_id?` | Preview using metadata. Confirm with `plan_state` and `content_base64` to create a file up to 256 KiB. |
+| `files_upload_init` | `path`, `size`, `sha256`, `request_id` | Preview and authorize a resumable upload up to 64 MiB or the server's lower configured upload limit. Confirmation returns `uploadId`, `chunkBytes`, `nextOffset` and `expiresAt`. |
+| `files_upload_chunk` | `upload_id`, `offset`, `content_base64` | Send the next chunk at the returned byte offset. Each chunk has exactly `chunkBytes` decoded bytes, except the final chunk. Repeating an earlier chunk with identical bytes is safe while the transfer is pending. |
+| `files_upload_status` | `upload_id` | Get `nextOffset` to resume, or retrieve the completed receipt. |
+| `files_upload_complete` | `upload_id` | Verify exact byte length and SHA-256, recheck the destination and publish the finished file. Repeat to retrieve the same receipt. |
+| `files_upload_abort` | `upload_id` | Cancel a pending transfer and discard the staged chunks. Completed files stay in Nextcloud. |
+
+For a shared destination, include `confirm_shared: true` only after the user
+approves the shared write. The initial confirmation must include `confirm: true`
+and the preview's `plan_state`. For an approved session, clients send
+`confirm: true` with each write call. Keep the same `request_id`, original metadata
+and confirmation when retrying initialization. The upload ID works for the
+originating account and connection. A file already at the destination is refused,
+including an empty file. The receipt includes the destination path, size, ETag and
+native Files ID. The session expires one hour after initialization. Nextcloud's
+background job removes expired staging data.
+Publication uses Nextcloud's qualified database locking setup and renames the
+verified file within the destination mount.
+
+Send standard padded Base64 generated from the original bytes. Base64 adds about
+one third to the payload size. Chunking keeps each MCP request within the body limit.
+A file-capable MCP client should calculate size and SHA-256 locally, then read and
+encode one chunk at a time directly into the tool call, outside the model context.
+For a directory tree, authorize any missing folders with `files_mkdir`, preserve
+the relative paths and use one request ID per file. Structured transfer errors
+include a stable `code` and, for offset and incomplete errors, `nextOffset`.
+
+A sandbox-only file path is local to the sandbox. ChatGPT plugins can exchange
+eligible files through [OpenAI file parameters](https://developers.openai.com/plugins/reference#file-apis)
+if the host can supply a file reference. That mechanism requires a host-specific
+bridge and verification with generated artifacts. These tools currently accept
+bytes sent by the MCP client and the original `files_upload` URL remains available.
+
 ## Safe replacement and filename policy
 
 `files_replace` requires a nonempty UTF-8 `old` passage of at most 64 KiB in bytes.

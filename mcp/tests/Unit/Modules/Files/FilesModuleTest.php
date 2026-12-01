@@ -117,11 +117,12 @@ final class FilesModuleTest extends TestCase {
             'files_checkout', 'files_versions_list', 'files_version_read', 'files_version_restore',
             'files_image_view', 'files_images_view', 'files_image_search', 'files_get_image_description', 'files_set_image_description',
             'files_list_tags', 'files_create_tag', 'files_set_tags', 'files_create_upload_link', 'files_list_shares', 'files_share', 'files_unshare',
-            'files_upload', 'files_create'],
+            'files_upload', 'files_create', 'files_upload_binary', 'files_upload_init', 'files_upload_chunk',
+            'files_upload_status', 'files_upload_complete', 'files_upload_abort'],
             array_keys($defs));
         $this->assertSame(['read', 'read', 'read', 'create', 'create', 'move', 'move', 'move', 'read', 'edit',
             'edit', 'edit', 'read', 'read', 'restore', 'read', 'read', 'read', 'description_read', 'description_edit',
-            'tags_read', 'tags_create', 'tags_edit', 'upload_link', 'read', 'share', 'share', 'create', 'create'], array_column($defs, 'operation'));
+            'tags_read', 'tags_create', 'tags_edit', 'upload_link', 'read', 'share', 'share', 'create', 'create', 'create', 'create', 'create', 'read', 'create', 'create'], array_column($defs, 'operation'));
         $this->assertSame([
             'files_edit' => 'files_versions', 'files_replace' => 'files_versions', 'files_checkout' => 'files_versions',
             'files_versions_list' => 'files_versions', 'files_version_read' => 'files_versions', 'files_version_restore' => 'files_versions',

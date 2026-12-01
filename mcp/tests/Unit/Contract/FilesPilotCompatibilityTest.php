@@ -24,7 +24,8 @@ final class FilesPilotCompatibilityTest extends FilesToolsTestCase {
     public function testDefinitionsAndOrderMatchPreExtractionContract(): void {
         $expected = json_decode(file_get_contents(__DIR__ . '/../../fixtures/files-pilot-definitions.json'), true, 512, JSON_THROW_ON_ERROR);
         $definitions = $this->module->definitions();
-        $this->assertSame($expected['names'], array_column($definitions, 'name'));
+        $names = array_column($definitions, 'name');
+        $this->assertSame($expected['names'], array_values(array_intersect($names, $expected['names'])));
         $pilot = array_values(array_filter($definitions, fn (array $d): bool => in_array($d['name'], ['files_read', 'files_edit'], true)));
         $this->assertSame($expected['definitions'], $pilot);
     }

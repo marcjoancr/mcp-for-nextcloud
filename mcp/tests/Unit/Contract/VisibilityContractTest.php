@@ -79,6 +79,12 @@ final class VisibilityContractTest extends TestCase {
         'files_share' => 'share',
         'files_unshare' => 'unshare',
         'files_upload' => 'upload',
+        'files_upload_binary' => 'binary upload path',
+        'files_upload_init' => 'resumable upload path',
+        'files_upload_chunk' => 'upload handle scoped to the destination',
+        'files_upload_status' => 'upload handle scoped to the destination',
+        'files_upload_complete' => 'upload handle scoped to the destination',
+        'files_upload_abort' => 'upload handle without destination disclosure',
         'files_create' => 'create',
         'notes_list' => 'notes_list',
         'notes_search' => 'notes_search',
@@ -98,6 +104,7 @@ final class VisibilityContractTest extends TestCase {
     public const GLOBAL_FILE_TAXONOMY_TOOLS = ['files_create_tag' => 'server-wide category; no file resource argument'];
 
     private InMemoryConfig $config;
+    private \OCP\IConfig $policyConfig;
     private $tagMapper;
     private $tagManager;
     private array $tagAssignments = [];
@@ -311,7 +318,8 @@ final class VisibilityContractTest extends TestCase {
         if ($this->policy !== null) {
             return $this->policy;
         }
-        $policy = \OCA\Mcp\Tests\Unit\InMemoryConfig::policy($this->config->mock($this), new \OCA\Mcp\Tests\Unit\OAuth\InMemoryOAuthStore());
+        $this->policyConfig = $this->config->mock($this);
+        $policy = \OCA\Mcp\Tests\Unit\InMemoryConfig::policy($this->policyConfig, new \OCA\Mcp\Tests\Unit\OAuth\InMemoryOAuthStore());
         foreach (GrantPolicy::CATALOG as $module => $operations) {
             foreach ($operations as $operation) {
                 $policy->setGrant('alice', $module, $operation, true);
@@ -321,10 +329,11 @@ final class VisibilityContractTest extends TestCase {
     }
 
     private function registry(array $modules): ToolRegistry {
-        foreach (['files_get_image_description', 'files_set_image_description', 'files_list_tags', 'files_set_tags', 'files_create_upload_link'] as $tool) {
-            InMemoryConfig::storeToolPolicy($this->config->mock($this), 'user', 'alice', $tool, 'allow');
-        }
         $policy = $this->policy();
+        foreach (['files_get_image_description', 'files_set_image_description', 'files_list_tags', 'files_set_tags', 'files_create_upload_link',
+            'files_upload_binary', 'files_upload_init'] as $tool) {
+            InMemoryConfig::storeToolPolicy($this->policyConfig, 'user', 'alice', $tool, 'allow');
+        }
         $apps = $this->createMock(IAppManager::class);
         $apps->method('isEnabledForUser')->willReturn(true);
         $users = $this->createMock(IUserManager::class);
@@ -674,6 +683,16 @@ final class VisibilityContractTest extends TestCase {
             }
         }
         $this->assertArrayNotHasKey('/alice/files/SecretFolder/novo.txt', $this->tree->nodes);
+
+        foreach (['files_upload_binary', 'files_upload_init'] as $tool) {
+            $input = ['size' => 0, 'sha256' => hash('sha256', ''), 'request_id' => 'preview'];
+            foreach (['/secret_direct.txt', '/SecretFolder/novo.zip'] as $path) {
+                $res = $registry->call($tool, ['path' => $path] + $input, 'alice');
+                $this->assertTrue($res['isError'] ?? false, $tool);
+                $this->assertStringStartsWith(FileAccessMessages::notFound(), $res['content'][0]['text'], $tool);
+                $assertNoLeak($res['content'][0]['text']);
+            }
+        }
 
         // 15. files_copy (source hidden, destination hidden, destination collision)
         $this->tree->addFile('/alice/files/visible.txt', 'visible');

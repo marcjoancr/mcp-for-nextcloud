@@ -626,6 +626,11 @@ class Application extends App implements IBootstrap {
         ));
         $context->registerService(\OCA\Mcp\Platform\FileAccess\References\FileReferenceScope::class,
             static fn (ContainerInterface $c) => $c->get(\OCA\Mcp\Access\ResourceScope\FilesReferenceScope::class));
+        $context->registerService(\OCA\Mcp\Modules\Files\Upload\UploadSpool::class, static fn (ContainerInterface $c) => new \OCA\Mcp\Modules\Files\Upload\UploadSpool(
+            $c->get(\OCP\Files\AppData\IAppDataFactory::class)->get('mcp_binary_upload'),
+            $c->get(\OCP\Lock\ILockingProvider::class),
+            $c->get(\OCP\AppFramework\Utility\ITimeFactory::class),
+        ));
         $context->registerService(FilesModule::class, static fn (ContainerInterface $c): FilesModule => new FilesModule([
             'files_list' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\ListFiles::class),
             'files_search' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\SearchFiles::class),
@@ -656,6 +661,12 @@ class Application extends App implements IBootstrap {
             'files_unshare' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\UnshareFile::class),
             'files_upload' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\UploadFile::class),
             'files_create' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\CreateFile::class),
+            'files_upload_binary' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\UploadBinaryFile::class),
+            'files_upload_init' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\InitUploadTransfer::class),
+            'files_upload_chunk' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\AppendUploadChunk::class),
+            'files_upload_status' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\CheckUploadStatus::class),
+            'files_upload_complete' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\CompleteUploadTransfer::class),
+            'files_upload_abort' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\AbortUploadTransfer::class),
         ], static fn () => $c->get(\OCA\Mcp\Access\ResourceScope\FilesAccessGuard::class)->assertScopeReadable()));
         $context->registerService(\OCA\Mcp\Modules\Files\Tools\SearchFiles::class,
             static fn (ContainerInterface $c): \OCA\Mcp\Modules\Files\Tools\SearchFiles => new \OCA\Mcp\Modules\Files\Tools\SearchFiles(

@@ -23,6 +23,10 @@
     "lib/public/EventDispatcher/Event.php": {
       "url": "https://raw.githubusercontent.com/nextcloud/server/v31.0.0/lib/public/EventDispatcher/Event.php",
       "sha256": "5e863c02c49ebed5caec574b5120832825fe881ca9ff55aabf4dd89e371d777d"
+    },
+    "lib/public/Files/Storage/ILockingStorage.php": {
+      "url": "https://raw.githubusercontent.com/nextcloud/server/v31.0.0/lib/public/Files/Storage/ILockingStorage.php",
+      "sha256": "23b03972cebecd5a487baafc2db9baa2a90d59814396b299b624992ffaadb783"
     }
   },
   "32": {
@@ -49,6 +53,10 @@
     "lib/public/EventDispatcher/Event.php": {
       "url": "https://raw.githubusercontent.com/nextcloud/server/v32.0.0/lib/public/EventDispatcher/Event.php",
       "sha256": "5e863c02c49ebed5caec574b5120832825fe881ca9ff55aabf4dd89e371d777d"
+    },
+    "lib/public/Files/Storage/ILockingStorage.php": {
+      "url": "https://raw.githubusercontent.com/nextcloud/server/v32.0.0/lib/public/Files/Storage/ILockingStorage.php",
+      "sha256": "23b03972cebecd5a487baafc2db9baa2a90d59814396b299b624992ffaadb783"
     }
   },
   "33": {
@@ -75,6 +83,10 @@
     "lib/public/EventDispatcher/Event.php": {
       "url": "https://raw.githubusercontent.com/nextcloud/server/v33.0.0/lib/public/EventDispatcher/Event.php",
       "sha256": "5e863c02c49ebed5caec574b5120832825fe881ca9ff55aabf4dd89e371d777d"
+    },
+    "lib/public/Files/Storage/ILockingStorage.php": {
+      "url": "https://raw.githubusercontent.com/nextcloud/server/v33.0.0/lib/public/Files/Storage/ILockingStorage.php",
+      "sha256": "23b03972cebecd5a487baafc2db9baa2a90d59814396b299b624992ffaadb783"
     }
   },
   "34": {
@@ -101,6 +113,10 @@
     "lib/public/EventDispatcher/Event.php": {
       "url": "https://raw.githubusercontent.com/nextcloud/server/v34.0.0/lib/public/EventDispatcher/Event.php",
       "sha256": "3331e32fc17d1cc406c5e16df14364333b41bfcee9a81dd0b15c5a22ad1e6c3f"
+    },
+    "lib/public/Files/Storage/ILockingStorage.php": {
+      "url": "https://raw.githubusercontent.com/nextcloud/server/v34.0.0/lib/public/Files/Storage/ILockingStorage.php",
+      "sha256": "23b03972cebecd5a487baafc2db9baa2a90d59814396b299b624992ffaadb783"
     }
   },
   "35": {
@@ -127,6 +143,10 @@
     "lib/public/EventDispatcher/Event.php": {
       "url": "https://raw.githubusercontent.com/nextcloud/server/v35.0.0/lib/public/EventDispatcher/Event.php",
       "sha256": "59e50d933879a0150bee6aacd7d062d047015150f5b7599db9cac3d00549f24c"
+    },
+    "lib/public/Files/Storage/ILockingStorage.php": {
+      "url": "https://raw.githubusercontent.com/nextcloud/server/v35.0.0/lib/public/Files/Storage/ILockingStorage.php",
+      "sha256": "6acbca7f2d58150e49f3dc58581716e8ae9eaa5ce75751b9fa720e1a75774c5d"
     }
   }
 }
