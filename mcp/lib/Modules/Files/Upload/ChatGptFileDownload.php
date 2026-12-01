@@ -12,16 +12,15 @@ use OCP\Http\Client\IClientService;
 
 /** Reads the verified bytes of a temporary OpenAI file reference. */
 final class ChatGptFileDownload {
-    private const PREFIX = 'https://files.oaiusercontent.com/';
+    private const FILE_URL = '~\Ahttps://(?:files|sdmntprnortheu|sdmntprdenmarkeast)\.oaiusercontent\.com/.~';
     private const TIMEOUT_SECONDS = 30;
 
     public function __construct(private IClientService $clients) {}
 
     public static function checkUrl(#[\SensitiveParameter] string $url): void {
-        if (!str_starts_with($url, self::PREFIX) || strlen($url) > 8192
-            || strlen($url) <= strlen(self::PREFIX) || strpbrk($url, "\\#") !== false
+        if (strlen($url) > 8192 || preg_match(self::FILE_URL, $url) !== 1 || strpbrk($url, "\\#") !== false
             || preg_match('/[\x00-\x20\x7f]/', $url) === 1) {
-            throw new UploadFailure('reference_origin_unsupported', 'Use a temporary HTTPS file reference from files.oaiusercontent.com.');
+            throw new UploadFailure('reference_origin_unsupported', 'Use a temporary HTTPS file reference from a supported OpenAI file host.');
         }
     }
 

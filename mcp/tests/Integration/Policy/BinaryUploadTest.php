@@ -65,7 +65,7 @@ final class BinaryUploadTest extends OAuthAccountTestCase {
         $bytes = str_repeat("%PDF-1.7\0\xff", 350000);
         $metadata = $this->metadata('referencia.pdf', $bytes) + ['file' => [
             'file_id' => 'file-native-contract',
-            'download_url' => 'https://files.oaiusercontent.com/file-native-contract?sig=temporary-contract',
+            'download_url' => 'https://sdmntprnortheu.oaiusercontent.com/files/file-native-contract?sig=temporary-contract',
         ]];
         $plan = $this->ok($this->mcp->tool($tool, $metadata));
         self::assertTrue($plan['requiresConfirmation']);
@@ -74,8 +74,14 @@ final class BinaryUploadTest extends OAuthAccountTestCase {
         self::assertFalse($this->folder->nodeExists('referencia.pdf'));
 
         $newFile = $metadata;
-        $newFile['file']['file_id'] = 'file-different';
-        $replacement = $this->ok($this->mcp->write($tool, $newFile + ['plan_state' => $plan['plan_state']]));
+        $newFile['file']['file_id'] = 'file-refreshed';
+        $newFile['file']['download_url'] = 'https://sdmntprdenmarkeast.oaiusercontent.com/files/file-refreshed?sig=temporary-refreshed';
+        $refreshed = $this->ok($this->mcp->tool($tool, $newFile));
+        self::assertSame($plan['plan_state'], $refreshed['plan_state']);
+
+        $changed = $newFile;
+        $changed['sha256'] = hash('sha256', $bytes . 'changed');
+        $replacement = $this->ok($this->mcp->write($tool, $changed + ['plan_state' => $plan['plan_state']]));
         self::assertTrue($replacement['requiresConfirmation']);
         self::assertNotSame($plan['plan_state'], $replacement['plan_state']);
 
@@ -86,7 +92,9 @@ final class BinaryUploadTest extends OAuthAccountTestCase {
         self::assertFalse($this->folder->nodeExists('referencia.pdf'));
     }
 
-    public function testReferenceStreamPublishesMultiMegabyteBytesAndReturnsTheSameReceiptOnRetry(): void {
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true])]
+    public function testReferenceStreamPublishesMultiMegabyteBytesAndReturnsTheSameReceiptOnRetry(bool $legacy): void {
         $config = Server::get(IConfig::class);
         if ($config->getSystemValueString('memcache.locking') !== '\OC\Memcache\Redis') {
             self::markTestSkipped('Exercises the Redis rename path from the native test process.');
@@ -102,7 +110,7 @@ final class BinaryUploadTest extends OAuthAccountTestCase {
         $response->method('getBody')->willReturn($stream);
         $response->method('getHeader')->willReturn('');
         $client = $this->createMock(\OCP\Http\Client\IClient::class);
-        $url = 'https://files.oaiusercontent.com/file-native-fixture?sig=temporary-fixture';
+        $url = 'https://sdmntprnortheu.oaiusercontent.com/files/file-native-fixture?sig=temporary-fixture';
         $client->expects(self::once())->method('get')->with($url)->willReturn($response);
         $service = $this->createMock(\OCP\Http\Client\IClientService::class);
         $service->method('newClient')->willReturn($client);
@@ -124,12 +132,28 @@ final class BinaryUploadTest extends OAuthAccountTestCase {
             ));
             $plan = $call(fn () => $tool->preview($metadata, $context));
             self::assertFalse($this->folder->nodeExists('referencia-real.pdf'));
+            if ($legacy) {
+                $plans = Server::get(\OCA\Mcp\Mcp\Confirmation\PlanState::class);
+                $connection = Server::get(\OCA\Mcp\Modules\Files\Contracts\FileConnectionContext::class)->current();
+                $name = 'files_upload_reference';
+                $id = $plans->of($name . '/session', $this->uid, [$connection, $metadata['request_id']]);
+                $source = hash('sha256', $metadata['file']['file_id']);
+                $oldPlanData = array_diff_key($plan, ['plan_state' => true]);
+                $oldPlan = $plans->of($name, $this->uid, [$connection, $oldPlanData, $metadata['request_id'], $source]);
+                Server::get(\OCA\Mcp\Modules\Files\Upload\UploadSpool::class)->reserve($id, [
+                    'user' => $this->uid, 'connection' => $connection, 'path' => $plan['path'], 'size' => $plan['size'],
+                    'digest' => $plan['sha256'], 'folderId' => $plan['destinationFolderId'], 'shared' => null,
+                    'plan' => $oldPlan, 'source' => $source,
+                ]);
+            }
             $confirmed = $metadata + ['plan_state' => $plan['plan_state']];
+            $confirmed['file']['file_id'] = 'file-confirmation-fixture';
             $first = $call(fn () => $tool->execute($confirmed, $context));
             $receipt = $first['structuredContent'] ?? [];
             self::assertSame('completed', $receipt['status'] ?? null, json_encode($first, JSON_THROW_ON_ERROR));
             self::assertSame(hash('sha256', $bytes), $receipt['sha256']);
             self::assertSame($bytes, $this->folder->get('referencia-real.pdf')->getContent());
+            $confirmed['file']['file_id'] = 'file-retry-fixture';
             self::assertSame($receipt, $call(fn () => $tool->execute($confirmed, $context))['structuredContent']);
         } finally {
             $sapi->setValue($guard, $previousSapi);

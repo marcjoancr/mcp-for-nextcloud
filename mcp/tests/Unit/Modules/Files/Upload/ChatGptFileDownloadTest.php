@@ -16,10 +16,19 @@ use PHPUnit\Framework\TestCase;
 final class ChatGptFileDownloadTest extends TestCase {
     private const URL = 'https://files.oaiusercontent.com/file-example?sig=temporary';
 
-    public function testDownloadsMultiMegabyteBinaryWithRedirectsDisabled(): void {
+    public static function supportedOrigins(): array {
+        return [
+            'files' => [self::URL],
+            'north europe' => ['https://sdmntprnortheu.oaiusercontent.com/files/file-example?sig=temporary'],
+            'denmark east' => ['https://sdmntprdenmarkeast.oaiusercontent.com/files/file-example?sig=temporary'],
+        ];
+    }
+
+    #[DataProvider('supportedOrigins')]
+    public function testDownloadsMultiMegabyteBinaryWithRedirectsDisabled(string $url): void {
         $bytes = str_repeat("%PDF-1.7\0\xff", 350000);
-        $service = $this->service($bytes, strlen($bytes));
-        $file = (new ChatGptFileDownload($service))->open(self::URL, strlen($bytes), hash('sha256', $bytes));
+        $service = $this->service($bytes, strlen($bytes), url: $url);
+        $file = (new ChatGptFileDownload($service))->open($url, strlen($bytes), hash('sha256', $bytes));
         try {
             self::assertSame($bytes, stream_get_contents($file));
         } finally {
@@ -52,7 +61,9 @@ final class ChatGptFileDownloadTest extends TestCase {
         $service->expects(self::never())->method('newClient');
         $download = new ChatGptFileDownload($service);
         foreach (['http://files.oaiusercontent.com/test', 'https://example.test/test', 'https://files.oaiusercontent.com.example.test/test',
-            'https://files.oaiusercontent.com@localhost/test', 'https://files.oaiusercontent.com:444/test', 'https://files.oaiusercontent.com/test#fragment'] as $url) {
+            'https://files.oaiusercontent.com@localhost/test', 'https://files.oaiusercontent.com:444/test', 'https://files.oaiusercontent.com/test#fragment',
+            'https://unverified.oaiusercontent.com/test', 'https://sdmntprnortheu.oaiusercontent.com.example.test/test',
+            'https://sdmntprnortheu.oaiusercontent.com@localhost/test'] as $url) {
             try {
                 $download->open($url, 0, hash('sha256', ''));
                 self::fail('A disallowed origin was accepted');
@@ -62,7 +73,7 @@ final class ChatGptFileDownloadTest extends TestCase {
         }
     }
 
-    private function service(string $bytes, int|string $length, int $status = 200): IClientService {
+    private function service(string $bytes, int|string $length, int $status = 200, string $url = self::URL): IClientService {
         $stream = fopen('php://temp', 'w+b');
         fwrite($stream, $bytes);
         rewind($stream);
@@ -71,7 +82,7 @@ final class ChatGptFileDownloadTest extends TestCase {
         $response->method('getHeader')->willReturnCallback(fn (string $name): string => $name === 'Content-Length' ? (string)$length : '');
         $response->method('getBody')->willReturn($stream);
         $client = $this->createMock(IClient::class);
-        $client->expects(self::once())->method('get')->with(self::URL, self::callback(static fn (array $options): bool =>
+        $client->expects(self::once())->method('get')->with($url, self::callback(static fn (array $options): bool =>
             $options['allow_redirects'] === false && $options['stream'] === true && $options['decode_content'] === false))->willReturn($response);
         $service = $this->createMock(IClientService::class);
         $service->expects(self::once())->method('newClient')->willReturn($client);

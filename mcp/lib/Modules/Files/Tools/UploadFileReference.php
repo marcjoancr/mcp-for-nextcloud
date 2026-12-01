@@ -34,7 +34,7 @@ final class UploadFileReference extends StartUploadTransfer {
         ];
         return new ToolDefinition(
             'files_upload_reference', 'files', 'create',
-            'Create a new file from a native ChatGPT file reference up to 64 MiB or the server limit. Supply the original byte count and SHA-256 from the file client. Preview and confirm using the same file ID, path, size, hash and request ID. The server downloads the bytes after confirmation. A client with filesystem access can use a resumable upload when it has no native file reference.',
+            'Create a new file from a native ChatGPT file reference up to 64 MiB or the server limit. Supply the original byte count and SHA-256 from the file client. Preview and confirm using the same path, size, hash and request ID. A refreshed reference may have a different file ID. The server downloads the bytes after confirmation. A client with filesystem access can use a resumable upload when it has no native file reference.',
             self::schema(self::startProperties(UploadBytes::MAX_FILE) + ['file' => $file], ['path', 'size', 'sha256', 'file']),
             openaiFileParameters: ['file'],
         );

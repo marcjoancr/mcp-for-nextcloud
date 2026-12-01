@@ -86,11 +86,12 @@ Supply those values as metadata. ChatGPT supplies `file_id` and a temporary
 `download_url` using `openai/fileParams`. The file bytes travel directly to
 Nextcloud after confirmation. [OpenAI file parameters](https://developers.openai.com/plugins/reference#file-apis)
 
-Use the same file ID, path, size, SHA-256 and `request_id` for a retry. If the
-link expires, obtain a fresh reference to the same file. The signed URL is used
-only for the download. Nextcloud checks the declared length and hash before
+Use the same path, size, SHA-256 and `request_id` for confirmation and retries.
+If the link expires or the client uploads the file again, use the new reference
+for the same bytes. The signed URL is used only for the download. Nextcloud checks the declared length and hash before
 publication, and a completed retry returns the prior receipt. The downloader
-accepts HTTPS on `files.oaiusercontent.com` and refuses redirects.
+accepts HTTPS on `files.oaiusercontent.com`, `sdmntprnortheu.oaiusercontent.com`
+and `sdmntprdenmarkeast.oaiusercontent.com`. Redirects are refused.
 
 A path such as `/mnt/data/report.pdf` belongs to the environment that generated
 it. Nextcloud cannot read that path through MCP. Support for passing a freshly

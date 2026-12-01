@@ -38,11 +38,10 @@ final class BinaryUploads {
             'expiresInSeconds' => UploadSpool::TTL,
             'message' => 'This upload will create a new file without replacing an existing file.',
         ];
-        $approval = [$this->connection->current(), $plan, $arguments['request_id'] ?? null];
-        if (isset($arguments['file'])) {
-            $approval[] = hash('sha256', $arguments['file']['file_id']);
-        }
-        $plan[PlanState::ARGUMENT] = $this->plans->of($tool, $user, $approval);
+        // A client can obtain a different reference for the same bytes between preview and confirmation.
+        $plan[PlanState::ARGUMENT] = $this->plans->of($tool, $user, [
+            $this->connection->current(), $plan, $arguments['request_id'] ?? null,
+        ]);
         return $plan;
     }
 
@@ -56,8 +55,8 @@ final class BinaryUploads {
         $size = $arguments['size'];
         $request = $arguments['request_id'] ?? $path . ':' . $size . ':' . $digest;
         $id = $this->plans->of($tool . '/session', $user, [$this->connection->current(), $request]);
-        $source = isset($arguments['file']) ? hash('sha256', $arguments['file']['file_id']) : null;
-        return $this->spool->locked($id, function () use ($tool, $user, $arguments, $bytes, $path, $digest, $size, $id, $source, $openSource): array {
+        $reference = $openSource !== null;
+        return $this->spool->locked($id, function () use ($tool, $user, $arguments, $bytes, $path, $digest, $size, $id, $reference, $openSource): array {
             $folder = $this->spool->find($id);
             $manifest = $folder === null ? null : $this->spool->read($folder, 'manifest');
             if ($folder !== null && $this->spool->expired($folder, $manifest)) {
@@ -80,11 +79,13 @@ final class BinaryUploads {
                     'path' => $path, 'size' => $size, 'digest' => $digest,
                     'folderId' => $plan['destinationFolderId'], 'shared' => $plan['shared'][0] ?? null,
                     'plan' => $plan[PlanState::ARGUMENT],
-                ] + ($source === null ? [] : ['source' => $source]);
+                ] + ($reference ? ['source' => 'reference'] : []);
                 $this->spool->reserve($id, $manifest);
                 [$folder, $manifest] = $this->session($id, $user);
             } elseif ($manifest['path'] !== $path || $manifest['size'] !== $size || $manifest['digest'] !== $digest
-                || ($manifest['source'] ?? null) !== $source || !PlanState::matches($manifest['plan'], $arguments)) {
+                || isset($manifest['source']) !== $reference
+                || (!PlanState::matches($manifest['plan'], $arguments)
+                    && !$this->acceptRefreshedLegacyPlan($folder, $manifest, $tool, $user, $arguments))) {
                 throw new UploadFailure('request_conflict', 'This request_id already belongs to a different upload.');
             } elseif ($manifest['shared'] !== null && ($arguments['confirm_shared'] ?? false) !== true) {
                 throw new UploadFailure('shared_confirmation_required', 'This upload requires confirm_shared: true.');
@@ -102,6 +103,26 @@ final class BinaryUploads {
         });
     }
 
+    private function acceptRefreshedLegacyPlan(ISimpleFolder $folder, array $manifest, string $tool, string $user, array $arguments): bool {
+        if (!isset($manifest['source']) || $manifest['source'] === 'reference') {
+            return false;
+        }
+        $refreshed = $this->spool->read($folder, 'reference-plan')['plan'] ?? null;
+        if (is_string($refreshed) && PlanState::matches($refreshed, $arguments)) {
+            return true;
+        }
+        if ($folder->fileExists('receipt') || $folder->fileExists('aborted')) {
+            return false;
+        }
+        // Keep the original token and authorize the new one against the live destination before resuming.
+        $plan = $this->plan($tool, $user, $arguments)[PlanState::ARGUMENT];
+        if (!PlanState::matches($plan, $arguments)) {
+            return false;
+        }
+        $this->spool->record($folder, 'reference-plan', ['plan' => $plan]);
+        return true;
+    }
+
     public function status(string $id, string $user): array {
         return $this->within($id, $user, fn ($folder, $manifest) => $this->state($id, $folder, $manifest));
     }
@@ -109,7 +130,7 @@ final class BinaryUploads {
     public function chunk(string $id, string $user, array $arguments): array {
         return $this->within($id, $user, function ($folder, $manifest) use ($id, $arguments): array {
             if (isset($manifest['source'])) {
-                throw new UploadFailure('reference_required', 'Retry this upload with the same file reference.');
+                throw new UploadFailure('reference_required', 'Retry this upload with a reference to the original bytes.');
             }
             $offset = $arguments['offset'];
             $size = min(UploadBytes::CHUNK, $manifest['size'] - $offset);
@@ -242,7 +263,7 @@ final class BinaryUploads {
         if (!$folder->fileExists('receipt')) {
             $size = $manifest['size'];
             if (isset($manifest['source']) && $openSource === null) {
-                throw new UploadFailure('reference_required', 'Retry this upload with the same file reference.');
+                throw new UploadFailure('reference_required', 'Retry this upload with a reference to the original bytes.');
             }
             $next = $openSource === null ? $this->nextOffset($folder, $size) : $size;
             if ($next !== $size) {
