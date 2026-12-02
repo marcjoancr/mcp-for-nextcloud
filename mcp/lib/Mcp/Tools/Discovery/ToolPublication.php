@@ -16,7 +16,7 @@ final class ToolPublication {
      * guide both describe the `confirm` argument of every write.
      *
      * @param array<string, mixed> $definition a tool definition of a module, or of the guide itself
-     * @return array{name:string, title:string, description:string, inputSchema:array<string, mixed>, annotations:array<string, bool|string>, module:string, operation:string, app?:string, grantAnyOf?:list<string>}
+     * @return array{name:string, title:string, description:string, inputSchema:array<string, mixed>, annotations:array<string, bool|string>, module:string, operation:string, app?:string, grantAnyOf?:list<string>, _meta?:array<string,mixed>}
      */
     public static function present(array $definition): array {
         $definition = WriteGate::publish($definition);
@@ -33,6 +33,7 @@ final class ToolPublication {
             'module' => $definition['module'],
             'operation' => $definition['operation'],
         ] + (isset($definition['app']) ? ['app' => $definition['app']] : [])
-            + (isset($definition['grantAnyOf']) ? ['grantAnyOf' => $definition['grantAnyOf']] : []);
+            + (isset($definition['grantAnyOf']) ? ['grantAnyOf' => $definition['grantAnyOf']] : [])
+            + (isset($definition['_meta']) ? ['_meta' => $definition['_meta']] : []);
     }
 }

@@ -49,6 +49,7 @@ file there. The filename policy applies to the final name.
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `files_upload_binary` | `path`, `size`, `sha256`, `request_id?` | Preview using metadata. Confirm with `plan_state` and `content_base64` to create a file up to 256 KiB. |
+| `files_upload_reference` | `path`, `size`, `sha256`, `file`, `request_id?` | Preview a native ChatGPT file reference. Confirm to stream and publish up to 64 MiB or the server's lower upload limit. |
 | `files_upload_init` | `path`, `size`, `sha256`, `request_id` | Preview and authorize a resumable upload up to 64 MiB or the server's lower configured upload limit. Confirmation returns `uploadId`, `chunkBytes`, `nextOffset` and `expiresAt`. |
 | `files_upload_chunk` | `upload_id`, `offset`, `content_base64` | Send the next chunk at the returned byte offset. Each chunk has exactly `chunkBytes` decoded bytes, except the final chunk. Repeating an earlier chunk with identical bytes is safe while the transfer is pending. |
 | `files_upload_status` | `upload_id` | Get `nextOffset` to resume, or retrieve the completed receipt. |
@@ -76,11 +77,29 @@ For a directory tree, authorize any missing folders with `files_mkdir`, preserve
 the relative paths and use one request ID per file. Structured transfer errors
 include a stable `code` and, for offset and incomplete errors, `nextOffset`.
 
-A sandbox-only file path is local to the sandbox. ChatGPT plugins can exchange
-eligible files through [OpenAI file parameters](https://developers.openai.com/plugins/reference#file-apis)
-if the host can supply a file reference. That mechanism requires a host-specific
-bridge and verification with generated artifacts. These tools currently accept
-bytes sent by the MCP client and the original `files_upload` URL remains available.
+### Native file references in ChatGPT
+
+Use `files_upload_reference` when ChatGPT can provide the original as a native
+file input. Attach the file in the conversation or select it from the file library
+when available. Compute the original size and SHA-256 with a file-capable client.
+Supply those values as metadata. ChatGPT supplies `file_id` and a temporary
+`download_url` using `openai/fileParams`. The file bytes travel directly to
+Nextcloud after confirmation. [OpenAI file parameters](https://developers.openai.com/plugins/reference#file-apis)
+
+Use the same path, size, SHA-256 and `request_id` for confirmation and retries.
+If the link expires or the client uploads the file again, use the new reference
+for the same bytes. The signed URL is used only for the download. Nextcloud checks the declared length and hash before
+publication, and a completed retry returns the prior receipt. The downloader
+accepts HTTPS on `files.oaiusercontent.com`, `sdmntprnortheu.oaiusercontent.com`
+and `sdmntprdenmarkeast.oaiusercontent.com`. Redirects are refused.
+
+A path such as `/mnt/data/report.pdf` belongs to the environment that generated
+it. Nextcloud cannot read that path through MCP. Support for passing a freshly
+generated artifact directly needs verification in the ChatGPT session that
+produced it. If needed, download the artifact and attach it back to the chat
+or upload it through Nextcloud Files. A client with filesystem access can use
+the resumable chunk tools or the temporary PUT link if it can reach Nextcloud.
+Each transfer authorizes one file. A ZIP can be saved as a file for later use.
 
 ## Safe replacement and filename policy
 

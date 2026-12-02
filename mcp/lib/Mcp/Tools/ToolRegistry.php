@@ -49,7 +49,7 @@ class ToolRegistry {
      * that only shows the beginning of the list still shows it.
      *
      * @param string $userId authenticated user
-     * @return list<array{name:string, title:string, description:string, inputSchema:array<string, mixed>, annotations:array<string, bool|string>}> tools the user may call now
+     * @return list<array{name:string, title:string, description:string, inputSchema:array<string, mixed>, annotations:array<string, bool|string>, _meta?:array<string,mixed>}> tools the user may call now
      */
     public function list(string $userId): array {
         $definitions = $this->definitions($userId);
@@ -63,7 +63,7 @@ class ToolRegistry {
                 'description' => $definition['description'],
                 'inputSchema' => $definition['inputSchema'],
                 'annotations' => $definition['annotations'],
-            ],
+            ] + (isset($definition['_meta']) ? ['_meta' => $definition['_meta']] : []),
             $definitions,
         );
     }

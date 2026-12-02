@@ -662,6 +662,7 @@ class Application extends App implements IBootstrap {
             'files_upload' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\UploadFile::class),
             'files_create' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\CreateFile::class),
             'files_upload_binary' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\UploadBinaryFile::class),
+            'files_upload_reference' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\UploadFileReference::class),
             'files_upload_init' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\InitUploadTransfer::class),
             'files_upload_chunk' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\AppendUploadChunk::class),
             'files_upload_status' => static fn () => $c->get(\OCA\Mcp\Modules\Files\Tools\CheckUploadStatus::class),

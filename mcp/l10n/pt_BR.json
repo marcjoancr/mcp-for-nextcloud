@@ -1708,6 +1708,7 @@
     "Not created: what it belongs to was only probably created. Check it, then create this one." : "Não criado: aquilo a que pertence foi apenas provavelmente criado. Confira e depois crie este.",
     "Upload new file" : "Enviar arquivo novo",
     "Upload binary file" : "Enviar arquivo binário",
+    "Upload file by reference" : "Enviar arquivo por referência",
     "Start resumable upload" : "Iniciar envio retomável",
     "Send file chunk" : "Enviar fragmento do arquivo",
     "Check file upload status" : "Consultar o estado do envio",

@@ -81,6 +81,7 @@ final class ToolPresentation {
             'files_checkout' => Translator::t('Download file for local editing'),
             'files_upload' => Translator::t('Upload new file'),
             'files_upload_binary' => Translator::t('Upload binary file'),
+            'files_upload_reference' => Translator::t('Upload file by reference'),
             'files_upload_init' => Translator::t('Start resumable upload'),
             'files_upload_chunk' => Translator::t('Send file chunk'),
             'files_upload_status' => Translator::t('Check file upload status'),

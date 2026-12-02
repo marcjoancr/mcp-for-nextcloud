@@ -32,7 +32,7 @@ final class FilesPlanRenderer {
         if (in_array($tool, ['files_upload', 'files_create'], true)) {
             return CreationPlanRenderer::render($tool, $plan);
         }
-        if (in_array($tool, ['files_upload_binary', 'files_upload_init'], true)) {
+        if (in_array($tool, ['files_upload_binary', 'files_upload_reference', 'files_upload_init'], true)) {
             $path = PlanFormatting::text($plan, 'path');
             return $path === null ? null : implode("\n", array_merge([
                 Translator::t('Create the new file %s with the content you send.', [PlanFormatting::bold($path)]),

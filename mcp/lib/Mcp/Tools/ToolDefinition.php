@@ -11,6 +11,7 @@ namespace OCA\Mcp\Mcp\Tools;
 final readonly class ToolDefinition {
     /** @param array<string, mixed> $inputSchema
      * @param array<string,list<string>>|null $grantAllOf Additional required module operations; internal metadata only.
+     * @param list<string> $openaiFileParameters Top-level file reference arguments populated by ChatGPT.
      */
     public function __construct(
         public string $name,
@@ -23,6 +24,7 @@ final readonly class ToolDefinition {
         public ?bool $destructiveHint = null,
         public ?array $grantAllOf = null,
         public bool $requiresAdmin = false,
+        public array $openaiFileParameters = [],
     ) {}
 
     /** @return array<string, mixed> the legacy ToolModule definition shape */
@@ -43,6 +45,9 @@ final readonly class ToolDefinition {
         }
         if ($this->grantAllOf !== null) { $definition['grantAllOf'] = $this->grantAllOf; }
         if ($this->requiresAdmin) { $definition['requiresAdmin'] = true; }
+        if ($this->openaiFileParameters !== []) {
+            $definition['_meta'] = ['openai/fileParams' => $this->openaiFileParameters];
+        }
         $definition['description'] = $this->description;
         $definition['inputSchema'] = $this->inputSchema;
         return $definition;

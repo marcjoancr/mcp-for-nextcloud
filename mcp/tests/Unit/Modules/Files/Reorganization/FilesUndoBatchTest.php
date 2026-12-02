@@ -78,10 +78,17 @@ final class FilesUndoBatchTest extends FilesToolsTestCase {
         $this->visibilityGuard->clearCache();
         $measuring = true;
         $out = null;
+        // PHPUnit collects between tests, but this batch creates many short-lived cycles within one case.
+        $garbageCollectionWasEnabled = gc_enabled();
+        gc_enable();
         try {
             $out = $this->json('files_undo_batch', ['batch_id' => $id, 'confirm' => true]);
         } catch (ToolFailure) {
             // The old quadratic implementation can exhaust the bounded budget.
+        } finally {
+            if (!$garbageCollectionWasEnabled) {
+                gc_disable();
+            }
         }
         fwrite(STDERR, "undo N=$size tag queries=$queries (limit=" . (12 * $size) . ")\n");
         $this->assertLessThanOrEqual(12 * $size, $queries);

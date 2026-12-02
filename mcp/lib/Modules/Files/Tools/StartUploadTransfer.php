@@ -31,7 +31,7 @@ abstract class StartUploadTransfer extends UploadTransferTool {
         ];
     }
 
-    final public function preview(array $arguments, ToolContext $context): array {
+    public function preview(array $arguments, ToolContext $context): array {
         return $this->uploads->plan(static::definition()->name, $context->userId, $arguments);
     }
 }

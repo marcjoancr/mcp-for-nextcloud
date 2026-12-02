@@ -1727,6 +1727,7 @@
         "Not created: what it belongs to was only probably created. Check it, then create this one.": "No creat: allò al que pertany només es va crear probablement. Comprovi-ho i després creu est.",
         "Upload new file": "Pujar fitxer nou",
         "Upload binary file": "Pujar un fitxer binari",
+        "Upload file by reference": "Pujar un fitxer per referència",
         "Start resumable upload": "Iniciar una pujada reprenable",
         "Send file chunk": "Enviar un fragment del fitxer",
         "Check file upload status": "Consultar l’estat de la pujada",

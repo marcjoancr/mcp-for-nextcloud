@@ -130,7 +130,7 @@ final class SharedMcpMigrationCompatibilityTest extends TestCase {
                 $modules[] = new class($files) implements ToolModule, \OCA\Mcp\Mcp\Guide\ToolGuideNotes {
                     public function __construct(private \OCA\Mcp\Modules\Files\FilesModule $files) {}
                     public function definitions(): array {
-                        $transfers = ['files_upload_binary', 'files_upload_init', 'files_upload_chunk', 'files_upload_status', 'files_upload_complete', 'files_upload_abort'];
+                        $transfers = ['files_upload_binary', 'files_upload_reference', 'files_upload_init', 'files_upload_chunk', 'files_upload_status', 'files_upload_complete', 'files_upload_abort'];
                         return array_values(array_filter($this->files->definitions(),
                             static fn (array $definition): bool => !in_array($definition['name'], $transfers, true)));
                     }

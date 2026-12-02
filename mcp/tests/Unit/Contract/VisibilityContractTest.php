@@ -80,6 +80,7 @@ final class VisibilityContractTest extends TestCase {
         'files_unshare' => 'unshare',
         'files_upload' => 'upload',
         'files_upload_binary' => 'binary upload path',
+        'files_upload_reference' => 'reference upload path',
         'files_upload_init' => 'resumable upload path',
         'files_upload_chunk' => 'upload handle scoped to the destination',
         'files_upload_status' => 'upload handle scoped to the destination',
@@ -331,7 +332,7 @@ final class VisibilityContractTest extends TestCase {
     private function registry(array $modules): ToolRegistry {
         $policy = $this->policy();
         foreach (['files_get_image_description', 'files_set_image_description', 'files_list_tags', 'files_set_tags', 'files_create_upload_link',
-            'files_upload_binary', 'files_upload_init'] as $tool) {
+            'files_upload_binary', 'files_upload_reference', 'files_upload_init'] as $tool) {
             InMemoryConfig::storeToolPolicy($this->policyConfig, 'user', 'alice', $tool, 'allow');
         }
         $apps = $this->createMock(IAppManager::class);
@@ -684,8 +685,11 @@ final class VisibilityContractTest extends TestCase {
         }
         $this->assertArrayNotHasKey('/alice/files/SecretFolder/novo.txt', $this->tree->nodes);
 
-        foreach (['files_upload_binary', 'files_upload_init'] as $tool) {
+        foreach (['files_upload_binary', 'files_upload_reference', 'files_upload_init'] as $tool) {
             $input = ['size' => 0, 'sha256' => hash('sha256', ''), 'request_id' => 'preview'];
+            if ($tool === 'files_upload_reference') {
+                $input['file'] = ['file_id' => 'file-test', 'download_url' => 'https://files.oaiusercontent.com/file-test'];
+            }
             foreach (['/secret_direct.txt', '/SecretFolder/novo.zip'] as $path) {
                 $res = $registry->call($tool, ['path' => $path] + $input, 'alice');
                 $this->assertTrue($res['isError'] ?? false, $tool);
