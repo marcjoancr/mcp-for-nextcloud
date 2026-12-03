@@ -14,7 +14,7 @@ use OCA\Mcp\Mcp\Resources\ResourceRegistry;
 use OCA\Mcp\Platform\Time\UserTimezone;
 use OCA\Mcp\Access\Visibility\VisibilityGuard;
 use OCA\Mcp\Modules\Calendar\CalendarModule;
-use OCA\Mcp\Modules\CustomerCheck;
+use OCA\Mcp\Modules\Check\CheckModuleCatalog;
 use OCA\Mcp\Modules\Deck\DeckModule;
 use OCA\Mcp\Modules\Deck\CommentAccess;
 use OCA\Mcp\Modules\Deck\CommentAudience;
@@ -67,7 +67,7 @@ class Application extends App implements IBootstrap {
         \OCA\Mcp\Modules\Logs\LogsModule::class,
         \OCA\Mcp\Modules\Mail\MailModule::class,
         \OCA\Mcp\Modules\Forms\FormsModule::class,
-        CustomerCheck\CustomerCheckModule::class,
+        ...CheckModuleCatalog::MODULES,
     ];
 
     public function __construct() {
@@ -686,38 +686,7 @@ class Application extends App implements IBootstrap {
         $context->registerService(\OCA\Mcp\Mcp\Tools\Execution\ToolExecutor::class, static fn (ContainerInterface $c) => new \OCA\Mcp\Mcp\Tools\Execution\ToolExecutor(
             $c->get(\OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability::class), $c->get(LoggerInterface::class),
         ));
-        $context->registerService(CustomerCheck\Integration\CustomerCheckNativeServices::class,
-            static fn (ContainerInterface $c) => new CustomerCheck\Integration\CustomerCheckNativeServices(
-                static fn (string $service): object => $c->get($service),
-            ));
-        $context->registerService(CustomerCheck\Execution\CustomerCheckWriteCoordinator::class, static function (ContainerInterface $c): CustomerCheck\Execution\CustomerCheckWriteCoordinator {
-            $grants = $c->get(CustomerCheck\Access\CustomerCheckGrants::class);
-            return new CustomerCheck\Execution\CustomerCheckWriteCoordinator(
-                $c->get(CustomerCheck\Access\CustomerCheckAccess::class),
-                $c->get(\OCA\Mcp\Mcp\Confirmation\PlanState::class),
-                $c->get(\OCA\Mcp\Mcp\Operations\OperationJournal::class),
-                $c->get(\OCP\IDBConnection::class),
-                $grants->allows(...),
-            );
-        });
-        $context->registerService(CustomerCheck\CustomerCheckModule::class,
-            static fn (ContainerInterface $c) => new CustomerCheck\CustomerCheckModule([
-                'customercheck_list_workspaces' => static fn () => $c->get(CustomerCheck\Tools\ListWorkspaces::class),
-                'customercheck_search_companies' => static fn () => $c->get(CustomerCheck\Tools\SearchCompanies::class),
-                'customercheck_read_company' => static fn () => $c->get(CustomerCheck\Tools\ReadCompany::class),
-                'customercheck_list_contacts' => static fn () => $c->get(CustomerCheck\Tools\ListContacts::class),
-                'customercheck_list_deals' => static fn () => $c->get(CustomerCheck\Tools\ListDeals::class),
-                'customercheck_list_activities' => static fn () => $c->get(CustomerCheck\Tools\ListActivities::class),
-                'customercheck_list_agreements' => static fn () => $c->get(CustomerCheck\Tools\ListAgreements::class),
-                'customercheck_create_company' => static fn () => $c->get(CustomerCheck\Tools\CreateCompany::class),
-                'customercheck_update_company' => static fn () => $c->get(CustomerCheck\Tools\UpdateCompany::class),
-                'customercheck_create_contact' => static fn () => $c->get(CustomerCheck\Tools\CreateContact::class),
-                'customercheck_update_contact' => static fn () => $c->get(CustomerCheck\Tools\UpdateContact::class),
-                'customercheck_create_deal' => static fn () => $c->get(CustomerCheck\Tools\CreateDeal::class),
-                'customercheck_change_deal_stage' => static fn () => $c->get(CustomerCheck\Tools\ChangeDealStage::class),
-                'customercheck_create_activity' => static fn () => $c->get(CustomerCheck\Tools\CreateActivity::class),
-                'customercheck_complete_activity' => static fn () => $c->get(CustomerCheck\Tools\CompleteActivity::class),
-            ], $c->get(CustomerCheck\Access\CustomerCheckAccess::class), $c->get(LoggerInterface::class)));
+        CheckRegistration::register($context);
         $context->registerService(ToolRegistry::class, static fn (ContainerInterface $c): ToolRegistry => new ToolRegistry(
             array_map(static fn (string $class) => $c->get($class), self::MODULES),
             $c->get(\OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability::class),

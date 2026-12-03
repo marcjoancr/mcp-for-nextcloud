@@ -87,6 +87,11 @@ unrelated code that has more than one caller.
 See [adding a tool](adding-a-tool.md) for PHP syntax, registration, focused test
 commands and the constraints specific to each module.
 
+Check integrations live under `Modules/Check/<App>/`. Each app owns its tool
+catalog, native integration and access checks. The explicit Check module catalog
+preserves the independent public module identifiers and discovery order.
+`AppInfo/CheckRegistration.php` wires Check factories from `Application`.
+
 ## Composition and dependency direction
 
 [Application](../../../mcp/lib/AppInfo/Application.php) is the composition root.

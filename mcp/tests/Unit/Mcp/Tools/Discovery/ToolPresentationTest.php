@@ -97,14 +97,19 @@ final class ToolPresentationTest extends TestCase {
 
     /** Catalog tools must never silently fall back to an untranslated technical name. */
     public function testEveryCatalogToolHasATranslatedTitleInEveryShippedLocale(): void {
-        $catalogs = glob(__DIR__ . '/../../../../../lib/Modules/*/*ToolCatalog.php');
+        $root = __DIR__ . '/../../../../../lib/Modules/';
+        $catalogs = glob($root . '{*,Check/*}/*ToolCatalog.php', GLOB_BRACE);
         self::assertNotEmpty($catalogs);
+        foreach (\OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES as $module) {
+            $catalog = substr(str_replace('OCA\\Mcp\\Modules\\', '', $module), 0, -strlen('Module'));
+            self::assertContains($root . str_replace('\\', '/', $catalog) . 'ToolCatalog.php', $catalogs);
+        }
         foreach (['ca', 'es', 'pt_BR', 'de'] as $locale) {
             $missing = [];
             $translations = json_decode((string)file_get_contents(__DIR__ . '/../../../../../l10n/' . $locale . '.json'), true, 512, JSON_THROW_ON_ERROR)['translations'];
             foreach ($catalogs as $file) {
-                $module = basename(dirname($file));
-                $class = 'OCA\\Mcp\\Modules\\' . $module . '\\' . basename($file, '.php');
+                $relative = substr($file, strlen($root), -strlen('.php'));
+                $class = 'OCA\\Mcp\\Modules\\' . str_replace('/', '\\', $relative);
                 $definitions = $class === PeopleToolCatalog::class
                     ? PeopleToolCatalog::definitions(circlesAvailable: true)
                     : $class::definitions();

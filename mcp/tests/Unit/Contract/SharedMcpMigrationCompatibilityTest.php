@@ -118,7 +118,7 @@ final class SharedMcpMigrationCompatibilityTest extends TestCase {
         $modules = [];
         foreach (Application::MODULES as $class) {
             // CustomerCheck has its own contract and was outside this frozen publication.
-            if ($class === \OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class) {
+            if ($class === \OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class) {
                 continue;
             }
             if ($class === \OCA\Mcp\Modules\Logs\LogsModule::class) {

@@ -146,7 +146,7 @@ final class VisibilityContractTest extends TestCase {
     }
 
     private function build(string $class): object {
-        if ($class === \OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class) {
+        if ($class === \OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class) {
             // Fixed definitions are available without the optional app's collaborators.
             return (new \ReflectionClass($class))->newInstanceWithoutConstructor();
         }

@@ -72,9 +72,9 @@ final class ApplicationRegistrationTest extends TestCase {
     public function testCustomerCheckFactoriesBuildAllToolsWithoutResolvingNativeCustomerCheck(): void {
         $built = [];
         $container = $this->sharedContainer($built);
-        $module = $container->get(\OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class);
+        $module = $container->get(\OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class);
         self::assertCount(15, $module->definitions());
-        foreach (\OCA\Mcp\Modules\CustomerCheck\CustomerCheckToolCatalog::classes() as $tool) {
+        foreach (\OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckToolCatalog::classes() as $tool) {
             self::assertInstanceOf($tool, $container->get($tool));
         }
     }

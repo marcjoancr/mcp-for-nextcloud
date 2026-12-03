@@ -104,27 +104,27 @@ final class WriteGateContractTest extends TestCase {
             }
             return new \OCA\Mcp\Modules\Calendar\CalendarModule($factories, (\OCA\Mcp\Tests\Support\Platform\FileAccess\References\OutputReferenceFilters::inactive($this))->assertAvailable(...), static fn (): bool => true);
         }
-        if ($class === \OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class) {
+        if ($class === \OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class) {
             $factories = [];
-            foreach (\OCA\Mcp\Modules\CustomerCheck\CustomerCheckToolCatalog::classes() as $tool) {
+            foreach (\OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckToolCatalog::classes() as $tool) {
                 $factories[$tool::definition()->name] = fn () => $this->build($tool);
             }
-            return new \OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule(
+            return new \OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule(
                 $factories,
-                $this->build(\OCA\Mcp\Modules\CustomerCheck\Access\CustomerCheckAccess::class),
+                $this->build(\OCA\Mcp\Modules\Check\CustomerCheck\Access\CustomerCheckAccess::class),
             );
         }
-        if ($class === \OCA\Mcp\Modules\CustomerCheck\Access\CustomerCheckAccess::class) {
+        if ($class === \OCA\Mcp\Modules\Check\CustomerCheck\Access\CustomerCheckAccess::class) {
             $apps = $this->createStub(IAppManager::class);
             $apps->method('isEnabledForUser')->willReturn(true);
-            $apps->method('getAppVersion')->willReturn(\OCA\Mcp\Modules\CustomerCheck\Integration\CustomerCheckNativeServices::VERSION);
+            $apps->method('getAppVersion')->willReturn(\OCA\Mcp\Modules\Check\CustomerCheck\Integration\CustomerCheckNativeServices::VERSION);
             $user = $this->createStub(IUser::class);
             $user->method('isEnabled')->willReturn(true);
             $users = $this->createStub(IUserManager::class);
             $users->method('get')->willReturn($user);
-            $services = new \OCA\Mcp\Tests\Unit\Modules\CustomerCheck\CustomerCheckTestServices(true, 'member');
-            return new \OCA\Mcp\Modules\CustomerCheck\Access\CustomerCheckAccess(
-                $apps, $users, new \OCA\Mcp\Modules\CustomerCheck\Integration\CustomerCheckNativeServices($services->service(...)),
+            $services = new \OCA\Mcp\Tests\Unit\Modules\Check\CustomerCheck\CustomerCheckTestServices(true, 'member');
+            return new \OCA\Mcp\Modules\Check\CustomerCheck\Access\CustomerCheckAccess(
+                $apps, $users, new \OCA\Mcp\Modules\Check\CustomerCheck\Integration\CustomerCheckNativeServices($services->service(...)),
             );
         }
         if ($class === \Closure::class) { return static fn () => null; }

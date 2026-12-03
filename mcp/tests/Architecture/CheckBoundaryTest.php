@@ -1,0 +1,31 @@
+<?php
+/*
+ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\Mcp\Tests\Architecture;
+
+use OCA\Mcp\AppInfo\Application;
+use OCA\Mcp\Mcp\Tools\ToolModule;
+use OCA\Mcp\Modules\Check\CheckModuleCatalog;
+use PHPUnit\Framework\TestCase;
+
+final class CheckBoundaryTest extends TestCase {
+    public function testCheckAppsHaveExplicitNestedCatalogsInRegistryOrder(): void {
+        self::assertTrue(class_exists(CheckModuleCatalog::class), 'Check apps need an explicit module catalog.');
+        $modules = CheckModuleCatalog::MODULES;
+        self::assertNotEmpty($modules);
+        self::assertSame($modules, array_values(array_filter(
+            Application::MODULES,
+            static fn (string $class): bool => str_starts_with($class, 'OCA\\Mcp\\Modules\\Check\\'),
+        )));
+        foreach ($modules as $module) {
+            self::assertTrue(is_subclass_of($module, ToolModule::class));
+            self::assertMatchesRegularExpression('/^OCA\\\\Mcp\\\\Modules\\\\Check\\\\([A-Za-z]+)\\\\\1Module$/D', $module);
+            $catalog = substr($module, 0, -strlen('Module')) . 'ToolCatalog';
+            self::assertTrue(class_exists($catalog), $catalog);
+        }
+    }
+}
