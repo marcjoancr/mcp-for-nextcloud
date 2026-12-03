@@ -20,7 +20,7 @@ final class LegacyCatalogContractTest extends TestCase {
         $expected['contacts'] = [...$expected['contacts'], 'share'];
         $expected['people'] = [...$expected['people'], 'edit'];
         $expected['talk'] = [...$expected['talk'], 'publish_summary', 'search'];
-        self::assertSame($baseline, LegacyCatalogContract::baseline($baseline, [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms']]));
+        self::assertSame($baseline, LegacyCatalogContract::baseline($baseline, [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'], 'customercheck' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['customercheck']]));
         foreach ([$baseline, ['files' => ['read'], 'logs' => ['read'], 'mail' => ['read']],
             [...$baseline, 'mail' => ['read', 'write']], [...$baseline, 'unknown' => ['read']],
             ['mail' => ['read']]] as $current) {
@@ -32,9 +32,10 @@ final class LegacyCatalogContractTest extends TestCase {
             static function (array $current): array { $current['calendar'][] = 'write'; return $current; },
             static function (array $current): array { unset($current['calendar'][array_key_last($current['calendar'])]); return $current; },
             static function (array $current): array { $current['people'][] = 'admin'; return $current; },
+            static function (array $current): array { $current['customercheck'][] = 'delete'; return $current; },
             static function (array $current): array { unset($current['people'][array_key_last($current['people'])]); return $current; },
         ] as $mutate) {
-            $current = [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms']];
+            $current = [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'], 'customercheck' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['customercheck']];
             try { LegacyCatalogContract::baseline($baseline, $mutate($current)); self::fail('Unreviewed catalog operation accepted'); }
             catch (\UnexpectedValueException) { self::assertTrue(true); }
         }
@@ -50,6 +51,7 @@ final class LegacyCatalogContractTest extends TestCase {
         $branch['1']['matrix']['alice']['grants']['files'] += array_fill_keys($files, false);
         $branch['1']['matrix']['alice']['grants']['mail'] = array_fill_keys(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'],false);
         $branch['1']['matrix']['alice']['grants']['forms'] = array_fill_keys(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'],false);
+        $branch['1']['matrix']['alice']['grants']['customercheck'] = ['read' => false, 'create' => false, 'edit' => false];
         $branch['1']['matrix']['alice']['grants']['talk'] += ['publish_summary' => false, 'search' => false];
         $branch['1']['matrix']['alice']['grants']['deck'] += ['read_comments' => false, 'comment' => false, 'search' => false];
         $branch['1']['matrix']['alice']['grants']['calendar'] += ['availability' => false];
@@ -75,7 +77,7 @@ final class LegacyCatalogContractTest extends TestCase {
                 catch (\UnexpectedValueException) { self::assertTrue(true); }
             }
         }
-        foreach (['contacts' => ['share'], 'calendar' => ['share', 'restore'], 'people' => ['edit']] as $module => $operations) {
+        foreach (['contacts' => ['share'], 'calendar' => ['share', 'restore'], 'people' => ['edit'], 'customercheck' => ['read', 'create', 'edit']] as $module => $operations) {
             foreach ($operations as $operation) {
                 foreach ([true, 0, null] as $invalid) {
                     $unsafe = $branch;
