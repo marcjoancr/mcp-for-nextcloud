@@ -32,7 +32,14 @@ use PHPUnit\Framework\TestCase;
  */
 final class WritePlanContractTest extends TestCase {
     /** Registered modules that publish no write tool. */
-    private const READ_ONLY = [\OCA\Mcp\Modules\Logs\LogsModule::class];
+    private const READ_ONLY = [
+        \OCA\Mcp\Modules\Logs\LogsModule::class,
+        \OCA\Mcp\Modules\Check\TicketCheck\TicketCheckModule::class,
+        \OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckModule::class,
+        \OCA\Mcp\Modules\Check\DutyCheck\DutyCheckModule::class,
+        \OCA\Mcp\Modules\Check\WorkTimeCheck\WorkTimeCheckModule::class,
+        \OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckModule::class,
+    ];
 
     /** @return array<class-string, class-string> test class of each writing module, which runs the contract with that module's fakes */
     private static function contractTests(): array {
@@ -47,7 +54,11 @@ final class WritePlanContractTest extends TestCase {
             \OCA\Mcp\Modules\Tasks\TasksModule::class => TasksPlanRendererTest::class,
             \OCA\Mcp\Modules\Calendar\CalendarModule::class => CalendarApprovalTest::class,
             \OCA\Mcp\Modules\People\PeopleModule::class => PeopleCatalogTest::class,
-            \OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\CustomerCheck\CustomerCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\ProjectCheck\ProjectCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\ProjectCheck\ProjectCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\ContractCheck\ContractCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\ContractCheck\ContractCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\BudgetCheck\BudgetCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\InventoryCheck\InventoryCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\InventoryCheck\InventoryCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\CustomerCheck\CustomerCheckModuleTest::class,
         ];
     }
 

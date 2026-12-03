@@ -1,0 +1,39 @@
+<?php
+/*
+ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\Mcp\Modules\Check\ExpenseCheck\Tools;
+
+use OCA\Mcp\L10n\Translator;
+use OCA\Mcp\Mcp\Tools\ToolDefinition;
+
+final class ExpenseCheckToolDefinition {
+    public static function listOwnExpenses(): ToolDefinition {
+        return new ToolDefinition(
+            'expensecheck_list_own_expenses',
+            'expensecheck',
+            'read',
+            Translator::t('List a bounded page of your own ExpenseCheck claims with status, creation date, currency, and total. Claim titles, receipts, and payee details are omitted.'),
+            [
+                'type' => 'object',
+                'properties' => [
+                    'limit' => [
+                        'type' => 'integer',
+                        'minimum' => 1,
+                        'maximum' => 50,
+                    ],
+                    'offset' => [
+                        'type' => 'integer',
+                        'minimum' => 0,
+                        'maximum' => 10000,
+                    ],
+                ],
+                'additionalProperties' => false,
+            ],
+            'expensecheck',
+        );
+    }
+}

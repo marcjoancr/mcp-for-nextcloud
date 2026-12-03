@@ -79,6 +79,23 @@ final class ApplicationRegistrationTest extends TestCase {
         }
     }
 
+    public function testCheckSuiteFactoriesBuildToolsWithoutResolvingNativeDependencies(): void {
+        $built = [];
+        $container = $this->sharedContainer($built);
+        foreach (\OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES as $class) {
+            $module = $container->get($class);
+            $factories = (new \ReflectionProperty($module, 'factories'))->getValue($module);
+            self::assertSame(array_column($module->definitions(), 'name'), array_keys($factories));
+            foreach ($factories as $name => $factory) {
+                self::assertSame($name, $factory()::definition()->name);
+            }
+        }
+        self::assertSame([], array_filter(array_keys($built), static function (string $id): bool {
+            $namespace = explode('\\', $id, 3);
+            return $namespace[0] === 'OCA' && str_ends_with(strtolower($namespace[1] ?? ''), 'check');
+        }));
+    }
+
     public function testFormsAudienceResolvesNativeServicesOnlyThroughRegisteredCallbacks(): void {
         $native = new class {
             public array $calls = [];

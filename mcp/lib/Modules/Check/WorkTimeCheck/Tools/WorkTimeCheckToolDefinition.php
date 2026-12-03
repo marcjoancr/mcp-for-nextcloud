@@ -1,0 +1,30 @@
+<?php
+/*
+ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\Mcp\Modules\Check\WorkTimeCheck\Tools;
+
+use OCA\Mcp\Mcp\Tools\ToolDefinition;
+
+final class WorkTimeCheckToolDefinition {
+    public static function build(string $name, string $description, array $properties = []): ToolDefinition {
+        return new ToolDefinition(
+            $name,
+            'worktimecheck',
+            'read',
+            $description,
+            [
+                'type' => 'object',
+                'properties' => $properties + [
+                    'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
+                    'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 10000],
+                ],
+                'additionalProperties' => false,
+            ],
+            'arbeitszeitcheck',
+        );
+    }
+}

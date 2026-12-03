@@ -119,6 +119,9 @@ final class ToolsListContractTest extends TestCase {
                 new CustomerCheck\Access\CustomerCheckAccess($apps, $users, new CustomerCheck\Integration\CustomerCheckNativeServices($native->service(...))),
             );
         }
+        if (in_array($class, \OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES, true)) {
+            return \OCA\Mcp\Tests\Support\Check\CheckCatalogFixture::build($class, static fn (string $type): object => self::createStub($type));
+        }
         if ($class === \Closure::class) { return static fn () => null; }
         $constructor = (new \ReflectionClass($class))->getConstructor();
         $args = [];
@@ -226,7 +229,9 @@ final class ToolsListContractTest extends TestCase {
         $this->assertSame(count($names), count(array_unique($names)), 'tool names must be unique');
         $this->assertContains('logs_list', $names);
         $this->assertContains('logs_analyze', $names);
-        $this->assertCount(15, array_filter($names, static fn (string $name): bool => str_starts_with($name, 'customercheck_')));
+        foreach (['customercheck' => 15, 'projectcheck' => 4, 'contractcheck' => 3, 'inventorycheck' => 4, 'budgetcheck' => 4, 'maintenancecheck' => 2, 'worktimecheck' => 1, 'ticketcheck' => 1, 'expensecheck' => 1, 'dutycheck' => 1] as $app => $count) {
+            $this->assertCount($count, array_filter($names, static fn (string $name): bool => str_starts_with($name, $app . '_')), $app);
+        }
     }
 
     public function testAppInitializesAndListsFilesWhenOptionalAppsAreUnavailable(): void {
@@ -236,7 +241,7 @@ final class ToolsListContractTest extends TestCase {
         $names = array_column($tools, 'name');
         $this->assertContains('files_list', $names);
         $this->assertContains('mcp_status', $names);
-        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck)_/', $name) === 1)));
+        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck|projectcheck|contractcheck|inventorycheck|budgetcheck|maintenancecheck|worktimecheck|ticketcheck|expensecheck|dutycheck)_/', $name) === 1)));
         $initialize = json_decode($this->initializeJson(false), false, 512, JSON_THROW_ON_ERROR);
         $this->assertSame(ToolPresentation::INSTRUCTIONS . "\n\nSource delivery is unavailable. Contact your administrator.", $initialize->result->instructions);
     }

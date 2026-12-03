@@ -107,7 +107,7 @@ final class PeopleMigrationCompatibilityTest extends TestCase {
         foreach (['raw', 'published', 'moduleOrder'] as $key) {
             $actual = $captured['definitions'][$key];
             if ($key === 'moduleOrder') {
-                $actual = array_values(array_diff($actual, ['CustomerCheckModule']));
+                $actual = array_values(array_diff($actual, array_map(static fn (string $class): string => (new \ReflectionClass($class))->getShortName(), \OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES)));
             }
             self::assertSame($expectedDefinitions[$key], $actual);
         }

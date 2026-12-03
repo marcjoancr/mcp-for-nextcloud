@@ -17,6 +17,15 @@ export function createPresentation({ t }) {
 			mail: t('mcp', 'Mail'),
 			forms: t('mcp', 'Forms'),
 			customercheck: 'CustomerCheck',
+			projectcheck: 'ProjectCheck',
+			contractcheck: 'ContractCheck',
+			inventorycheck: 'InventoryCheck',
+			budgetcheck: 'BudgetCheck',
+			dutycheck: 'DutyCheck',
+			expensecheck: 'ExpenseCheck',
+			ticketcheck: 'TicketCheck',
+			worktimecheck: 'WorkTimeCheck',
+			maintenancecheck: 'MaintenanceCheck',
 		}
 	}
 	function operationLabels(module = '') {

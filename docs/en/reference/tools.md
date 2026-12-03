@@ -61,6 +61,29 @@ plan and repeat the same arguments with the returned `plan_state` and
 `operation_id` after approval. If the record changed, approve the new plan.
 Repeating a successful confirmation returns the existing operation receipt.
 
+### Check suite integrations
+
+The Check tools require the native app version listed below, an explicit MCP
+tool grant, and selection on the connection. Native workspace, project, contract,
+and location permissions also apply. Tools are hidden when the native app is
+unavailable or the account cannot use it.
+
+| App and version | Reads | Confirmed writes |
+| --- | --- | --- |
+| ProjectCheck 2.0.108 | Search projects, read a project and its authorized budget totals, and page through your time entries. | Record your time on a project that accepts time entries and where you can log hours. ProjectCheck sets the rate. |
+| ContractCheck 1.0.4 | List visible contracts and read an individual contract with its computed deadline. | Create a fixed-term draft with a manager account. The caller owns the draft and visibility defaults to restricted. |
+| InventoryCheck 1.6.0 | List visible locations, items and stock balances. | Apply a relative stock adjustment for one item and location with the native office role. |
+| BudgetCheck 1.6.1 | List accessible workspaces, page through transactions for a period of up to one year, and read monthly household totals. | Create a monthly target for a category in a household workspace with the native manager role. |
+| DutyCheck 0.3.16 | Read your published or closed shifts for a date range of up to 90 days. | |
+| ExpenseCheck 1.0.3 | Page through your own expense claims and view status, currency, and total. | |
+| MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary. | |
+| TicketCheck 2.7.0 | Page through the standard helpdesk tickets available to agents and administrators. | |
+| WorkTimeCheck 1.13.1 (arbeitszeitcheck) | Page through your own work time entries. | |
+
+Check write confirmations include the
+`plan_state` and `operation_id` returned by preview. Repeat the same
+confirmation after a lost response to recover the existing operation receipt.
+
 ### Forms response limits
 
 For `forms_read_responses`, pass the form `id`, `limit` (default 50, maximum 100) and `offset`. Follow `nextOffset` while `hasMore` is true. Each submission includes at most 200 answers, with `answersTruncated` indicating omitted answers. Text longer than 1 KiB has `textTruncated: true`. Uploaded file answers are omitted and reported through `fileAnswersOmitted`. Anonymous submissions omit respondent IDs even when the form's anonymity setting later changes. A submitter's ability to view their own responses does not grant access to the full result set through this tool.

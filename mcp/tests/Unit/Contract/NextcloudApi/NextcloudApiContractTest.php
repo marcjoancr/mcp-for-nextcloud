@@ -147,7 +147,7 @@ final class NextcloudApiContractTest extends TestCase {
     /** The classes left outside the fixtures are exactly the ones lib/ names from those apps: none goes unnoticed. */
     public function testOnlyTheDeclaredClassesAreOutsideTheFixtures(): void {
         foreach (NextcloudApiUsage::OUTSIDE_FIXTURES as $app => $classes) {
-            $prefix = 'OCA\\' . ($app === 'customercheck' ? 'CustomerCheck' : ucfirst($app)) . '\\';
+            $prefix = implode('\\', array_slice(explode('\\', $classes[0]), 0, 2)) . '\\';
             $named = array_values(array_filter(array_keys(self::scanner()->classes()), static fn (string $class): bool => str_starts_with($class, $prefix)));
             sort($named);
             $this->assertSame($classes, $named, "classes of $app named in lib/");

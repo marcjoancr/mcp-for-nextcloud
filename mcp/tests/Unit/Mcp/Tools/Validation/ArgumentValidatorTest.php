@@ -19,6 +19,21 @@ use PHPUnit\Framework\TestCase;
  * here, so a nested list of objects is proven once for each shape rather than twice for the same one.
  */
 final class ArgumentValidatorTest extends TestCase {
+    public function testNumbersAcceptFractionalHoursAndEnforceBounds(): void {
+        $schema = ['properties' => ['hours' => ['type' => 'number', 'exclusiveMinimum' => 0, 'maximum' => 24]]];
+        foreach ([1.5, 1, 24] as $valid) {
+            self::assertSame(['hours' => $valid], ArgumentValidator::validate($schema, ['hours' => $valid]));
+        }
+        foreach ([0, -0.5, 24.01, '1.5', true, INF, NAN] as $invalid) {
+            try {
+                ArgumentValidator::validate($schema, ['hours' => $invalid]);
+                self::fail('Accepted an invalid number.');
+            } catch (InvalidArgumentException $exception) {
+                self::assertSame(['field' => 'hours', 'rule' => 'expected number; maximum 24; greater than 0'], $exception->details());
+            }
+        }
+    }
+
     /** Nested schema failures expose a safe rule and field, never the rejected value. */
     public function testFailureIncludesStructuredRule(): void {
         try {

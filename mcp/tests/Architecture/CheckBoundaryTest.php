@@ -7,7 +7,10 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Tests\Architecture;
 
+use OCA\Mcp\Access\Grants\GrantMatrix;
+use OCA\Mcp\Access\Grants\GrantPolicy;
 use OCA\Mcp\AppInfo\Application;
+use OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability;
 use OCA\Mcp\Mcp\Tools\ToolModule;
 use OCA\Mcp\Modules\Check\CheckModuleCatalog;
 use PHPUnit\Framework\TestCase;
@@ -28,4 +31,29 @@ final class CheckBoundaryTest extends TestCase {
             self::assertTrue(class_exists($catalog), $catalog);
         }
     }
+
+    public function testCheckToolOperationsDenyByDefaultAndUseTheirNativeAppIds(): void {
+        foreach (CheckModuleCatalog::MODULES as $module) {
+            $catalog = substr($module, 0, -strlen('Module')) . 'ToolCatalog';
+            $definitions = $catalog::definitions();
+            $moduleIds = array_unique(array_column($definitions, 'module'));
+            self::assertCount(1, $moduleIds, $module);
+            $moduleId = array_values($moduleIds)[0];
+            $class = (new \ReflectionClass($module))->getShortName();
+            $app = substr($class, 0, -strlen('Module'));
+            $native = substr($module, 0, -strlen($class)) . 'Integration\\' . $app . 'NativeServices';
+            self::assertSame($native::APP, GrantMatrix::MODULE_APPS[$moduleId] ?? null);
+            self::assertArrayHasKey($moduleId, GrantPolicy::CATALOG);
+            self::assertEqualsCanonicalizing(
+                GrantPolicy::CATALOG[$moduleId],
+                array_values(array_unique(array_column($definitions, 'operation'))),
+                $moduleId,
+            );
+            foreach ($definitions as $definition) {
+                self::assertContains($native::APP, ToolAvailability::requiredApps($definition), $definition['name']);
+                self::assertFalse(GrantPolicy::defaultGranted($moduleId, $definition['operation']), $definition['name']);
+            }
+        }
+    }
+
 }

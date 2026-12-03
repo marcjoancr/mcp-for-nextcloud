@@ -1,0 +1,27 @@
+<?php
+/*
+ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\Mcp\Modules\Check\TicketCheck\Integration;
+
+use Closure;
+
+/** Lazily resolves only the qualified TicketCheck 2.7.0 native services. */
+final class TicketCheckNativeServices {
+    public const APP = 'ticketcheck';
+    public const VERSION = '2.7.0';
+
+    /** @param Closure(string):object $resolve */
+    public function __construct(private Closure $resolve) {}
+
+    public function permissions(): object {
+        return ($this->resolve)('OCA\\Ticketcheck\\Service\\PermissionService');
+    }
+
+    public function tickets(): object {
+        return ($this->resolve)('OCA\\Ticketcheck\\Db\\TicketMapper');
+    }
+}

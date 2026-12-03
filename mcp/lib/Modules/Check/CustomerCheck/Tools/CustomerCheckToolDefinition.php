@@ -8,23 +8,14 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Modules\Check\CustomerCheck\Tools;
 
-use OCA\Mcp\Mcp\Confirmation\PlanState;
-use OCA\Mcp\Mcp\Operations\OperationJournal;
 use OCA\Mcp\L10n\Translator;
 use OCA\Mcp\Mcp\Tools\ToolDefinition;
+use OCA\Mcp\Modules\Check\Tools\CheckToolDefinition;
 
 /** Shared schema fragments and constructor for CustomerCheck tool definitions. */
 final class CustomerCheckToolDefinition {
     public static function build(string $name, string $operation, string $description, array $properties, array $required): ToolDefinition {
-        if ($operation !== 'read') {
-            $properties[PlanState::ARGUMENT] = PlanState::property();
-            $properties['operation_id'] = OperationJournal::property();
-        }
-        $schema = ['type' => 'object', 'properties' => $properties, 'additionalProperties' => false];
-        if ($required !== []) {
-            $schema['required'] = $required;
-        }
-        return new ToolDefinition($name, 'customercheck', $operation, $description, $schema, 'customercheck');
+        return CheckToolDefinition::build('customercheck', $name, $operation, $description, $properties, $required);
     }
 
     public static function workspace(): array {

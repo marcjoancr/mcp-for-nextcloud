@@ -61,6 +61,15 @@ class GrantPolicy implements ScopeReader {
         'mail' => ['read', 'search', 'read_message', 'read_outbox', 'read_attachment', 'save_attachment', 'read_drafts', 'write_drafts', 'delete_drafts', 'read_owned_drafts', 'write_owned_draft', 'delete_owned_draft', 'attach_files', 'read_operations', 'read_settings', 'write_settings', 'read_signatures', 'write_signatures', 'read_connection', 'configure_connection', 'test_connection', 'create_accounts', 'complete_setup', 'delete_accounts', 'set_flags', 'move_messages', 'archive_messages', 'trash_messages', 'restore_messages', 'create_mailboxes', 'rename_mailboxes', 'subscribe_mailboxes', 'configure_mailboxes', 'read_identities', 'read_tags', 'create_tags', 'tag_messages', 'refresh', 'reconcile_operations', 'create_identities', 'edit_identities', 'delete_identities', 'send', 'schedule', 'cancel_delivery', 'read_delivery', 'repair_sent', 'export_message', 'search_drafts', 'import_draft', 'index_messages', 'search_indexed_body', 'snooze', 'wake', 'cancel_snooze', 'read_snooze', 'read_filters','write_filters','read_absence','write_absence','disable_absence','read_sieve_status','transmit_filters','enable_absence','write_signature_mode'],
         'forms' => ['read', 'read_responses', 'summarize_responses', 'export_responses', 'read_settings', 'create', 'edit', 'set_state', 'manage_locks', 'transfer', 'delete_form', 'restore', 'edit_questions', 'read_shares', 'read_links', 'share', 'public_link', 'submit', 'read_own_responses', 'edit_own_responses', 'edit_responses', 'delete_own_responses', 'delete_response', 'delete_all_responses', 'upload_response_files', 'read_response_files', 'save_response_file', 'summarize_results', 'download_results', 'export_results', 'link_results', 'read_comments', 'comment', 'edit_comments', 'delete_comments', 'read_admin_settings', 'admin_settings', 'read_operations', 'continue_operations', 'cancel_operations', 'read_respondents', 'configure_notifications'],
         'customercheck' => ['read', 'create', 'edit'],
+        'projectcheck' => ['read', 'create'],
+        'contractcheck' => ['read', 'create'],
+        'inventorycheck' => ['read', 'edit'],
+        'budgetcheck' => ['read', 'create'],
+        'maintenancecheck' => ['read'],
+        'worktimecheck' => ['read'],
+        'ticketcheck' => ['read'],
+        'expensecheck' => ['read'],
+        'dutycheck' => ['read'],
     ];
 
     /**
@@ -68,7 +77,7 @@ class GrantPolicy implements ScopeReader {
      * user, so nobody may read it by omission. Mail is a new sensitive capability: upgrading must not grant it.
      * Administrators explicitly grant these reads to individuals or trusted groups.
      */
-    public const DENIED_READS = ['logs', 'mail', 'forms', 'customercheck'];
+    public const DENIED_READS = ['logs', 'mail', 'forms', 'customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck'];
 
     /** App id under which every value of this policy is stored. */
     public const APP = 'mcp';

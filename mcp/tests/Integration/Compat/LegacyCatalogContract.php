@@ -15,7 +15,18 @@ final class LegacyCatalogContract {
 	/** Closed reviewed Forms additions; every operation remains explicitly denied after upgrade. */
 	private const FORMS_ADDITIONS = ['read', 'read_responses', 'summarize_responses', 'export_responses', 'read_settings', 'create', 'edit', 'set_state', 'manage_locks', 'transfer', 'delete_form', 'restore', 'edit_questions', 'read_shares', 'read_links', 'share', 'public_link', 'submit', 'read_own_responses', 'edit_own_responses', 'edit_responses', 'delete_own_responses', 'delete_response', 'delete_all_responses', 'upload_response_files', 'read_response_files', 'save_response_file', 'summarize_results', 'download_results', 'export_results', 'link_results', 'read_comments', 'comment', 'edit_comments', 'delete_comments', 'read_admin_settings', 'admin_settings', 'read_operations', 'continue_operations', 'cancel_operations', 'read_respondents', 'configure_notifications'];
 
-	private const CUSTOMERCHECK_ADDITIONS = ['read', 'create', 'edit'];
+	private const CHECK_ADDITIONS = [
+		'customercheck' => ['read', 'create', 'edit'],
+		'projectcheck' => ['read', 'create'],
+		'contractcheck' => ['read', 'create'],
+		'inventorycheck' => ['read', 'edit'],
+		'budgetcheck' => ['read', 'create'],
+		'maintenancecheck' => ['read'],
+		'worktimecheck' => ['read'],
+		'ticketcheck' => ['read'],
+		'expensecheck' => ['read'],
+		'dutycheck' => ['read'],
+	];
 
 	private const FILES_ADDITIONS = ['description_read', 'description_edit', 'tags_read', 'tags_create', 'tags_edit', 'upload_link'];
 	private const CONTACTS_ADDITIONS = ['share'];
@@ -36,7 +47,7 @@ final class LegacyCatalogContract {
 		$expected['calendar'] = [...$baseline['calendar'], 'availability', ...self::CALENDAR_ADDITIONS];
 		$expected['people'] = [...$baseline['people'], ...self::PEOPLE_ADDITIONS];
 		$expected['talk'] = [...$baseline['talk'], 'publish_summary', 'search'];
-		if (isset($baseline['mail']) || isset($baseline['forms']) || isset($baseline['customercheck']) || $current !== [...$expected, 'mail' => self::MAIL_ADDITIONS, 'forms' => self::FORMS_ADDITIONS, 'customercheck' => self::CUSTOMERCHECK_ADDITIONS]) {
+		if (isset($baseline['mail']) || isset($baseline['forms']) || array_intersect_key($baseline, self::CHECK_ADDITIONS) !== [] || $current !== [...$expected, 'mail' => self::MAIL_ADDITIONS, 'forms' => self::FORMS_ADDITIONS, ...self::CHECK_ADDITIONS]) {
 			throw new \UnexpectedValueException('Unexpected change to legacy permissions');
 		}
 		return $baseline;
@@ -66,7 +77,6 @@ final class LegacyCatalogContract {
 				}
 				if (($row['grants']['mail'] ?? null) !== array_fill_keys(self::MAIL_ADDITIONS, false)
 					|| ($row['grants']['forms'] ?? null) !== array_fill_keys(self::FORMS_ADDITIONS, false)
-					|| ($row['grants']['customercheck'] ?? null) !== array_fill_keys(self::CUSTOMERCHECK_ADDITIONS, false)
 					|| ($row['grants']['talk']['publish_summary'] ?? null) !== false
 					|| ($row['grants']['talk']['search'] ?? null) !== false
 					|| ($row['grants']['deck']['read_comments'] ?? null) !== false
@@ -75,7 +85,13 @@ final class LegacyCatalogContract {
 					|| ($row['grants']['calendar']['availability'] ?? null) !== false) {
 					throw new \UnexpectedValueException('Unexpected default in the legacy matrix');
 				}
-				unset($row['grants']['deck']['search'], $row['grants']['calendar']['availability'], $row['grants']['mail'], $row['grants']['forms'], $row['grants']['customercheck'], $row['grants']['deck']['read_comments'], $row['grants']['deck']['comment'], $row['grants']['talk']['publish_summary'], $row['grants']['talk']['search']);
+				foreach (self::CHECK_ADDITIONS as $module => $operations) {
+					if (($row['grants'][$module] ?? null) !== array_fill_keys($operations, false)) {
+						throw new \UnexpectedValueException("Expected $module to be denied after upgrade");
+					}
+					unset($row['grants'][$module]);
+				}
+				unset($row['grants']['deck']['search'], $row['grants']['calendar']['availability'], $row['grants']['mail'], $row['grants']['forms'], $row['grants']['deck']['read_comments'], $row['grants']['deck']['comment'], $row['grants']['talk']['publish_summary'], $row['grants']['talk']['search']);
 			}
 			unset($row);
 		}

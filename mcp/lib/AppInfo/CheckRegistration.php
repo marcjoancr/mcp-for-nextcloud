@@ -7,19 +7,40 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\AppInfo;
 
+use OCA\Mcp\Modules\Check\Access\CheckWriteGrants;
 use OCA\Mcp\Modules\Check\CustomerCheck;
+use OCA\Mcp\Modules\Check\ProjectCheck;
+use OCA\Mcp\Modules\Check\ContractCheck;
+use OCA\Mcp\Modules\Check\InventoryCheck;
+use OCA\Mcp\Modules\Check\BudgetCheck;
+use OCA\Mcp\Modules\Check\DutyCheck;
+use OCA\Mcp\Modules\Check\ExpenseCheck;
+use OCA\Mcp\Modules\Check\TicketCheck;
+use OCA\Mcp\Modules\Check\WorkTimeCheck;
+use OCA\Mcp\Modules\Check\MaintenanceCheck;
+use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
+use OCA\Mcp\Mcp\Confirmation\PlanState;
+use OCA\Mcp\Mcp\Operations\OperationJournal;
+use OCP\IDBConnection;
 use OCP\AppFramework\Bootstrap\IRegistrationContext;
+use OCA\Mcp\Mcp\Tools\Tool;
 use Psr\Container\ContainerInterface;
 use Psr\Log\LoggerInterface;
 
 final class CheckRegistration {
     public static function register(IRegistrationContext $context): void {
+        $context->registerService(CheckLocalWrite::class, static fn (ContainerInterface $c) => new CheckLocalWrite(
+            $c->get(PlanState::class),
+            $c->get(OperationJournal::class),
+            $c->get(IDBConnection::class),
+            $c->get(CheckWriteGrants::class)->allows(...),
+        ));
         $context->registerService(CustomerCheck\Integration\CustomerCheckNativeServices::class,
             static fn (ContainerInterface $c) => new CustomerCheck\Integration\CustomerCheckNativeServices(
                 static fn (string $service): object => $c->get($service),
             ));
         $context->registerService(CustomerCheck\Execution\CustomerCheckWriteCoordinator::class, static function (ContainerInterface $c): CustomerCheck\Execution\CustomerCheckWriteCoordinator {
-            $grants = $c->get(CustomerCheck\Access\CustomerCheckGrants::class);
+            $grants = $c->get(CheckWriteGrants::class);
             return new CustomerCheck\Execution\CustomerCheckWriteCoordinator(
                 $c->get(CustomerCheck\Access\CustomerCheckAccess::class),
                 $c->get(\OCA\Mcp\Mcp\Confirmation\PlanState::class),
@@ -46,5 +67,95 @@ final class CheckRegistration {
                 'customercheck_create_activity' => static fn () => $c->get(CustomerCheck\Tools\CreateActivity::class),
                 'customercheck_complete_activity' => static fn () => $c->get(CustomerCheck\Tools\CompleteActivity::class),
             ], $c->get(CustomerCheck\Access\CustomerCheckAccess::class), $c->get(LoggerInterface::class)));
+
+        $context->registerService(ProjectCheck\Integration\ProjectCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new ProjectCheck\Integration\ProjectCheckNativeServices($c->get(...)));
+        $context->registerService(ProjectCheck\ProjectCheckModule::class,
+            static fn (ContainerInterface $c) => new ProjectCheck\ProjectCheckModule(
+                self::factories($c, ProjectCheck\ProjectCheckToolCatalog::classes()),
+                $c->get(ProjectCheck\Access\ProjectCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(ContractCheck\Integration\ContractCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new ContractCheck\Integration\ContractCheckNativeServices($c->get(...)));
+        $context->registerService(ContractCheck\ContractCheckModule::class,
+            static fn (ContainerInterface $c) => new ContractCheck\ContractCheckModule(
+                self::factories($c, ContractCheck\ContractCheckToolCatalog::classes()),
+                $c->get(ContractCheck\Access\ContractCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(InventoryCheck\Integration\InventoryCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new InventoryCheck\Integration\InventoryCheckNativeServices($c->get(...)));
+        $context->registerService(InventoryCheck\InventoryCheckModule::class,
+            static fn (ContainerInterface $c) => new InventoryCheck\InventoryCheckModule(
+                self::factories($c, InventoryCheck\InventoryCheckToolCatalog::classes()),
+                $c->get(InventoryCheck\Access\InventoryCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(BudgetCheck\Integration\BudgetCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Integration\BudgetCheckNativeServices($c->get(...)));
+        $context->registerService(BudgetCheck\Writing\BudgetCheckTargets::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Writing\BudgetCheckTargets(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\BudgetCheckModule::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\BudgetCheckModule(
+                self::factories($c, BudgetCheck\BudgetCheckToolCatalog::classes()),
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(MaintenanceCheck\Integration\MaintenanceCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new MaintenanceCheck\Integration\MaintenanceCheckNativeServices($c->get(...)));
+        $context->registerService(MaintenanceCheck\MaintenanceCheckModule::class,
+            static fn (ContainerInterface $c) => new MaintenanceCheck\MaintenanceCheckModule(
+                self::factories($c, MaintenanceCheck\MaintenanceCheckToolCatalog::classes()),
+                $c->get(MaintenanceCheck\Access\MaintenanceCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(WorkTimeCheck\Integration\WorkTimeCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new WorkTimeCheck\Integration\WorkTimeCheckNativeServices($c->get(...)));
+        $context->registerService(WorkTimeCheck\WorkTimeCheckModule::class,
+            static fn (ContainerInterface $c) => new WorkTimeCheck\WorkTimeCheckModule(
+                self::factories($c, WorkTimeCheck\WorkTimeCheckToolCatalog::classes()),
+                $c->get(WorkTimeCheck\Access\WorkTimeCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(TicketCheck\Integration\TicketCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new TicketCheck\Integration\TicketCheckNativeServices($c->get(...)));
+        $context->registerService(TicketCheck\TicketCheckModule::class,
+            static fn (ContainerInterface $c) => new TicketCheck\TicketCheckModule(
+                self::factories($c, TicketCheck\TicketCheckToolCatalog::classes()),
+                $c->get(TicketCheck\Access\TicketCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(ExpenseCheck\Integration\ExpenseCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new ExpenseCheck\Integration\ExpenseCheckNativeServices($c->get(...)));
+        $context->registerService(ExpenseCheck\ExpenseCheckModule::class,
+            static fn (ContainerInterface $c) => new ExpenseCheck\ExpenseCheckModule(
+                self::factories($c, ExpenseCheck\ExpenseCheckToolCatalog::classes()),
+                $c->get(ExpenseCheck\Access\ExpenseCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(DutyCheck\Integration\DutyCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new DutyCheck\Integration\DutyCheckNativeServices($c->get(...)));
+        $context->registerService(DutyCheck\DutyCheckModule::class,
+            static fn (ContainerInterface $c) => new DutyCheck\DutyCheckModule(
+                self::factories($c, DutyCheck\DutyCheckToolCatalog::classes()),
+                $c->get(DutyCheck\Access\DutyCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+    }
+
+    /** @param list<class-string<Tool>> $classes
+     * @return array<string, \Closure():Tool>
+     */
+    private static function factories(ContainerInterface $services, array $classes): array {
+        $factories = [];
+        foreach ($classes as $class) {
+            $factories[$class::definition()->name] = static fn (): Tool => $services->get($class);
+        }
+        return $factories;
     }
 }

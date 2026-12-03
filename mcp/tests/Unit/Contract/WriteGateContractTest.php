@@ -127,6 +127,9 @@ final class WriteGateContractTest extends TestCase {
                 $apps, $users, new \OCA\Mcp\Modules\Check\CustomerCheck\Integration\CustomerCheckNativeServices($services->service(...)),
             );
         }
+        if (in_array($class, \OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES, true)) {
+            return \OCA\Mcp\Tests\Support\Check\CheckCatalogFixture::build($class, static fn (string $type): object => self::createStub($type));
+        }
         if ($class === \Closure::class) { return static fn () => null; }
         if ($class === \OCA\Mcp\Db\LogsGroupsMapper::class) {
             $db = new \OCA\Mcp\Tests\Unit\SqliteDatabase($this, [new \OCA\Mcp\Migration\Version001002Date20261008000000()]);

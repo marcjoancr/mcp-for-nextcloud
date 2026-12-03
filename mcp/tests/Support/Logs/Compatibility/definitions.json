@@ -488,6 +488,15 @@
         "LogsModule",
         "MailModule",
         "FormsModule",
-        "CustomerCheckModule"
+        "CustomerCheckModule",
+        "ProjectCheckModule",
+        "ContractCheckModule",
+        "InventoryCheckModule",
+        "BudgetCheckModule",
+        "MaintenanceCheckModule",
+        "WorkTimeCheckModule",
+        "TicketCheckModule",
+        "ExpenseCheckModule",
+        "DutyCheckModule"
     ]
 }

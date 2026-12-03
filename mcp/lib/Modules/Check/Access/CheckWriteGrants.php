@@ -5,7 +5,7 @@
  */
 declare(strict_types=1);
 
-namespace OCA\Mcp\Modules\Check\CustomerCheck\Access;
+namespace OCA\Mcp\Modules\Check\Access;
 
 use OCA\Mcp\Access\Grants\GrantPolicy;
 use OCA\Mcp\Access\Guests\GuestRestrictions;
@@ -16,7 +16,7 @@ use OCP\App\IAppManager;
 use OCP\IUserManager;
 
 /** Evaluates the module's current connection and tool-selection grant. */
-final class CustomerCheckGrants {
+final class CheckWriteGrants {
     public function __construct(
         private GrantPolicy $policy,
         private IAppManager $apps,

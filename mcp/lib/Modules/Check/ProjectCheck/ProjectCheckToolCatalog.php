@@ -1,0 +1,40 @@
+<?php
+/*
+ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\Mcp\Modules\Check\ProjectCheck;
+
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateOwnTimeEntry;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListOwnTimeEntries;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProject;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\SearchProjects;
+
+final class ProjectCheckToolCatalog {
+    /** @return list<class-string> */
+    public static function classes(): array {
+        return [
+            SearchProjects::class,
+            ReadProject::class,
+            ListOwnTimeEntries::class,
+            CreateOwnTimeEntry::class,
+        ];
+    }
+
+    /** @return array<string, array<string, mixed>> */
+    public static function definitions(): array {
+        $definitions = [];
+        foreach (self::classes() as $class) {
+            $definition = $class::definition();
+            $definitions[$definition->name] = $definition->toArray();
+        }
+        return $definitions;
+    }
+
+    /** @return array<string, mixed> */
+    public static function definition(string $name): array {
+        return self::definitions()[$name] ?? [];
+    }
+}
