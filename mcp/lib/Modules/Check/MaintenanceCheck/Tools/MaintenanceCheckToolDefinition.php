@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -7,7 +8,6 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Modules\Check\MaintenanceCheck\Tools;
 
-use OCA\Mcp\L10n\Translator;
 use OCA\Mcp\Mcp\Tools\ToolDefinition;
 
 final class MaintenanceCheckToolDefinition {
@@ -17,7 +17,7 @@ final class MaintenanceCheckToolDefinition {
             'properties' => $properties + self::paging(),
             'additionalProperties' => false,
         ];
-        return new ToolDefinition($name, 'maintenancecheck', 'read', Translator::t($description), $schema, 'maintenancecheck');
+        return new ToolDefinition($name, 'maintenancecheck', 'read', $description, $schema, 'maintenancecheck');
     }
 
     public static function paging(): array {
@@ -28,6 +28,6 @@ final class MaintenanceCheckToolDefinition {
     }
 
     public static function id(string $description): array {
-        return ['type' => 'integer', 'minimum' => 1, 'description' => Translator::t($description)];
+        return ['type' => 'integer', 'minimum' => 1, 'description' => $description];
     }
 }

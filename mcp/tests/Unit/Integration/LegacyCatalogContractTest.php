@@ -20,7 +20,7 @@ final class LegacyCatalogContractTest extends TestCase {
         $expected['contacts'] = [...$expected['contacts'], 'share'];
         $expected['people'] = [...$expected['people'], 'edit'];
         $expected['talk'] = [...$expected['talk'], 'publish_summary', 'search'];
-        self::assertSame($baseline, LegacyCatalogContract::baseline($baseline, [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'], ...array_intersect_key(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG, array_fill_keys(['customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck'], true))]));
+        self::assertSame($baseline, LegacyCatalogContract::baseline($baseline, [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'], ...array_intersect_key(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG, array_fill_keys(['customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck', 'nachweischeck', 'bookingcheck', 'kanzleicheck', 'healthcheck', 'surveycheck', 'audiocheck', 'homecheck', 'tourcheck', 'snackcheck', 'carecheck'], true))]));
         foreach ([$baseline, ['files' => ['read'], 'logs' => ['read'], 'mail' => ['read']],
             [...$baseline, 'mail' => ['read', 'write']], [...$baseline, 'unknown' => ['read']],
             ['mail' => ['read']]] as $current) {
@@ -35,7 +35,7 @@ final class LegacyCatalogContractTest extends TestCase {
             static function (array $current): array { $current['customercheck'][] = 'delete'; return $current; },
             static function (array $current): array { unset($current['people'][array_key_last($current['people'])]); return $current; },
         ] as $mutate) {
-            $current = [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'], ...array_intersect_key(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG, array_fill_keys(['customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck'], true))];
+            $current = [...$expected, 'mail' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'], 'forms' => \OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'], ...array_intersect_key(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG, array_fill_keys(['customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck', 'nachweischeck', 'bookingcheck', 'kanzleicheck', 'healthcheck', 'surveycheck', 'audiocheck', 'homecheck', 'tourcheck', 'snackcheck', 'carecheck'], true))];
             try { LegacyCatalogContract::baseline($baseline, $mutate($current)); self::fail('Unreviewed catalog operation accepted'); }
             catch (\UnexpectedValueException) { self::assertTrue(true); }
         }
@@ -51,7 +51,7 @@ final class LegacyCatalogContractTest extends TestCase {
         $branch['1']['matrix']['alice']['grants']['files'] += array_fill_keys($files, false);
         $branch['1']['matrix']['alice']['grants']['mail'] = array_fill_keys(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['mail'],false);
         $branch['1']['matrix']['alice']['grants']['forms'] = array_fill_keys(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG['forms'],false);
-        foreach (['customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck'] as $module) {
+        foreach (['customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck', 'nachweischeck', 'bookingcheck', 'kanzleicheck', 'healthcheck', 'surveycheck', 'audiocheck', 'homecheck', 'tourcheck', 'snackcheck', 'carecheck'] as $module) {
             $branch['1']['matrix']['alice']['grants'][$module] = array_fill_keys(\OCA\Mcp\Access\Grants\GrantPolicy::CATALOG[$module], false);
         }
         $branch['1']['matrix']['alice']['grants']['talk'] += ['publish_summary' => false, 'search' => false];
@@ -79,7 +79,7 @@ final class LegacyCatalogContractTest extends TestCase {
                 catch (\UnexpectedValueException) { self::assertTrue(true); }
             }
         }
-        foreach (['contacts' => ['share'], 'calendar' => ['share', 'restore'], 'people' => ['edit'], 'customercheck' => ['read', 'create', 'edit'], 'projectcheck' => ['read', 'create'], 'contractcheck' => ['read', 'create'], 'inventorycheck' => ['read', 'edit'], 'budgetcheck' => ['read', 'create'], 'maintenancecheck' => ['read'], 'worktimecheck' => ['read'], 'ticketcheck' => ['read'], 'expensecheck' => ['read'], 'dutycheck' => ['read']] as $module => $operations) {
+        foreach (['contacts' => ['share'], 'calendar' => ['share', 'restore'], 'people' => ['edit'], 'customercheck' => ['read', 'create', 'edit'], 'projectcheck' => ['read', 'create'], 'contractcheck' => ['read', 'create'], 'inventorycheck' => ['read', 'edit'], 'budgetcheck' => ['read', 'create'], 'maintenancecheck' => ['read', 'create'], 'worktimecheck' => ['read'], 'ticketcheck' => ['read'], 'expensecheck' => ['read', 'create'], 'dutycheck' => ['read'], 'nachweischeck' => ['read'], 'bookingcheck' => ['read'], 'kanzleicheck' => ['read'], 'healthcheck' => ['read'], 'surveycheck' => ['read'], 'audiocheck' => ['read', 'create'], 'homecheck' => ['read'], 'tourcheck' => ['read'], 'snackcheck' => ['read'], 'carecheck' => ['read']] as $module => $operations) {
             foreach ($operations as $operation) {
                 foreach ([true, 0, null] as $invalid) {
                     $unsafe = $branch;

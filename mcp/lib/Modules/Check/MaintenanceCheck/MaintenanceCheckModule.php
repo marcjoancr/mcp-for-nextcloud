@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -8,16 +9,22 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\MaintenanceCheck;
 
 use Closure;
+use OCA\Mcp\Mcp\Confirmation\PreviewsWrites;
+use OCA\Mcp\Mcp\Confirmation\RendersPlans;
+use OCA\Mcp\Mcp\Confirmation\WriteGate;
 use OCA\Mcp\Mcp\Tools\RestrictedModule;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolModule;
+use OCA\Mcp\Mcp\Tools\WriteTool;
 use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Access\MaintenanceCheckAccess;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Integration\MaintenanceCheckErrors;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Presentation\MaintenanceCheckPlanRenderer;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Presentation\MaintenanceCheckResult;
 use Psr\Log\LoggerInterface;
 
-final class MaintenanceCheckModule implements ToolModule, RestrictedModule {
+final class MaintenanceCheckModule implements ToolModule, RestrictedModule, PreviewsWrites, RendersPlans {
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
@@ -26,11 +33,11 @@ final class MaintenanceCheckModule implements ToolModule, RestrictedModule {
     ) {
         $expected = array_keys(MaintenanceCheckToolCatalog::definitions());
         if (array_diff($expected, array_keys($factories)) !== [] || array_diff(array_keys($factories), $expected) !== []) {
-            throw new \LogicException('Factories must match the MaintenanceCheck catalog exactly');
+            throw new \LogicException('Factories must match the MaintenanceCheck catalog exactly.');
         }
         foreach ($factories as $factory) {
             if (!$factory instanceof Closure) {
-                throw new \LogicException('Factories must be closures');
+                throw new \LogicException('MaintenanceCheck factories must be closures.');
             }
         }
     }
@@ -44,12 +51,34 @@ final class MaintenanceCheckModule implements ToolModule, RestrictedModule {
     }
 
     public function audit(string $tool, string $userId, string $outcome, array $arguments): void {
-        $this->logger?->debug('MaintenanceCheck MCP tool outcome', ['tool' => $tool, 'uid' => $userId, 'outcome' => $outcome]);
+        $this->logger?->debug('MaintenanceCheck MCP tool outcome', [
+            'tool' => $tool,
+            'uid' => $userId,
+            'outcome' => $outcome,
+        ]);
     }
 
     public function call(string $name, array $arguments, string $userId): array {
         $tool = $this->resolve($name);
-        return MaintenanceCheckErrors::run(fn (): array => $tool->execute($arguments, new ToolContext($userId)));
+        if (!$tool instanceof WriteTool) {
+            return MaintenanceCheckErrors::run(fn (): array => $tool->execute($arguments, new ToolContext($userId)));
+        }
+        if (!WriteGate::confirmed($arguments)) {
+            return MaintenanceCheckResult::structured(WriteGate::plan($this, $tool::definition()->toArray(), $arguments, $userId));
+        }
+        return $tool->execute($arguments, new ToolContext($userId));
+    }
+
+    public function preview(string $name, array $arguments, string $userId): array {
+        $tool = $this->resolve($name);
+        if (!$tool instanceof WriteTool) {
+            throw new \LogicException('An MaintenanceCheck read has no confirmation plan.');
+        }
+        return $tool->preview($arguments, new ToolContext($userId));
+    }
+
+    public function renderPlan(string $tool, array $plan): ?string {
+        return $tool === 'maintenancecheck_create_work_order_draft' ? MaintenanceCheckPlanRenderer::draft($plan) : null;
     }
 
     private function resolve(string $name): Tool {
@@ -58,10 +87,10 @@ final class MaintenanceCheckModule implements ToolModule, RestrictedModule {
         }
         $tool = ($this->factories[$name])();
         if (!$tool instanceof Tool || $tool::definition()->name !== $name) {
-            throw new \LogicException('Factory returned a different MaintenanceCheck tool');
+            throw new \LogicException('Factory returned a different MaintenanceCheck tool.');
         }
-        if ($tool::definition()->operation !== 'read') {
-            throw new \LogicException('MaintenanceCheck only exposes read tools');
+        if (WriteGate::isWrite($tool::definition()->toArray()) && !$tool instanceof WriteTool) {
+            throw new \LogicException('Writes must implement WriteTool.');
         }
         return $tool;
     }

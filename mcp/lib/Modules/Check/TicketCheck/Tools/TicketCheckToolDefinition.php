@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -7,7 +8,6 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Modules\Check\TicketCheck\Tools;
 
-use OCA\Mcp\L10n\Translator;
 use OCA\Mcp\Mcp\Tools\ToolDefinition;
 
 final class TicketCheckToolDefinition {
@@ -16,7 +16,7 @@ final class TicketCheckToolDefinition {
             'ticketcheck_list_tickets',
             'ticketcheck',
             'read',
-            Translator::t('List a bounded page of TicketCheck tickets visible to helpdesk staff. Ticket details, customer data, and comments are omitted.'),
+            'List a bounded page of TicketCheck tickets visible to helpdesk staff. Ticket details, customer data, and comments are omitted.',
             [
                 'type' => 'object',
                 'properties' => [

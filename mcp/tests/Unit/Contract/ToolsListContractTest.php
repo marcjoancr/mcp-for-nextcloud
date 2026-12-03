@@ -229,7 +229,7 @@ final class ToolsListContractTest extends TestCase {
         $this->assertSame(count($names), count(array_unique($names)), 'tool names must be unique');
         $this->assertContains('logs_list', $names);
         $this->assertContains('logs_analyze', $names);
-        foreach (['customercheck' => 15, 'projectcheck' => 4, 'contractcheck' => 3, 'inventorycheck' => 4, 'budgetcheck' => 4, 'maintenancecheck' => 2, 'worktimecheck' => 1, 'ticketcheck' => 1, 'expensecheck' => 1, 'dutycheck' => 1] as $app => $count) {
+        foreach (['customercheck' => 15, 'projectcheck' => 4, 'contractcheck' => 3, 'inventorycheck' => 4, 'budgetcheck' => 4, 'maintenancecheck' => 3, 'worktimecheck' => 1, 'ticketcheck' => 1, 'expensecheck' => 2, 'dutycheck' => 1, 'nachweischeck' => 3, 'bookingcheck' => 1, 'kanzleicheck' => 1, 'healthcheck' => 1, 'surveycheck' => 1, 'audiocheck' => 2, 'homecheck' => 1, 'tourcheck' => 1, 'snackcheck' => 1, 'carecheck' => 1] as $app => $count) {
             $this->assertCount($count, array_filter($names, static fn (string $name): bool => str_starts_with($name, $app . '_')), $app);
         }
     }
@@ -241,7 +241,7 @@ final class ToolsListContractTest extends TestCase {
         $names = array_column($tools, 'name');
         $this->assertContains('files_list', $names);
         $this->assertContains('mcp_status', $names);
-        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck|projectcheck|contractcheck|inventorycheck|budgetcheck|maintenancecheck|worktimecheck|ticketcheck|expensecheck|dutycheck)_/', $name) === 1)));
+        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck|projectcheck|contractcheck|inventorycheck|budgetcheck|maintenancecheck|worktimecheck|ticketcheck|expensecheck|dutycheck|nachweischeck|bookingcheck|kanzleicheck|healthcheck|surveycheck|audiocheck|homecheck|tourcheck|snackcheck|carecheck)_/', $name) === 1)));
         $initialize = json_decode($this->initializeJson(false), false, 512, JSON_THROW_ON_ERROR);
         $this->assertSame(ToolPresentation::INSTRUCTIONS . "\n\nSource delivery is unavailable. Contact your administrator.", $initialize->result->instructions);
     }

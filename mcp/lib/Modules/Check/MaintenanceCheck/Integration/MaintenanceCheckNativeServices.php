@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -19,6 +20,10 @@ final class MaintenanceCheckNativeServices {
 
     public function accessControl(): object {
         return ($this->resolve)('OCA\\MaintenanceCheck\\Service\\AccessControlService');
+    }
+
+    public function customers(): object {
+        return ($this->resolve)('OCA\\MaintenanceCheck\\Db\\CustomerMapper');
     }
 
     public function workOrders(): object {

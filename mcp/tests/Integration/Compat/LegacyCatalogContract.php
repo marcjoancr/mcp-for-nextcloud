@@ -21,11 +21,21 @@ final class LegacyCatalogContract {
 		'contractcheck' => ['read', 'create'],
 		'inventorycheck' => ['read', 'edit'],
 		'budgetcheck' => ['read', 'create'],
-		'maintenancecheck' => ['read'],
+		'maintenancecheck' => ['read', 'create'],
 		'worktimecheck' => ['read'],
 		'ticketcheck' => ['read'],
-		'expensecheck' => ['read'],
+		'expensecheck' => ['read', 'create'],
 		'dutycheck' => ['read'],
+		'nachweischeck' => ['read'],
+		'bookingcheck' => ['read'],
+		'kanzleicheck' => ['read'],
+		'healthcheck' => ['read'],
+		'surveycheck' => ['read'],
+		'audiocheck' => ['read', 'create'],
+		'homecheck' => ['read'],
+		'tourcheck' => ['read'],
+		'snackcheck' => ['read'],
+		'carecheck' => ['read'],
 	];
 
 	private const FILES_ADDITIONS = ['description_read', 'description_edit', 'tags_read', 'tags_create', 'tags_edit', 'upload_link'];

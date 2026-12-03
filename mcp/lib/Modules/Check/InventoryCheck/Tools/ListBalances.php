@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -7,6 +8,7 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Modules\Check\InventoryCheck\Tools;
 
+use OCA\Mcp\L10n\Translator;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolDefinition;
@@ -21,8 +23,8 @@ final class ListBalances implements Tool {
             'inventorycheck_list_balances',
             'List stock balances only for locations visible to you, with optional item and location filters.',
             [
-                'itemId' => InventoryCheckToolDefinition::id('Filter by InventoryCheck item ID.'),
-                'locationId' => InventoryCheckToolDefinition::id('Filter by a visible InventoryCheck location ID.'),
+                'itemId' => InventoryCheckToolDefinition::id(Translator::t('Filter by InventoryCheck item ID.')),
+                'locationId' => InventoryCheckToolDefinition::id(Translator::t('Filter by a visible InventoryCheck location ID.')),
                 'nonZero' => ['type' => 'boolean'],
             ],
         );

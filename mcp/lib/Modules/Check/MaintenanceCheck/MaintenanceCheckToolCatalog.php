@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -8,13 +9,14 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\MaintenanceCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\CreateWorkOrderDraft;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ListWorkOrders;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrder;
 
 final class MaintenanceCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListWorkOrders::class, ReadWorkOrder::class];
+        return [ListWorkOrders::class, ReadWorkOrder::class, CreateWorkOrderDraft::class];
     }
 
     /** @return array<string, array<string, mixed>> */

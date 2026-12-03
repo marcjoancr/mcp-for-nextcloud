@@ -65,11 +65,21 @@ class GrantPolicy implements ScopeReader {
         'contractcheck' => ['read', 'create'],
         'inventorycheck' => ['read', 'edit'],
         'budgetcheck' => ['read', 'create'],
-        'maintenancecheck' => ['read'],
+        'maintenancecheck' => ['read', 'create'],
         'worktimecheck' => ['read'],
         'ticketcheck' => ['read'],
-        'expensecheck' => ['read'],
+        'expensecheck' => ['read', 'create'],
         'dutycheck' => ['read'],
+        'nachweischeck' => ['read'],
+        'bookingcheck' => ['read'],
+        'kanzleicheck' => ['read'],
+        'healthcheck' => ['read'],
+        'surveycheck' => ['read'],
+        'audiocheck' => ['read', 'create'],
+        'homecheck' => ['read'],
+        'tourcheck' => ['read'],
+        'snackcheck' => ['read'],
+        'carecheck' => ['read'],
     ];
 
     /**
@@ -77,7 +87,7 @@ class GrantPolicy implements ScopeReader {
      * user, so nobody may read it by omission. Mail is a new sensitive capability: upgrading must not grant it.
      * Administrators explicitly grant these reads to individuals or trusted groups.
      */
-    public const DENIED_READS = ['logs', 'mail', 'forms', 'customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck'];
+    public const DENIED_READS = ['logs', 'mail', 'forms', 'customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck', 'nachweischeck', 'bookingcheck', 'kanzleicheck', 'healthcheck', 'surveycheck', 'audiocheck', 'homecheck', 'tourcheck', 'snackcheck', 'carecheck'];
 
     /** App id under which every value of this policy is stored. */
     public const APP = 'mcp';

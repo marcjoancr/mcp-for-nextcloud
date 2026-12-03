@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\Mcp\Tests\Support\Check;
 
 use Closure;
+use OCA\Mcp\Access\Logs\LogsAccess;
 use OCA\Mcp\Mcp\Tools\ToolModule;
 use OCP\App\IAppManager;
 use OCP\IUser;
@@ -46,6 +47,42 @@ final class CheckCatalogFixture {
                 }
             }
 
+            public function requireAppAccess(IUser $user): void {
+                if (!$this->canUseApp($user->getUID())) {
+                    throw new \RuntimeException('Expected an admitted actor.');
+                }
+            }
+
+            public function isStaff(string $uid): bool {
+                return $this->canUseApp($uid);
+            }
+
+            public function isEntitled(string $uid): bool {
+                return $this->canUseApp($uid);
+            }
+
+            public function mayEnter(string $uid): bool {
+                return $this->canUseApp($uid);
+            }
+
+            public function assertAppAccess(): string {
+                return 'alice';
+            }
+
+            public function canAccessApp(string $uid): bool {
+                return $this->canUseApp($uid);
+            }
+
+            public function actorRef(?string $token): string {
+                return 'uid:alice';
+            }
+
+            public function assertDispatch(string $actor): void {
+                if ($actor !== 'uid:alice') {
+                    throw new \RuntimeException('Expected a dispatcher actor.');
+                }
+            }
+
             public function isGuest(): bool {
                 return false;
             }
@@ -60,7 +97,17 @@ final class CheckCatalogFixture {
         };
         $factories = array_fill_keys(array_keys($catalog::definitions()), static fn () => throw new \LogicException('Metadata only'));
         $services = new $native(static fn (): object => $role);
-        if (in_array($name, ['TicketCheck', 'DutyCheck'], true)) {
+        if ($name === 'HealthCheck') {
+            $logs = $stub(LogsAccess::class);
+            $logs->method('permits')->willReturn(true);
+            return new $module($factories, new $access($appManager, $users, $logs, $services));
+        }
+        if ($name === 'HomeCheck') {
+            $session = $stub(IUserSession::class);
+            $session->method('getUser')->willReturn($user);
+            return new $module($factories, new $access($appManager, $users, $session));
+        }
+        if (in_array($name, ['TicketCheck', 'DutyCheck', 'BookingCheck', 'TourCheck', 'CareCheck'], true)) {
             $session = $stub(IUserSession::class);
             $session->method('getUser')->willReturn($user);
             return new $module($factories, new $access($appManager, $users, $session, $services));

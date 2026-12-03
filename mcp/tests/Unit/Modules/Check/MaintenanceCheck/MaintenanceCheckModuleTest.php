@@ -15,22 +15,24 @@ use OCA\Mcp\Modules\Check\MaintenanceCheck\Integration\MaintenanceCheckNativeSer
 use OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckModule;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckToolCatalog;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Reading\MaintenanceCheckReader;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ListWorkOrders;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrder;
 use OCP\App\IAppManager;
 use OCP\IUser;
 use OCP\IUserManager;
 use PHPUnit\Framework\TestCase;
 
 final class MaintenanceCheckModuleTest extends TestCase {
-    public function testItPublishesOnlyBoundedReadTools(): void {
+    public function testItPublishesBoundedReadsAndOneDraft(): void {
         [$module] = $this->fixture();
         $definitions = [];
         foreach ($module->definitions() as $definition) {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['maintenancecheck_list_work_orders', 'maintenancecheck_read_work_order'], array_keys($definitions));
+        self::assertSame(['maintenancecheck_list_work_orders', 'maintenancecheck_read_work_order', 'maintenancecheck_create_work_order_draft'], array_keys($definitions));
         self::assertSame(100, $definitions['maintenancecheck_list_work_orders']['inputSchema']['properties']['limit']['maximum']);
-        foreach ($definitions as $definition) {
+        foreach (array_slice($definitions, 0, 2) as $definition) {
             self::assertTrue($definition['annotations']['readOnlyHint']);
             self::assertTrue($definition['annotations']['idempotentHint']);
         }
@@ -94,10 +96,9 @@ final class MaintenanceCheckModuleTest extends TestCase {
         $services = new MaintenanceCheckNativeServices(static fn (string $class): object => $native->service($class));
         $access = new MaintenanceCheckAccess($apps, $users, $services);
         $reader = new MaintenanceCheckReader($access, $services);
-        $factories = [];
-        foreach (MaintenanceCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = static fn (): Tool => new $tool($reader);
-        }
+        $factories = array_fill_keys(array_keys(MaintenanceCheckToolCatalog::definitions()), static fn (): Tool => throw new \LogicException('Draft factory unused'));
+        $factories['maintenancecheck_list_work_orders'] = static fn (): Tool => new ListWorkOrders($reader);
+        $factories['maintenancecheck_read_work_order'] = static fn (): Tool => new ReadWorkOrder($reader);
         return [new MaintenanceCheckModule($factories, $access), $native];
     }
 }

@@ -35,10 +35,17 @@ final class WritePlanContractTest extends TestCase {
     private const READ_ONLY = [
         \OCA\Mcp\Modules\Logs\LogsModule::class,
         \OCA\Mcp\Modules\Check\TicketCheck\TicketCheckModule::class,
-        \OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckModule::class,
         \OCA\Mcp\Modules\Check\DutyCheck\DutyCheckModule::class,
+        \OCA\Mcp\Modules\Check\NachweisCheck\NachweisCheckModule::class,
+        \OCA\Mcp\Modules\Check\BookingCheck\BookingCheckModule::class,
+        \OCA\Mcp\Modules\Check\KanzleiCheck\KanzleiCheckModule::class,
+        \OCA\Mcp\Modules\Check\HealthCheck\HealthCheckModule::class,
+        \OCA\Mcp\Modules\Check\SurveyCheck\SurveyCheckModule::class,
         \OCA\Mcp\Modules\Check\WorkTimeCheck\WorkTimeCheckModule::class,
-        \OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckModule::class,
+        \OCA\Mcp\Modules\Check\CareCheck\CareCheckModule::class,
+        \OCA\Mcp\Modules\Check\SnackCheck\SnackCheckModule::class,
+        \OCA\Mcp\Modules\Check\TourCheck\TourCheckModule::class,
+        \OCA\Mcp\Modules\Check\HomeCheck\HomeCheckModule::class,
     ];
 
     /** @return array<class-string, class-string> test class of each writing module, which runs the contract with that module's fakes */
@@ -56,6 +63,9 @@ final class WritePlanContractTest extends TestCase {
             \OCA\Mcp\Modules\People\PeopleModule::class => PeopleCatalogTest::class,
             \OCA\Mcp\Modules\Check\ProjectCheck\ProjectCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\ProjectCheck\ProjectCheckModuleTest::class,
             \OCA\Mcp\Modules\Check\ContractCheck\ContractCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\ContractCheck\ContractCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\MaintenanceCheck\MaintenanceCheckDraftTest::class,
+            \OCA\Mcp\Modules\Check\AudioCheck\AudioCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\AudioCheck\AudioCheckPlaylistTest::class,
+            \OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\ExpenseCheck\ExpenseCheckDraftTest::class,
             \OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\BudgetCheck\BudgetCheckModuleTest::class,
             \OCA\Mcp\Modules\Check\InventoryCheck\InventoryCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\InventoryCheck\InventoryCheckModuleTest::class,
             \OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\CustomerCheck\CustomerCheckModuleTest::class,

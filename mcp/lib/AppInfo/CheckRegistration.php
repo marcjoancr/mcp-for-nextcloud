@@ -13,6 +13,16 @@ use OCA\Mcp\Modules\Check\ProjectCheck;
 use OCA\Mcp\Modules\Check\ContractCheck;
 use OCA\Mcp\Modules\Check\InventoryCheck;
 use OCA\Mcp\Modules\Check\BudgetCheck;
+use OCA\Mcp\Modules\Check\CareCheck;
+use OCA\Mcp\Modules\Check\SnackCheck;
+use OCA\Mcp\Modules\Check\TourCheck;
+use OCA\Mcp\Modules\Check\HomeCheck;
+use OCA\Mcp\Modules\Check\AudioCheck;
+use OCA\Mcp\Modules\Check\SurveyCheck;
+use OCA\Mcp\Modules\Check\HealthCheck;
+use OCA\Mcp\Modules\Check\KanzleiCheck;
+use OCA\Mcp\Modules\Check\BookingCheck;
+use OCA\Mcp\Modules\Check\NachweisCheck;
 use OCA\Mcp\Modules\Check\DutyCheck;
 use OCA\Mcp\Modules\Check\ExpenseCheck;
 use OCA\Mcp\Modules\Check\TicketCheck;
@@ -144,6 +154,86 @@ final class CheckRegistration {
             static fn (ContainerInterface $c) => new DutyCheck\DutyCheckModule(
                 self::factories($c, DutyCheck\DutyCheckToolCatalog::classes()),
                 $c->get(DutyCheck\Access\DutyCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(NachweisCheck\Integration\NachweisCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new NachweisCheck\Integration\NachweisCheckNativeServices($c->get(...)));
+        $context->registerService(NachweisCheck\NachweisCheckModule::class,
+            static fn (ContainerInterface $c) => new NachweisCheck\NachweisCheckModule(
+                self::factories($c, NachweisCheck\NachweisCheckToolCatalog::classes()),
+                $c->get(NachweisCheck\Access\NachweisCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(BookingCheck\Integration\BookingCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new BookingCheck\Integration\BookingCheckNativeServices($c->get(...)));
+        $context->registerService(BookingCheck\BookingCheckModule::class,
+            static fn (ContainerInterface $c) => new BookingCheck\BookingCheckModule(
+                self::factories($c, BookingCheck\BookingCheckToolCatalog::classes()),
+                $c->get(BookingCheck\Access\BookingCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(KanzleiCheck\Integration\KanzleiCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new KanzleiCheck\Integration\KanzleiCheckNativeServices($c->get(...)));
+        $context->registerService(KanzleiCheck\KanzleiCheckModule::class,
+            static fn (ContainerInterface $c) => new KanzleiCheck\KanzleiCheckModule(
+                self::factories($c, KanzleiCheck\KanzleiCheckToolCatalog::classes()),
+                $c->get(KanzleiCheck\Access\KanzleiCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(HealthCheck\Integration\HealthCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new HealthCheck\Integration\HealthCheckNativeServices($c->get(...)));
+        $context->registerService(HealthCheck\HealthCheckModule::class,
+            static fn (ContainerInterface $c) => new HealthCheck\HealthCheckModule(
+                self::factories($c, HealthCheck\HealthCheckToolCatalog::classes()),
+                $c->get(HealthCheck\Access\HealthCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(SurveyCheck\Integration\SurveyCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new SurveyCheck\Integration\SurveyCheckNativeServices($c->get(...)));
+        $context->registerService(SurveyCheck\SurveyCheckModule::class,
+            static fn (ContainerInterface $c) => new SurveyCheck\SurveyCheckModule(
+                self::factories($c, SurveyCheck\SurveyCheckToolCatalog::classes()),
+                $c->get(SurveyCheck\Access\SurveyCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(AudioCheck\Integration\AudioCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new AudioCheck\Integration\AudioCheckNativeServices($c->get(...)));
+        $context->registerService(AudioCheck\AudioCheckModule::class,
+            static fn (ContainerInterface $c) => new AudioCheck\AudioCheckModule(
+                self::factories($c, AudioCheck\AudioCheckToolCatalog::classes()),
+                $c->get(AudioCheck\Access\AudioCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(HomeCheck\Integration\HomeCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new HomeCheck\Integration\HomeCheckNativeServices($c->get(...)));
+        $context->registerService(HomeCheck\HomeCheckModule::class,
+            static fn (ContainerInterface $c) => new HomeCheck\HomeCheckModule(
+                self::factories($c, HomeCheck\HomeCheckToolCatalog::classes()),
+                $c->get(HomeCheck\Access\HomeCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(TourCheck\Integration\TourCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new TourCheck\Integration\TourCheckNativeServices($c->get(...)));
+        $context->registerService(TourCheck\TourCheckModule::class,
+            static fn (ContainerInterface $c) => new TourCheck\TourCheckModule(
+                self::factories($c, TourCheck\TourCheckToolCatalog::classes()),
+                $c->get(TourCheck\Access\TourCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(SnackCheck\Integration\SnackCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new SnackCheck\Integration\SnackCheckNativeServices($c->get(...)));
+        $context->registerService(SnackCheck\SnackCheckModule::class,
+            static fn (ContainerInterface $c) => new SnackCheck\SnackCheckModule(
+                self::factories($c, SnackCheck\SnackCheckToolCatalog::classes()),
+                $c->get(SnackCheck\Access\SnackCheckAccess::class),
+                $c->get(LoggerInterface::class),
+            ));
+        $context->registerService(CareCheck\Integration\CareCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new CareCheck\Integration\CareCheckNativeServices($c->get(...)));
+        $context->registerService(CareCheck\CareCheckModule::class,
+            static fn (ContainerInterface $c) => new CareCheck\CareCheckModule(
+                self::factories($c, CareCheck\CareCheckToolCatalog::classes()),
+                $c->get(CareCheck\Access\CareCheckAccess::class),
                 $c->get(LoggerInterface::class),
             ));
     }

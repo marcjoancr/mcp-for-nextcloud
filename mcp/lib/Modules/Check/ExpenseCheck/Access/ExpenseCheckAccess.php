@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -34,7 +35,7 @@ final class ExpenseCheckAccess {
         }
     }
 
-    public function assertReadAccess(string $uid): void {
+    public function assertAppAccess(string $uid): void {
         if (!$this->permits($uid)) {
             throw new ToolFailure(ToolFailure::FORBIDDEN);
         }

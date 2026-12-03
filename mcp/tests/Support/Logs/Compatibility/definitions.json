@@ -497,6 +497,16 @@
         "WorkTimeCheckModule",
         "TicketCheckModule",
         "ExpenseCheckModule",
-        "DutyCheckModule"
+        "DutyCheckModule",
+        "NachweisCheckModule",
+        "BookingCheckModule",
+        "KanzleiCheckModule",
+        "HealthCheckModule",
+        "SurveyCheckModule",
+        "AudioCheckModule",
+        "HomeCheckModule",
+        "TourCheckModule",
+        "SnackCheckModule",
+        "CareCheckModule"
     ]
 }

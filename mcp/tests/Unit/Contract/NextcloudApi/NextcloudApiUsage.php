@@ -122,6 +122,57 @@ final class NextcloudApiUsage {
             'OCA\\BudgetCheck\\Service\\WorkspaceRowLock',
             'OCA\\BudgetCheck\\Service\\WorkspaceService',
         ],
+        'carecheck' => [
+            'OCA\\CareCheck\\Service\\AclService',
+            'OCA\\CareCheck\\Service\\TourService',
+        ],
+        'snackcheck' => [
+            'OCA\\SnackCheck\\Service\\AccessControlService',
+            'OCA\\SnackCheck\\Service\\PeriodService',
+        ],
+        'tourcheck' => [
+            'OCA\\TourCheck\\Exception\\NotFoundException',
+            'OCA\\TourCheck\\Service\\AccessControlService',
+            'OCA\\TourCheck\\Service\\RoundService',
+        ],
+        'homecheck' => [
+            'OCA\\HomeCheck\\Service\\LayoutService',
+        ],
+        'audiocheck' => [
+            'OCA\\AudioCheck\\Exception\\NotFoundException',
+            'OCA\\AudioCheck\\Exception\\ValidationException',
+            'OCA\\AudioCheck\\Service\\AccessControlService',
+            'OCA\\AudioCheck\\Service\\PlaylistService',
+        ],
+        'surveycheck' => [
+            'OCA\\SurveyCheck\\Db\\QuestionMapper',
+            'OCA\\SurveyCheck\\Service\\ResultsService',
+            'OCA\\SurveyCheck\\Service\\RoleService',
+            'OCA\\SurveyCheck\\Service\\SurveyService',
+        ],
+        'logcheck' => [
+            'OCA\\LogCheck\\Service\\AccessService',
+            'OCA\\LogCheck\\Service\\StatusService',
+        ],
+        'kanzleicheck' => [
+            'OCA\\KanzleiCheck\\Db\\ContactMapper',
+            'OCA\\KanzleiCheck\\Db\\DocRequestMapper',
+            'OCA\\KanzleiCheck\\Service\\AccessDoorService',
+        ],
+        'bookingcheck' => [
+            'OCA\\BookingCheck\\Db\\EventMapper',
+            'OCA\\BookingCheck\\Db\\OfferingMapper',
+            'OCA\\BookingCheck\\Service\\AccessControlService',
+            'OCA\\BookingCheck\\Service\\ReservationService',
+        ],
+        'nachweischeck' => [
+            'OCA\\NachweisCheck\\Db\\WorkPackageMapper',
+            'OCA\\NachweisCheck\\Exception\\ForbiddenException',
+            'OCA\\NachweisCheck\\Exception\\NotFoundException',
+            'OCA\\NachweisCheck\\Service\\DeadlineService',
+            'OCA\\NachweisCheck\\Service\\PermissionService',
+            'OCA\\NachweisCheck\\Service\\ProjectService',
+        ],
         'dutycheck' => [
             'OCA\\DutyCheck\\Service\\AccessControlService',
             'OCA\\DutyCheck\\Service\\RosterService',
@@ -129,6 +180,7 @@ final class NextcloudApiUsage {
         'expensecheck' => [
             'OCA\\ExpenseCheck\\Db\\ClaimMapper',
             'OCA\\ExpenseCheck\\Service\\AccessControlService',
+            'OCA\\ExpenseCheck\\Service\\ClaimLifecycleService',
         ],
         'ticketcheck' => [
             'OCA\\Ticketcheck\\Db\\TicketMapper',
@@ -139,6 +191,7 @@ final class NextcloudApiUsage {
             'OCA\\ArbeitszeitCheck\\Service\\PermissionService',
         ],
         'maintenancecheck' => [
+            'OCA\\MaintenanceCheck\\Db\\CustomerMapper',
             'OCA\\MaintenanceCheck\\Exception\\AppAccessDeniedException',
             'OCA\\MaintenanceCheck\\Exception\\NotFoundException',
             'OCA\\MaintenanceCheck\\Exception\\PermissionDeniedException',

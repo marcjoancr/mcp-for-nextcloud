@@ -1,5 +1,6 @@
 <?php
 /*
+ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
  * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -21,7 +22,7 @@ final class ExpenseCheckReader {
     ) {}
 
     public function listOwnExpenses(array $arguments, string $uid): array {
-        $this->access->assertReadAccess($uid);
+        $this->access->assertAppAccess($uid);
         $limit = $this->limit($arguments['limit'] ?? self::DEFAULT_LIMIT);
         $offset = $this->offset($arguments['offset'] ?? 0);
         $rows = $this->native->claims()->findFiltered(null, $uid, null, $limit + 1, $offset);

@@ -64,21 +64,35 @@ Repeating a successful confirmation returns the existing operation receipt.
 ### Check suite integrations
 
 The Check tools require the native app version listed below, an explicit MCP
-tool grant, and selection on the connection. Native workspace, project, contract,
-and location permissions also apply. Tools are hidden when the native app is
+tool grant, and selection on the connection. Each app also applies its native
+access rules. Tools are hidden when the native app is
 unavailable or the account cannot use it.
 
 | App and version | Reads | Confirmed writes |
 | --- | --- | --- |
-| ProjectCheck 2.0.108 | Search projects, read a project and its authorized budget totals, and page through your time entries. | Record your time on a project that accepts time entries and where you can log hours. ProjectCheck sets the rate. |
-| ContractCheck 1.0.4 | List visible contracts and read an individual contract with its computed deadline. | Create a fixed-term draft with a manager account. The caller owns the draft and visibility defaults to restricted. |
-| InventoryCheck 1.6.0 | List visible locations, items and stock balances. | Apply a relative stock adjustment for one item and location with the native office role. |
+| AudioCheck 1.3.15 | List your personal playlists. | Create an empty personal playlist. |
+| BookingCheck 0.10.5 | List upcoming events and seat availability for an offering accessible to the organiser. | |
 | BudgetCheck 1.6.1 | List accessible workspaces, page through transactions for a period of up to one year, and read monthly household totals. | Create a monthly target for a category in a household workspace with the native manager role. |
+| CareCheck 0.4.3 | Read aggregate counts for daily route coverage within the dispatcher’s native scope. | |
+| ContractCheck 1.0.4 | List visible contracts and read an individual contract with its computed deadline. | Create a fixed-term draft with a manager account. The caller owns the draft and visibility defaults to restricted. |
 | DutyCheck 0.3.16 | Read your published or closed shifts for a date range of up to 90 days. | |
-| ExpenseCheck 1.0.3 | Page through your own expense claims and view status, currency, and total. | |
-| MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary. | |
+| ExpenseCheck 1.0.3 | Page through your own expense claims and view status, currency, and total. | Create your own standard expense claim draft with a title and currency. |
+| HealthCheck 1.4.5 (logcheck) | Read alert readiness and watcher status with both native HealthCheck entitlement and MCP log access. | |
+| HomeCheck 1.1.5 | Read counts for your own navigation layout and whether HomeCheck is your default landing page. | |
+| InventoryCheck 1.6.0 | List visible locations, items and stock balances. | Apply a relative stock adjustment for one item and location with the native office role. |
+| KanzleiCheck 0.2.0 | List recent document request statuses and deadlines for one organisation. Staff need a native responsibility assignment. | |
+| MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary. | Create a corrective work order draft for an existing customer with the native office role. |
+| NachweisCheck 0.4.3 | Read a visible grant project, its work packages, and its deadlines. | |
+| ProjectCheck 2.0.108 | Search projects, read a project and its authorized budget totals, and page through your time entries. | Record your time on a project that accepts time entries and where you can log hours. ProjectCheck sets the rate. |
+| SnackCheck 1.2.0 | List your recent self-recorded consumption from the open or latest closed period. | |
+| SurveyCheck 1.0.3 | Read aggregate results from an archived survey with native owner access and suppression of small response groups. | |
 | TicketCheck 2.7.0 | Page through the standard helpdesk tickets available to agents and administrators. | |
+| TourCheck 0.1.7 | Read a round summary for a site visible to the caller, including schedule and status. | |
 | WorkTimeCheck 1.13.1 (arbeitszeitcheck) | Page through your own work time entries. | |
+
+DefectCheck submits reports to TicketCheck. Agents with the native helpdesk role
+can find those reports through the TicketCheck integration.
+[DefectCheck documentation](https://github.com/aSoftwareByDesignRepository/nextcloud-defectcheck#defectcheck-for-nextcloud).
 
 Check write confirmations include the
 `plan_state` and `operation_id` returned by preview. Repeat the same

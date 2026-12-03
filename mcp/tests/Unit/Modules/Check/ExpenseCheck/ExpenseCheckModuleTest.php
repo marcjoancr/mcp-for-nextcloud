@@ -16,20 +16,21 @@ use OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckModule;
 use OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckToolCatalog;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Integration\ExpenseCheckNativeServices;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Reading\ExpenseCheckReader;
+use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ListOwnExpenses;
 use OCP\App\IAppManager;
 use OCP\IUser;
 use OCP\IUserManager;
 use PHPUnit\Framework\TestCase;
 
 final class ExpenseCheckModuleTest extends TestCase {
-    public function testItPublishesOnlyTheOwnExpenseRead(): void {
+    public function testItPublishesTheOwnExpenseReadAndDraft(): void {
         [$module] = $this->fixture();
         $definitions = [];
         foreach ($module->definitions() as $definition) {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['expensecheck_list_own_expenses'], array_keys($definitions));
+        self::assertSame(['expensecheck_list_own_expenses', 'expensecheck_create_own_expense_draft'], array_keys($definitions));
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['readOnlyHint']);
         self::assertFalse($definitions['expensecheck_list_own_expenses']['annotations']['destructiveHint']);
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['idempotentHint']);
@@ -118,9 +119,8 @@ final class ExpenseCheckModuleTest extends TestCase {
         $access = new ExpenseCheckAccess($apps, $users, $services);
         $reader = new ExpenseCheckReader($access, $services);
         $factories = [];
-        foreach (ExpenseCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = static fn (): Tool => new $tool($reader);
-        }
+        $factories = array_fill_keys(array_keys(ExpenseCheckToolCatalog::definitions()), static fn (): Tool => throw new \LogicException('Draft factory unused'));
+        $factories['expensecheck_list_own_expenses'] = static fn (): Tool => new ListOwnExpenses($reader);
 
         return [new ExpenseCheckModule($factories, $access), $native];
     }
