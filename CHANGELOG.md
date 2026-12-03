@@ -2,6 +2,11 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.16.0
+
+- Add seven reads and eight confirmed writes for CustomerCheck 1.6.193, covering companies, contacts, opportunities, follow-ups and agreements.
+- Require explicit tool assignment and selection, plus CustomerCheck workspace permissions. Recheck approval under native locks and retain operation receipts for safe retries.
+
 ## 2.15.1
 
 - Accept the two HTTPS file origins observed in native Codex uploads from Denmark East and North Europe.
