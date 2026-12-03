@@ -5,7 +5,7 @@ import * as Levels from '../access/levels.js'
 const GENERAL = ['account', 'service', 'eligibility', 'connection']
 export function createInspectionView({ t, el, getUser, getKinds }) {
 	function moduleName(module) {
-		return { files: t('mcp', 'Files'), notes: t('mcp', 'Notes'), deck: t('mcp', 'Deck'), calendar: t('mcp', 'Calendar'), contacts: t('mcp', 'Contacts'), tasks: t('mcp', 'Tasks'), talk: t('mcp', 'Talk'), people: t('mcp', 'People'), logs: t('mcp', 'Server log'), mail: t('mcp', 'Mail'), forms: t('mcp', 'Forms') }[module] || module
+		return { files: t('mcp', 'Files'), notes: t('mcp', 'Notes'), deck: t('mcp', 'Deck'), calendar: t('mcp', 'Calendar'), contacts: t('mcp', 'Contacts'), tasks: t('mcp', 'Tasks'), talk: t('mcp', 'Talk'), people: t('mcp', 'People'), logs: t('mcp', 'Server log'), mail: t('mcp', 'Mail'), forms: t('mcp', 'Forms'), customercheck: 'CustomerCheck' }[module] || module
 	}
 	function operationName(operation) {
 		if (operation === 'read_outbox') return t('mcp', 'read the local outgoing mail queue')

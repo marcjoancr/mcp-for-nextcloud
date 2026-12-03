@@ -16,6 +16,7 @@ export function createPresentation({ t }) {
 			logs: t('mcp', 'Server log'),
 			mail: t('mcp', 'Mail'),
 			forms: t('mcp', 'Forms'),
+			customercheck: 'CustomerCheck',
 		}
 	}
 	function operationLabels(module = '') {

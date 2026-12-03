@@ -17,6 +17,8 @@ use OCA\Mcp\Tests\Unit\InMemoryConfig;
 use OCA\Mcp\Tests\Unit\L10n\JsonL10n;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPresentation;
 use OCA\Mcp\Mcp\Tools\ToolRegistry;
+use OCA\Mcp\Modules\CustomerCheck;
+use OCA\Mcp\Tests\Unit\Modules\CustomerCheck\CustomerCheckTestServices;
 use OCP\App\IAppManager;
 use OCP\IL10N;
 use OCP\IUser;
@@ -102,6 +104,20 @@ final class ToolsListContractTest extends TestCase {
                 $factories[$tool::definition()->name] = fn () => $this->build($tool);
             }
             return new \OCA\Mcp\Modules\Calendar\CalendarModule($factories, (\OCA\Mcp\Tests\Support\Platform\FileAccess\References\OutputReferenceFilters::inactive($this))->assertAvailable(...));
+        }
+        if ($class === CustomerCheck\CustomerCheckModule::class) {
+            $apps = $this->createStub(IAppManager::class);
+            $apps->method('isEnabledForUser')->willReturn(true);
+            $apps->method('getAppVersion')->willReturn(CustomerCheck\Integration\CustomerCheckNativeServices::VERSION);
+            $user = $this->createStub(IUser::class);
+            $user->method('isEnabled')->willReturn(true);
+            $users = $this->createStub(IUserManager::class);
+            $users->method('get')->willReturn($user);
+            $native = new CustomerCheckTestServices(true, 'member');
+            return new CustomerCheck\CustomerCheckModule(
+                array_fill_keys(array_keys(CustomerCheck\CustomerCheckToolCatalog::definitions()), static fn () => throw new \LogicException('Metadata only')),
+                new CustomerCheck\Access\CustomerCheckAccess($apps, $users, new CustomerCheck\Integration\CustomerCheckNativeServices($native->service(...))),
+            );
         }
         if ($class === \Closure::class) { return static fn () => null; }
         $constructor = (new \ReflectionClass($class))->getConstructor();
@@ -210,6 +226,7 @@ final class ToolsListContractTest extends TestCase {
         $this->assertSame(count($names), count(array_unique($names)), 'tool names must be unique');
         $this->assertContains('logs_list', $names);
         $this->assertContains('logs_analyze', $names);
+        $this->assertCount(15, array_filter($names, static fn (string $name): bool => str_starts_with($name, 'customercheck_')));
     }
 
     public function testAppInitializesAndListsFilesWhenOptionalAppsAreUnavailable(): void {
@@ -219,7 +236,7 @@ final class ToolsListContractTest extends TestCase {
         $names = array_column($tools, 'name');
         $this->assertContains('files_list', $names);
         $this->assertContains('mcp_status', $names);
-        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk)_/', $name) === 1)));
+        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck)_/', $name) === 1)));
         $initialize = json_decode($this->initializeJson(false), false, 512, JSON_THROW_ON_ERROR);
         $this->assertSame(ToolPresentation::INSTRUCTIONS . "\n\nSource delivery is unavailable. Contact your administrator.", $initialize->result->instructions);
     }
@@ -272,7 +289,10 @@ final class ToolsListContractTest extends TestCase {
                     $this->assertSame($tools[$name]->title, $tools[$name]->annotations->title, $language . ': ' . $name);
                 }
                 foreach ($tools as $tool) {
-                    $descriptions[$language][$tool->name] = $tool->description;
+                    // CustomerCheck's descriptions are localized as well as its titles.
+                    if (!str_starts_with($tool->name, 'customercheck_')) {
+                        $descriptions[$language][$tool->name] = $tool->description;
+                    }
                     if (preg_match('/^(notes|deck|talk)_/', $tool->name) === 1 || $tool->name === 'mcp_status') {
                         $this->assertDoesNotMatchRegularExpression(
                             '/[À-ÿ]/u',

@@ -487,6 +487,7 @@
         "PeopleModule",
         "LogsModule",
         "MailModule",
-        "FormsModule"
+        "FormsModule",
+        "CustomerCheckModule"
     ]
 }

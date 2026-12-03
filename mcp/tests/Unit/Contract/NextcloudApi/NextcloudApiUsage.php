@@ -62,6 +62,24 @@ final class NextcloudApiUsage {
         'guests' => ['OCA\\Guests\\AppWhitelist', 'OCA\\Guests\\Config', 'OCA\\Guests\\GuestManager', 'OCA\\Guests\\RestrictionManager'],
         // Calendar is pinned separately from the server tree. AppointmentGateway lists the qualified releases.
         'calendar' => ['OCA\\Calendar\\Service\\Appointments\\AppointmentConfigService'],
+        // CustomerCheck's adapter requires exactly 1.6.193, independently of the server release.
+        'customercheck' => [
+            'OCA\\CustomerCheck\\Db\\ActivityMapper',
+            'OCA\\CustomerCheck\\Db\\DealMapper',
+            'OCA\\CustomerCheck\\Db\\WorkspaceMapper',
+            'OCA\\CustomerCheck\\Exception\\ConflictException',
+            'OCA\\CustomerCheck\\Exception\\NotFoundException',
+            'OCA\\CustomerCheck\\Exception\\ValidationException',
+            'OCA\\CustomerCheck\\Service\\AccessControlService',
+            'OCA\\CustomerCheck\\Service\\ActivityService',
+            'OCA\\CustomerCheck\\Service\\AgreementService',
+            'OCA\\CustomerCheck\\Service\\CompanyService',
+            'OCA\\CustomerCheck\\Service\\DealService',
+            'OCA\\CustomerCheck\\Service\\PersonService',
+            'OCA\\CustomerCheck\\Service\\ReviewService',
+            'OCA\\CustomerCheck\\Service\\SiblingCustomerWriteService',
+            'OCA\\CustomerCheck\\Service\\WorkspaceAccessService',
+        ],
     ];
 
     /**

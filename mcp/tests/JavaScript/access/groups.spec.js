@@ -40,6 +40,13 @@ test('unknown counts stay distinct from zero and the heading receives focus', as
     await expect(detail(page).getByRole('button', { name: 'Save group policy' })).toHaveCount(0)
 })
 
+test('CustomerCheck displays the denied-by-default group permission', async ({ page, app }) => {
+    groupFixture(app, { catalog: { _system: ['eligible'], customercheck: ['read', 'create', 'edit'] } })
+    await open(page, app)
+    await expect(detail(page).getByText('CustomerCheck', { exact: true })).toBeVisible()
+    await expect(detail(page).getByText('Default: None', { exact: true })).toBeVisible()
+})
+
 test('empty PHP grants become an object draft and save requires its preview receipt', async ({ page, app }) => {
     groupFixture(app)
     await open(page, app)

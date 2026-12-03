@@ -47,6 +47,7 @@ final class WritePlanContractTest extends TestCase {
             \OCA\Mcp\Modules\Tasks\TasksModule::class => TasksPlanRendererTest::class,
             \OCA\Mcp\Modules\Calendar\CalendarModule::class => CalendarApprovalTest::class,
             \OCA\Mcp\Modules\People\PeopleModule::class => PeopleCatalogTest::class,
+            \OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\CustomerCheck\CustomerCheckModuleTest::class,
         ];
     }
 

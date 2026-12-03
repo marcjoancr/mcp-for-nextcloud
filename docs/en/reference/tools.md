@@ -17,7 +17,7 @@ Each tool only appears in `tools/list` and can only be called when it is assigne
 `mcp_guide` (title **Tool guide**) describes the tools to the model itself, so it does not have to guess what each one does:
 
 - **no argument** — one line per module with the tool titles, only for the modules available **to that user** (the same grant and app filter as `tools/list`: a disabled module or one without a grant does not appear);
-- **with `module`** (`files`, `notes`, `calendar`, `contacts`, `tasks`, `deck`, `talk`, `people`, `logs`, `mail`, `forms`) — each tool of the module: description, whether it reads or writes, parameters with type, whether required, description, `enum` and limits, and the confirmations it requires;
+- **with `module`** (`files`, `notes`, `calendar`, `contacts`, `tasks`, `deck`, `talk`, `people`, `logs`, `mail`, `forms`, `customercheck`) — each tool of the module: description, whether it reads or writes, parameters with type, whether required, description, `enum` and limits, and the confirmations it requires;
 - **with `tool`** — a single tool, with the module it belongs to.
 
 The guide is written in English; the model relays it in the user’s language.
@@ -47,6 +47,21 @@ Plus:
 - [People](tools/people.md)
 - [Mail](tools/mail.md)
 - [Forms](tools/forms.md) — the five legacy tools retain their Forms 5.3 API floor and page bounds. The 65-tool catalog also covers construction, settings, sharing, own submissions, results, files, comments, administration, complete exports and recoverable lifecycle operations. Extended workflows require the exact qualified Forms 5.4.2 companion and independent grants/selection; `forms_capabilities` reports runtime readiness. Reading structure does not grant results, respondent identities, file access or editing.
+
+### CustomerCheck
+
+CustomerCheck 1.6.193 provides seven reads for workspaces, companies, contacts,
+opportunities, follow-ups and agreements. The eight writes can create or update
+companies and contacts, create opportunities and change their stage, and add or
+complete follow-ups. Administrators assign each tool explicitly, users select it
+for the connection, and CustomerCheck checks the user's workspace role.
+
+Start by listing workspaces and locating the company. For a write, review the
+plan and repeat the same arguments with the returned `plan_state` and
+`operation_id` after approval. If the record changed, approve the new plan.
+Repeating a successful confirmation returns the existing operation receipt.
+
+### Forms response limits
 
 For `forms_read_responses`, pass the form `id`, `limit` (default 50, maximum 100) and `offset`. Follow `nextOffset` while `hasMore` is true. Each submission includes at most 200 answers, with `answersTruncated` indicating omitted answers. Text longer than 1 KiB has `textTruncated: true`. Uploaded file answers are omitted and reported through `fileAnswersOmitted`. Anonymous submissions omit respondent IDs even when the form's anonymity setting later changes. A submitter's ability to view their own responses does not grant access to the full result set through this tool.
 

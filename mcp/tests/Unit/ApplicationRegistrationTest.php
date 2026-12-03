@@ -28,7 +28,7 @@ final class ApplicationRegistrationTest extends TestCase {
         $container = $this->createMock(ContainerInterface::class);
         $get = function (string $id) use (&$get, &$built, $factories, &$container): object {
             if (isset($built[$id])) { return $built[$id]; }
-            self::assertFalse(preg_match('/^OCA\\\\(?:Deck|Talk|DAV|Notes|Forms|Mail)\\\\/', $id) === 1, 'Optional app resolved eagerly: '.$id);
+            self::assertFalse(preg_match('/^OCA\\\\(?:Deck|Talk|DAV|Notes|Forms|Mail|CustomerCheck)\\\\/', $id) === 1, 'Optional app resolved eagerly: '.$id);
             if (isset($factories[$id])) { return $built[$id] = $factories[$id]($container); }
             if (!str_starts_with($id, 'OCA\\Mcp\\') || interface_exists($id)) { return $built[$id] = $this->createMock($id); }
             $class = new \ReflectionClass($id);
@@ -67,6 +67,16 @@ final class ApplicationRegistrationTest extends TestCase {
         }
         self::assertInstanceOf(\OCA\Mcp\Modules\Files\Creation\IncomingFileCreation::class,
             $container->get(\OCA\Mcp\Modules\Files\Contracts\IncomingFileWriter::class));
+    }
+
+    public function testCustomerCheckFactoriesBuildAllToolsWithoutResolvingNativeCustomerCheck(): void {
+        $built = [];
+        $container = $this->sharedContainer($built);
+        $module = $container->get(\OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class);
+        self::assertCount(15, $module->definitions());
+        foreach (\OCA\Mcp\Modules\CustomerCheck\CustomerCheckToolCatalog::classes() as $tool) {
+            self::assertInstanceOf($tool, $container->get($tool));
+        }
     }
 
     public function testFormsAudienceResolvesNativeServicesOnlyThroughRegisteredCallbacks(): void {

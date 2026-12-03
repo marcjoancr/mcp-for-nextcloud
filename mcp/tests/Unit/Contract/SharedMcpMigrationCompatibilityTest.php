@@ -117,6 +117,10 @@ final class SharedMcpMigrationCompatibilityTest extends TestCase {
     private function publicationModules(): array {
         $modules = [];
         foreach (Application::MODULES as $class) {
+            // CustomerCheck has its own contract and was outside this frozen publication.
+            if ($class === \OCA\Mcp\Modules\CustomerCheck\CustomerCheckModule::class) {
+                continue;
+            }
             if ($class === \OCA\Mcp\Modules\Logs\LogsModule::class) {
                 $access = $this->createMock(\OCA\Mcp\Access\Logs\LogsAccess::class);
                 $access->method('permits')->willReturn(true);
