@@ -60,11 +60,8 @@ jobs:
       - name: Install locked frontend dependencies
         run: npm ci
         working-directory: mcp
-      - name: Build assets
-        run: composer assets:build
-        working-directory: mcp
       - name: Run the ${{ matrix.suite }} test suite
-        run: php -d memory_limit=${{ matrix.suite == 'tools-list-contract' && '2G' || '1G' }} -d post_max_size=1G -d upload_max_filesize=1G vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=${{ matrix.suite }}
+        run: composer test -- --testsuite=${{ matrix.suite }}
         working-directory: mcp
 
   javascript:
