@@ -29,6 +29,6 @@ final class ReadAlertStatus implements Tool {
     }
 
     public function execute(array $arguments, ToolContext $context): array {
-        return HealthCheckResult::structured($this->reader->readAlertStatus($context->userId));
+        return HealthCheckResult::structured(['status' => $this->reader->readAlertStatus($context->userId)]);
     }
 }

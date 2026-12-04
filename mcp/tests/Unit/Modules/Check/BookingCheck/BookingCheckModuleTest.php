@@ -28,7 +28,11 @@ final class BookingCheckModuleTest extends TestCase {
         $tool = 'bookingcheck_create_offering_draft';
         $arguments = ['title' => ' Open day ', 'type' => 'event', 'priceCents' => 1750, 'currency' => 'EUR', 'vatBasisPoints' => 1000];
         $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
-        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        $waitlistPlan = $module->call('bookingcheck_decline_waitlist_entry', ['waitlistEntryId' => 4], 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, [
+            $tool => $plan,
+            'bookingcheck_decline_waitlist_entry' => $waitlistPlan,
+        ]);
         self::assertSame([], $native->drafts);
         $confirmed = $arguments + [
             'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
@@ -63,6 +67,21 @@ final class BookingCheckModuleTest extends TestCase {
         $module->call($tool, $args, 'alice');
     }
 
+    public function testConfirmedWaitlistDeclineUsesOneNativeMutationAndReplaysWithoutRepeatingIt(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'bookingcheck_decline_waitlist_entry';
+        $arguments = ['waitlistEntryId' => 4];
+        $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
+        $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertSame(['waitlistEntryId' => 4, 'state' => 'declined'], array_intersect_key($result, array_flip(['waitlistEntryId', 'state'])));
+        self::assertSame([4], $native->calls['decline']);
+        self::assertSame(4, $result['operation']['resource_refs']['waitlist_entry_id']);
+        self::assertTrue($module->call($tool, $confirmed, 'alice')['structuredContent']['operation']['replayed']);
+        self::assertCount(1, $native->calls['decline']);
+    }
+
     public function testItPublishesOnlyTheBoundedUpcomingEventCapacityRead(): void {
         [$module] = $this->fixture();
         $definitions = [];
@@ -70,7 +89,7 @@ final class BookingCheckModuleTest extends TestCase {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['bookingcheck_list_upcoming_events', 'bookingcheck_create_offering_draft', 'bookingcheck_list_waitlist'], array_keys($definitions));
+        self::assertSame(['bookingcheck_list_upcoming_events', 'bookingcheck_create_offering_draft', 'bookingcheck_list_waitlist', 'bookingcheck_decline_waitlist_entry'], array_keys($definitions));
         $definition = $definitions['bookingcheck_list_upcoming_events'];
         self::assertTrue($definition['annotations']['readOnlyHint']);
         self::assertFalse($definition['annotations']['destructiveHint']);
@@ -202,10 +221,12 @@ final class BookingCheckModuleTest extends TestCase {
         $writer = new \OCA\Mcp\Modules\Check\Execution\CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
         $drafts = new \OCA\Mcp\Modules\Check\BookingCheck\Writing\BookingCheckOfferingDrafts($access, $services);
         $waitlist = new \OCA\Mcp\Modules\Check\BookingCheck\Reading\BookingCheckWaitlistReader($access, $services, $db);
+        $removal = new \OCA\Mcp\Modules\Check\BookingCheck\Writing\BookingCheckWaitlistRemoval($access, $services);
         $factories = [
             'bookingcheck_list_waitlist' => static fn () => new \OCA\Mcp\Modules\Check\BookingCheck\Tools\ListWaitlist($waitlist),
             'bookingcheck_list_upcoming_events' => static fn () => new \OCA\Mcp\Modules\Check\BookingCheck\Tools\ListUpcomingEvents($reader),
             'bookingcheck_create_offering_draft' => static fn () => new \OCA\Mcp\Modules\Check\BookingCheck\Tools\CreateOfferingDraft($writer, $drafts),
+            'bookingcheck_decline_waitlist_entry' => static fn () => new \OCA\Mcp\Modules\Check\BookingCheck\Tools\DeclineWaitlistEntry($writer, $removal),
         ];
 
         return [new BookingCheckModule($factories, $access), $native];
@@ -218,22 +239,27 @@ final class BookingCheckFakeServices {
     public array $calls = [];
     /** @var array<int, BookingCheckFakeOffering> */
     public array $drafts = [];
+    /** @var array<int, BookingCheckFakeWaitlistEntry> */
+    public array $waitlistRows = [];
 
     public function __construct(
         public bool $allowed,
         public bool $offeringExists,
-    ) {}
+    ) {
+        $this->waitlistRows[1] = new BookingCheckFakeWaitlistEntry(1, 'waiting');
+        $this->waitlistRows[4] = new BookingCheckFakeWaitlistEntry(4, 'offered');
+    }
 
     public function service(string $class): object {
         return match ($class) {
-            'OCA\\BookingCheck\\Service\\AccessControlService' => new class($this) {
+            'OCA\BookingCheck\Service\AccessControlService' => new class($this) {
                 public function __construct(private BookingCheckFakeServices $owner) {}
                 public function canManageAppConfiguration(string $uid): bool { return $this->owner->admin && $uid === 'alice'; }
                 public function canUseApp(string $uid): bool {
                     return $this->owner->allowed && $uid === 'alice';
                 }
             },
-            'OCA\\BookingCheck\\Db\\OfferingMapper' => new class($this) {
+            'OCA\BookingCheck\Db\OfferingMapper' => new class($this) {
                 public function __construct(private BookingCheckFakeServices $owner) {}
                 public function find(int $id): ?object {
                     $this->owner->calls['offering'][] = [$id];
@@ -243,13 +269,13 @@ final class BookingCheckFakeServices {
                     return $this->owner->drafts[$offering->getId()] = $offering;
                 }
             },
-            'OCA\\BookingCheck\\Service\\AuditService' => new class($this) {
+            'OCA\BookingCheck\Service\AuditService' => new class($this) {
                 public function __construct(private BookingCheckFakeServices $owner) {}
                 public function log(?int $orderId, int $id, string $uid, string $action, ?string $before, string $after): void {
                     $this->owner->calls['audit'][] = [$id, $uid, $after];
                 }
             },
-            'OCA\\BookingCheck\\Db\\EventMapper' => new class($this) {
+            'OCA\BookingCheck\Db\EventMapper' => new class($this) {
                 public function __construct(private BookingCheckFakeServices $owner) {}
                 public function findUpcoming(int $offeringId, int $limit = 50): array {
                     $this->owner->calls['events'][] = [$offeringId, $limit];
@@ -260,13 +286,25 @@ final class BookingCheckFakeServices {
                     ];
                 }
             },
-            'OCA\\BookingCheck\\Service\\LicenseService' => new class {
+            'OCA\BookingCheck\Service\LicenseService' => new class {
                 public function hasFeature(string $feature): bool { return $feature === 'waitlist'; }
             },
-            'OCA\\BookingCheck\\Service\\WaitlistService' => new class {
+            'OCA\BookingCheck\Service\WaitlistService' => new class($this) {
+                public function __construct(private BookingCheckFakeServices $owner) {}
                 public function offeringForTarget(string $type, int $id): ?int { return $type === 'event' && $id === 50 ? 17 : null; }
+                public function decline(int $id): bool {
+                    $this->owner->calls['decline'][] = $id;
+                    if (!isset($this->owner->waitlistRows[$id])) return false;
+                    $this->owner->waitlistRows[$id]->setState('declined');
+                    return true;
+                }
             },
-            'OCA\\BookingCheck\\Service\\ReservationService' => new class($this) {
+            'OCA\BookingCheck\Db\WaitlistEntryMapper' => new class($this) {
+                public function __construct(private BookingCheckFakeServices $owner) {}
+                public function find(int $id): ?BookingCheckFakeWaitlistEntry { return $this->owner->waitlistRows[$id] ?? null; }
+                public function findForUpdate(int $id): ?BookingCheckFakeWaitlistEntry { return $this->find($id); }
+            },
+            'OCA\BookingCheck\Service\ReservationService' => new class($this) {
                 public function __construct(private BookingCheckFakeServices $owner) {}
                 public function available(string $targetType, int $targetId): int {
                     $this->owner->calls['available'][] = [$targetType, $targetId];
@@ -297,4 +335,11 @@ final class BookingCheckFakeOffering {
     public function getId(): int { return 62; }
     public function getStatus(): string { return $this->fields['status']; }
     public function getCreatedBy(): string { return $this->fields['createdBy']; }
+}
+
+final class BookingCheckFakeWaitlistEntry {
+    public function __construct(private int $id, private string $state) {}
+    public function getId(): int { return $this->id; }
+    public function getState(): string { return $this->state; }
+    public function setState(string $state): void { $this->state = $state; }
 }

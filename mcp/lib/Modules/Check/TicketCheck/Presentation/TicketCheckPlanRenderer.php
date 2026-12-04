@@ -11,6 +11,23 @@ namespace OCA\Mcp\Modules\Check\TicketCheck\Presentation;
 use OCA\Mcp\Mcp\Confirmation\PlanText;
 
 final class TicketCheckPlanRenderer {
+    public static function assignTicket(array $plan): ?string {
+        $target = $plan['target'] ?? [];
+        $assignment = $plan['assignment'] ?? [];
+        if (!isset($target['number'], $target['title'], $assignment['assigneeUid'])
+            || !is_string($target['number']) || !is_string($target['title']) || !is_string($assignment['assigneeUid'])) {
+            return null;
+        }
+        return implode("\n\n", [
+            'Assign ' . PlanText::inline($target['number']) . ' · ' . PlanText::quoted($target['title']),
+            'Current assignee · ' . PlanText::inline((string)($target['currentAssigneeUid'] ?? 'unassigned')),
+            'New assignee · ' . PlanText::inline($assignment['assigneeUid']),
+            'Status · ' . PlanText::inline((string)($target['currentStatus'] ?? ''))
+                . (($target['currentStatus'] ?? null) === 'new' ? ' → in progress.' : '.'),
+            'Native effects · TicketCheck may send an assignment email and companion notification.',
+        ]);
+    }
+
     public static function createCustomerSupportTicket(array $plan): ?string {
         $target = $plan['target'] ?? [];
         $ticket = $plan['ticket'] ?? [];

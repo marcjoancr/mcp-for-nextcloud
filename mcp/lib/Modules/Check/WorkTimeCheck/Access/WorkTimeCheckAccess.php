@@ -42,4 +42,27 @@ final class WorkTimeCheckAccess {
             throw new ToolFailure(ToolFailure::FORBIDDEN);
         }
     }
+
+    /** Match ClientLicenseMiddleware for Basic-auth writes; OAuth and web sessions use normal app access. */
+    public function assertWriteAccess(string $uid): void {
+        $this->assertAppAccess($uid);
+        try {
+            if ($this->native->isBasicAuthRequest() && !$this->native->hasMobileWriteAccess($uid)) {
+                throw new ToolFailure(ToolFailure::FORBIDDEN);
+            }
+        } catch (ToolFailure $failure) {
+            throw $failure;
+        } catch (\Throwable) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+    }
+
+    public function supportsOwnCorrectionRequests(): bool {
+        try {
+            return $this->apps->getAppVersion(WorkTimeCheckNativeServices::APP) === WorkTimeCheckNativeServices::VERSION
+                && $this->native->supportsOwnCorrectionRequests();
+        } catch (\Throwable) {
+            return false;
+        }
+    }
 }

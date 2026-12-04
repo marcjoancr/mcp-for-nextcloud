@@ -25,4 +25,21 @@ final class HealthCheckNativeServices {
     public function status(): object {
         return ($this->resolve)('OCA\\LogCheck\\Service\\StatusService');
     }
+
+    public function settings(): object {
+        return ($this->resolve)('OCA\\LogCheck\\Service\\SettingsService');
+    }
+
+    public function supportsTimedMutes(): bool {
+        try {
+            $settings = $this->settings();
+            return method_exists($settings, 'supportsMcpTimedFingerprintMutes') && $settings->supportsMcpTimedFingerprintMutes();
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    public function accumulator(): object {
+        return ($this->resolve)('OCA\\LogCheck\\Service\\AccumulatorStore');
+    }
 }

@@ -30,4 +30,20 @@ final class ExpenseCheckNativeServices {
         return ($this->resolve)('OCA\\ExpenseCheck\\Db\\ClaimMapper');
     }
 
+    public function lines(): object {
+        return ($this->resolve)('OCA\\ExpenseCheck\\Db\\ClaimLineMapper');
+    }
+
+    public function attachments(): object {
+        return ($this->resolve)('OCA\\ExpenseCheck\\Db\\AttachmentMapper');
+    }
+
+    public function attachmentService(): object {
+        return ($this->resolve)('OCA\\ExpenseCheck\\Service\\AttachmentService');
+    }
+
+    public function settings(): object {
+        return ($this->resolve)('OCA\\ExpenseCheck\\Service\\SettingsService');
+    }
+
 }

@@ -34,7 +34,7 @@ final class WorkTimeCheckModuleTest extends TestCase {
         [$module] = $this->fixture($mapper);
 
         $definitions = $module->definitions();
-        self::assertCount(4, $definitions);
+        self::assertCount(6, $definitions);
         self::assertSame('worktimecheck', $definitions[0]['module']);
         self::assertSame('arbeitszeitcheck', $definitions[0]['app']);
         $crossDefinition = CompareOwnDutyAbsences::definition()->toArray();
@@ -134,11 +134,15 @@ final class WorkTimeCheckModuleTest extends TestCase {
         [$module] = $this->fixture($mapper);
 
         $definitions = $module->definitions();
-        self::assertCount(4, $definitions);
+        self::assertCount(6, $definitions);
         self::assertSame('worktimecheck_request_own_manual_entry', $definitions[3]['name']);
         self::assertSame('create', $definitions[3]['operation']);
         self::assertSame(['date', 'startTime', 'endTime', 'justification'], $definitions[3]['inputSchema']['required']);
         self::assertStringContainsString('manager approval queue', strtolower($definitions[3]['description']));
+        self::assertSame('worktimecheck_request_own_absence', $definitions[4]['name']);
+        self::assertSame('create', $definitions[4]['operation']);
+        self::assertSame('worktimecheck_request_own_time_entry_correction', $definitions[5]['name']);
+        self::assertSame('edit', $definitions[5]['operation']);
         $this->assertEveryWriteToolHasAReadablePlan($module, [
             'worktimecheck_request_own_manual_entry' => [
                 'after' => [
@@ -157,11 +161,31 @@ final class WorkTimeCheckModuleTest extends TestCase {
                 ],
                 'operation_id' => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.1796371200.' . str_repeat('b', 64),
             ],
+            'worktimecheck_request_own_absence' => [
+                'absence' => ['type' => 'vacation', 'start_date' => '2026-12-24', 'end_date' => '2026-12-28', 'reason' => 'Family holiday'],
+                'nativeOutcome' => 'auto_approved_if_native_policy_unchanged',
+                'operation_id' => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.1796371200.' . str_repeat('b', 64),
+            ],
+            'worktimecheck_request_own_time_entry_correction' => [
+                'target' => ['entryId' => 12],
+                'before' => ['startTime' => '2026-12-03T08:00:00+01:00', 'status' => 'completed'],
+                'after' => ['proposal' => ['endTime' => '2026-12-03T17:00:00+01:00'], 'approval' => 'manager_approval'],
+                'operation_id' => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.1796371200.' . str_repeat('b', 64),
+            ],
         ]);
     }
 
+    public function testCorrectionDefinitionIsHiddenWithoutNativeCompanion(): void {
+        $mapper = new WorkTimeCheckTestMapper();
+        [$module] = $this->fixture($mapper, false);
+
+        self::assertNotContains('worktimecheck_request_own_time_entry_correction', array_column($module->definitions(), 'name'));
+        $this->expectException(\OCA\Mcp\Mcp\Tools\Validation\UnknownToolException::class);
+        $module->call('worktimecheck_request_own_time_entry_correction', [], 'alice');
+    }
+
     /** @return array{WorkTimeCheckModule, WorkTimeCheckTestAbsences, WorkTimeCheckAccess, WorkTimeCheckNativeServices} */
-    private function fixture(WorkTimeCheckTestMapper $mapper): array {
+    private function fixture(WorkTimeCheckTestMapper $mapper, bool $canCorrect = true): array {
         $user = $this->createStub(IUser::class);
         $user->method('isEnabled')->willReturn(true);
         $users = $this->createStub(IUserManager::class);
@@ -186,11 +210,14 @@ final class WorkTimeCheckModuleTest extends TestCase {
             'worktimecheck_list_own_absences' => static fn () => new ListOwnAbsences($reader),
             'worktimecheck_compare_own_absences_with_duty' => static fn () => throw new \LogicException('The cross read factory is not needed in this fixture.'),
             'worktimecheck_request_own_manual_entry' => static fn () => throw new \LogicException('The write factory is not needed in this read fixture.'),
+            'worktimecheck_request_own_absence' => static fn () => throw new \LogicException('The absence write factory is not needed in this read fixture.'),
+            'worktimecheck_request_own_time_entry_correction' => static fn () => throw new \LogicException('The correction write factory is not needed in this read fixture.'),
         ];
         self::assertSame(['worktimecheck_list_own_time_entries', 'worktimecheck_list_own_absences',
-            'worktimecheck_compare_own_absences_with_duty', 'worktimecheck_request_own_manual_entry'], array_keys(WorkTimeCheckToolCatalog::definitions()));
+            'worktimecheck_compare_own_absences_with_duty', 'worktimecheck_request_own_manual_entry',
+            'worktimecheck_request_own_absence', 'worktimecheck_request_own_time_entry_correction'], array_keys(WorkTimeCheckToolCatalog::definitions()));
 
-        return [new WorkTimeCheckModule($factories, $access), $absenceReader, $access, $native];
+        return [new WorkTimeCheckModule($factories, $access, null, static fn (): bool => $canCorrect), $absenceReader, $access, $native];
     }
 }
 

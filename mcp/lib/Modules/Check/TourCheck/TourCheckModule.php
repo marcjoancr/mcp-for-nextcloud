@@ -10,6 +10,12 @@ namespace OCA\Mcp\Modules\Check\TourCheck;
 
 use Closure;
 use OCA\Mcp\Mcp\Tools\RestrictedModule;
+use OCA\Mcp\Mcp\Confirmation\PreviewsWrites;
+use OCA\Mcp\Mcp\Confirmation\RendersPlans;
+use OCA\Mcp\Mcp\Confirmation\WriteGate;
+use OCA\Mcp\Mcp\Tools\WriteTool;
+use OCA\Mcp\Modules\Check\TourCheck\Presentation\TourCheckPlanRenderer;
+use OCA\Mcp\Modules\Check\TourCheck\Presentation\TourCheckResult;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolModule;
@@ -17,7 +23,7 @@ use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Modules\Check\TourCheck\Access\TourCheckAccess;
 use Psr\Log\LoggerInterface;
 
-final class TourCheckModule implements ToolModule, RestrictedModule {
+final class TourCheckModule implements ToolModule, RestrictedModule, PreviewsWrites, RendersPlans {
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
@@ -52,9 +58,23 @@ final class TourCheckModule implements ToolModule, RestrictedModule {
             throw new UnknownToolException();
         }
         $tool = ($this->factories[$name])();
-        if (!$tool instanceof Tool || $tool::definition()->name !== $name || $tool::definition()->operation !== 'read') {
+        if (!$tool instanceof Tool || $tool::definition()->name !== $name) {
             throw new \LogicException('Factory returned a different TourCheck tool.');
         }
+        if ($tool instanceof WriteTool && !WriteGate::confirmed($arguments)) {
+            return TourCheckResult::structured(WriteGate::plan($this, $tool::definition()->toArray(), $arguments, $userId));
+        }
         return $tool->execute($arguments, new ToolContext($userId));
+    }
+
+    public function preview(string $name, array $arguments, string $userId): array {
+        if (!isset($this->factories[$name])) throw new UnknownToolException();
+        $tool = ($this->factories[$name])();
+        if (!$tool instanceof WriteTool) throw new \LogicException('A TourCheck read has no confirmation plan.');
+        return $tool->preview($arguments, new ToolContext($userId));
+    }
+
+    public function renderPlan(string $tool, array $plan): ?string {
+        return $tool === 'tourcheck_create_incident' ? TourCheckPlanRenderer::incident($plan) : null;
     }
 }

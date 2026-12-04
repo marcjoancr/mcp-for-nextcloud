@@ -96,6 +96,26 @@ final class TicketCheckAccess {
         }
     }
 
+    public function assignmentTarget(string $uid, int $ticketId): object {
+        $this->assertReadAccess($uid);
+        try {
+            $ticket = $this->native->ticketService()->getActiveTicket($ticketId);
+        } catch (\Throwable) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        if (!$this->native->permissions()->canEditTicket($ticket)) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        return $ticket;
+    }
+
+    public function assertAssignmentTarget(string $uid, object $ticket): void {
+        $this->assertReadAccess($uid);
+        if (!$this->native->permissions()->canEditTicket($ticket)) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+    }
+
     private function isCurrentSessionUser(IUser $user, string $uid): bool {
         $sessionUser = $this->session->getUser();
         return $sessionUser !== null

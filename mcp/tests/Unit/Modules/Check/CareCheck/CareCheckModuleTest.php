@@ -8,18 +8,62 @@ declare(strict_types=1);
 namespace OCA\Mcp\Tests\Unit\Modules\Check\CareCheck;
 
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
+use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
 use OCA\Mcp\Modules\Check\CareCheck\Access\CareCheckAccess;
 use OCA\Mcp\Modules\Check\CareCheck\CareCheckModule;
 use OCA\Mcp\Modules\Check\CareCheck\CareCheckToolCatalog;
 use OCA\Mcp\Modules\Check\CareCheck\Integration\CareCheckNativeServices;
 use OCA\Mcp\Modules\Check\CareCheck\Reading\CareCheckReader;
+use OCA\Mcp\Modules\Check\CareCheck\Writing\CareCheckCatalogTasks;
+use OCA\Mcp\Modules\Check\CareCheck\Tools\CreateCatalogTask;
+use OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
+use OCA\Mcp\Tests\Support\OperationActors;
+use OCA\Mcp\Tests\Unit\InMemoryConfig;
+use OCA\Mcp\Tests\Unit\SqliteDatabase;
 use OCP\App\IAppManager;
 use OCP\IUser;
 use OCP\IUserManager;
 use OCP\IUserSession;
+use OCP\Lock\ILockingProvider;
 use PHPUnit\Framework\TestCase;
 
 final class CareCheckModuleTest extends TestCase {
+	use AssertsReadablePlans;
+
+	public function testConfirmedCatalogTaskIsActiveForFutureVisitsAndReplaysOnce(): void {
+		[$module, $native] = $this->fixture();
+		$tool = 'carecheck_create_catalog_task';
+		$args = ['code' => 'supply-check', 'label' => 'Check supplies', 'requiresQualification' => 'fachkraft'];
+		$plan = $module->call($tool, $args, 'alice')['structuredContent'];
+		$this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+		self::assertSame([], $native->catalog->tasks);
+		$confirmed = $args + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+		$native->staffAllowed = false;
+		try {
+			$module->call($tool, $confirmed, 'alice');
+			self::fail('Native staff ACL must be checked again after the plan.');
+		} catch (ToolFailure $failure) {
+			self::assertSame(ToolFailure::FORBIDDEN, $failure->getMessage());
+		}
+		self::assertSame([], $native->catalog->tasks);
+		$native->staffAllowed = true;
+
+		$result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+		self::assertSame('supply-check', $native->catalog->tasks[1]->getCode());
+		self::assertSame('Check supplies', $native->catalog->tasks[1]->getLabel());
+		self::assertSame('fixed', $native->catalog->tasks[1]->getKind());
+		self::assertSame(1, $native->catalog->tasks[1]->getActive());
+		self::assertSame('fachkraft', $native->catalog->tasks[1]->getRequiresQual());
+		self::assertSame(1, $result['taskCatalogId']);
+		self::assertTrue($module->call($tool, $confirmed, 'alice')['structuredContent']['operation']['replayed']);
+		self::assertCount(1, $native->catalog->tasks);
+		try {
+			$module->call($tool, $args, 'alice');
+			self::fail('A native catalogue code must not be created twice.');
+		} catch (ToolFailure $failure) {
+			self::assertSame(ToolFailure::CONFLICT, $failure->getMessage());
+		}
+	}
 	public function testPreparesAnUnassignedOperationalTaskForNativeStaff(): void {
 		[$module, $native] = $this->fixture();
 		$tool = 'carecheck_prepare_operational_task';
@@ -117,12 +161,25 @@ final class CareCheckModuleTest extends TestCase {
 		$apps->method('getAppVersion')->willReturn($appVersion);
 
 		$native = new CareCheckTestServices($appDoorAllows, $dispatchAllows);
-		$services = new CareCheckNativeServices($native->resolve(...));
+		$services = new CareCheckNativeServices($native->resolve(...), static fn (): object => new CareCheckTestTask());
 		$access = new CareCheckAccess($apps, $users, $session, $services);
 		$reader = new CareCheckReader($access, $services);
+		$sqlite = new SqliteDatabase($this, [new \OCA\Mcp\Migration\Version002700Date20261107000000()]);
+		$db = $sqlite->connection();
+		$clock = $this->createStub(\OCP\AppFramework\Utility\ITimeFactory::class);
+		$clock->method('getTime')->willReturn(1000);
+		$states = new \OCA\Mcp\Mcp\Confirmation\PlanState((new InMemoryConfig())->mock($this));
+		$journal = new \OCA\Mcp\Mcp\Operations\OperationJournal(new \OCA\Mcp\Db\OperationsMapper($db), $states, new \OCA\Mcp\OAuth\ConnectionContext(), $clock, new OperationActors());
+		$writes = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
+		$catalogTasks = new CareCheckCatalogTasks($access, $services);
+		$locks = $this->createStub(ILockingProvider::class);
+		$locks->method('isLocked')->willReturn(true);
+		$catalogTaskLock = new \OCA\Mcp\Modules\Check\CareCheck\Writing\CareCheckCatalogTaskLock($locks);
 		$factories = [];
 		foreach (CareCheckToolCatalog::classes() as $toolClass) {
-			$factories[$toolClass::definition()->name] = static fn () => new $toolClass($reader);
+			$factories[$toolClass::definition()->name] = $toolClass === \OCA\Mcp\Modules\Check\CareCheck\Tools\CreateCatalogTask::class
+				? static fn () => new CreateCatalogTask($writes, $catalogTasks, $catalogTaskLock)
+				: static fn () => new $toolClass($reader);
 		}
 
 		return [new CareCheckModule($factories, $access), $native];
@@ -131,12 +188,15 @@ final class CareCheckModuleTest extends TestCase {
 
 final class CareCheckTestServices {
 	public array $aclCalls = [];
+	public bool $staffAllowed = true;
 	public array $coverageCalls = [];
 	public array $resolvedClasses = [];
+	public CareCheckTestTaskCatalog $catalog;
 	private object $acl;
 	private object $tours;
 
 	public function __construct(bool $appDoorAllows, bool $dispatchAllows) {
+		$this->catalog = new CareCheckTestTaskCatalog();
 		$this->acl = new class($this, $appDoorAllows, $dispatchAllows) {
 			public function __construct(
 				private CareCheckTestServices $owner,
@@ -155,6 +215,7 @@ final class CareCheckTestServices {
 			}
 			public function assertStaff(string $actorRef): void {
 				$this->owner->aclCalls[] = ['staff', $actorRef];
+				if (!$this->owner->staffAllowed) throw new \RuntimeException('native staff ACL denied');
 			}
 			public function assertDispatch(string $actorRef): void {
 				$this->owner->aclCalls[] = ['dispatch', $actorRef];
@@ -191,9 +252,44 @@ final class CareCheckTestServices {
 	public function resolve(string $class): object {
 		$this->resolvedClasses[] = $class;
 		return match ($class) {
-			'OCA\\CareCheck\\Service\\AclService' => $this->acl,
-			'OCA\\CareCheck\\Service\\TourService' => $this->tours,
+			'OCA\CareCheck\Service\AclService' => $this->acl,
+			'OCA\CareCheck\Service\TourService' => $this->tours,
+			'OCA\CareCheck\Db\TaskCatalogMapper' => $this->catalog,
 			default => throw new \LogicException('Unexpected CareCheck service: ' . $class),
 		};
 	}
+}
+
+final class CareCheckTestTaskCatalog {
+	public array $tasks = [];
+	public function findAll(): array { return array_values($this->tasks); }
+	public function find(int $id): ?CareCheckTestTask { return $this->tasks[$id] ?? null; }
+	public function insert(CareCheckTestTask $task): CareCheckTestTask {
+		$task->setId(count($this->tasks) + 1);
+		$this->tasks[$task->getId()] = $task;
+		return $task;
+	}
+}
+
+final class CareCheckTestTask {
+	private int $id = 0;
+	private string $code = '';
+	private string $label = '';
+	private ?string $icon = null;
+	private string $kind = '';
+	private int $active = 0;
+	private ?string $qualification = null;
+	public function setId(int $id): void { $this->id = $id; }
+	public function getId(): int { return $this->id; }
+	public function setCode(string $value): void { $this->code = $value; }
+	public function getCode(): string { return $this->code; }
+	public function setLabel(string $value): void { $this->label = $value; }
+	public function getLabel(): string { return $this->label; }
+	public function setIcon(?string $value): void { $this->icon = $value; }
+	public function setKind(string $value): void { $this->kind = $value; }
+	public function getKind(): string { return $this->kind; }
+	public function setActive(int $active): void { $this->active = $active; }
+	public function getActive(): int { return $this->active; }
+	public function setRequiresQual(?string $value): void { $this->qualification = $value; }
+	public function getRequiresQual(): ?string { return $this->qualification; }
 }

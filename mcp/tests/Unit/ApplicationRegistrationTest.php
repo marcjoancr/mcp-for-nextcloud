@@ -86,7 +86,11 @@ final class ApplicationRegistrationTest extends TestCase {
         foreach (\OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES as $class) {
             $module = $container->get($class);
             $factories = (new \ReflectionProperty($module, 'factories'))->getValue($module);
-            self::assertSame(array_column($module->definitions(), 'name'), array_keys($factories));
+            $companionTools = [
+                'defectcheck_submit_report', 'healthcheck_mute_alert_temporarily', 'worktimecheck_request_own_time_entry_correction',
+            ];
+            self::assertSame(array_column($module->definitions(), 'name'),
+                array_values(array_diff(array_keys($factories), $companionTools)));
             foreach ($factories as $name => $factory) {
                 self::assertSame($name, $factory()::definition()->name);
             }

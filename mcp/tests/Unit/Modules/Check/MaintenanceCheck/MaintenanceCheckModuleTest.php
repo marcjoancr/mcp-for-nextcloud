@@ -30,7 +30,7 @@ final class MaintenanceCheckModuleTest extends TestCase {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['maintenancecheck_list_work_orders', 'maintenancecheck_read_work_order', 'maintenancecheck_list_work_order_checklist', 'maintenancecheck_list_work_order_photos', 'maintenancecheck_create_work_order_draft', 'maintenancecheck_set_checklist_result'], array_keys($definitions));
+        self::assertSame(['maintenancecheck_list_work_orders', 'maintenancecheck_read_work_order', 'maintenancecheck_list_work_order_checklist', 'maintenancecheck_list_work_order_photos', 'maintenancecheck_create_work_order_draft', 'maintenancecheck_set_checklist_result', 'maintenancecheck_attach_existing_file_photo'], array_keys($definitions));
         self::assertSame(100, $definitions['maintenancecheck_list_work_orders']['inputSchema']['properties']['limit']['maximum']);
         foreach (array_slice($definitions, 0, 3) as $definition) {
             self::assertTrue($definition['annotations']['readOnlyHint']);
@@ -38,6 +38,8 @@ final class MaintenanceCheckModuleTest extends TestCase {
         }
         self::assertFalse($definitions['maintenancecheck_set_checklist_result']['annotations']['readOnlyHint']);
         self::assertArrayHasKey('confirm', $definitions['maintenancecheck_set_checklist_result']['inputSchema']['properties']);
+        self::assertFalse($definitions['maintenancecheck_attach_existing_file_photo']['annotations']['readOnlyHint']);
+        self::assertSame(['files' => ['read']], \OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\AttachExistingFilePhoto::definition()->grantAllOf);
     }
 
     public function testListBoundsNativeQueryAndOmitsPrivateFields(): void {

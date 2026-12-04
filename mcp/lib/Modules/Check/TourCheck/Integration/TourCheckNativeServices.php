@@ -29,4 +29,12 @@ final class TourCheckNativeServices {
     public function sites(): object {
         return ($this->resolve)('OCA\\TourCheck\\Service\\SiteService');
     }
+
+    public function incidents(): object {
+        return ($this->resolve)('OCA\\TourCheck\\Db\\IncidentMapper');
+    }
+
+    public function incidentService(): object {
+        return ($this->resolve)('OCA\\TourCheck\\Service\\IncidentService');
+    }
 }

@@ -38,7 +38,7 @@ final class ExpenseCheckModuleTest extends TestCase {
         }
 
         self::assertSame(['expensecheck_list_own_expenses', 'expensecheck_list_own_receipt_items',
-            'expensecheck_create_own_expense_draft'], array_keys($definitions));
+            'expensecheck_create_own_expense_draft', 'expensecheck_file_own_inbox_receipt'], array_keys($definitions));
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['readOnlyHint']);
         self::assertFalse($definitions['expensecheck_list_own_expenses']['annotations']['destructiveHint']);
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['idempotentHint']);
@@ -48,6 +48,8 @@ final class ExpenseCheckModuleTest extends TestCase {
         self::assertArrayNotHasKey('required', $definitions['expensecheck_list_own_expenses']['inputSchema']);
         self::assertSame(['claimId', 'limit', 'offset'], array_keys($definitions['expensecheck_list_own_receipt_items']['inputSchema']['properties']));
         self::assertTrue($definitions['expensecheck_list_own_receipt_items']['annotations']['readOnlyHint']);
+        self::assertFalse($definitions['expensecheck_file_own_inbox_receipt']['annotations']['readOnlyHint']);
+        self::assertSame(['files' => ['read']], \OCA\Mcp\Modules\Check\ExpenseCheck\Tools\FileOwnInboxReceipt::definition()->grantAllOf);
     }
 
     public function testListIsRestrictedToTheActorAndReturnsMinimalExpenseFields(): void {

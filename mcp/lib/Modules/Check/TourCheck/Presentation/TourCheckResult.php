@@ -11,9 +11,11 @@ namespace OCA\Mcp\Modules\Check\TourCheck\Presentation;
 use OCA\Mcp\Mcp\Tools\Results\ToolResult;
 
 final class TourCheckResult {
-    /** @param array<string, mixed> $round */
-    public static function structured(array $round): array {
-        $data = ['round' => $round['round']];
+    /** @param array<string, mixed> $data */
+    public static function structured(array $data): array {
+        if (array_key_exists('round', $data)) {
+            $data = ['round' => $data['round']];
+        }
         return ToolResult::json($data) + ['structuredContent' => $data];
     }
 }

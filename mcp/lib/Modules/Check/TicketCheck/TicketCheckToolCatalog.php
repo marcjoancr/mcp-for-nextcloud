@@ -10,6 +10,7 @@ namespace OCA\Mcp\Modules\Check\TicketCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\AddInternalNote;
+use OCA\Mcp\Modules\Check\TicketCheck\Tools\AssignTicket;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\CreateTicket;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\CreateCustomerSupportTicket;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\ListTickets;
@@ -18,7 +19,7 @@ use OCA\Mcp\Modules\Check\TicketCheck\Tools\ListTicketActivity;
 final class TicketCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListTickets::class, ListTicketActivity::class, AddInternalNote::class, CreateTicket::class,
+        return [ListTickets::class, ListTicketActivity::class, AddInternalNote::class, AssignTicket::class, CreateTicket::class,
             CreateCustomerSupportTicket::class];
     }
 

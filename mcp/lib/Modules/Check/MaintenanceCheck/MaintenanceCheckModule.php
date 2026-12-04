@@ -81,6 +81,7 @@ final class MaintenanceCheckModule implements ToolModule, RestrictedModule, Prev
         return match ($tool) {
             'maintenancecheck_create_work_order_draft' => MaintenanceCheckPlanRenderer::draft($plan),
             'maintenancecheck_set_checklist_result' => MaintenanceCheckPlanRenderer::checklist($plan),
+            'maintenancecheck_attach_existing_file_photo' => MaintenanceCheckPlanRenderer::photoAttachment($plan),
             default => null,
         };
     }

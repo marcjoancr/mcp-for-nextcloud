@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+--- a/lib/Service/FilterService.php
++++ b/lib/Service/FilterService.php
+@@ -13,0 +14 @@
++	public const MCP_TIMED_FINGERPRINT_MUTES = 1;
+@@ -102,0 +104,4 @@
++		$until = $settings['mcp_timed_fingerprint_mutes'][$fp]['expires_at'] ?? null;
++		if (is_int($until) && $until > time()) {
++			return ['matched' => false, 'muted' => true];
++		}
+--- a/lib/Service/SettingsService.php
++++ b/lib/Service/SettingsService.php
+@@ -126,0 +127,64 @@
++	/** Capability shared by the writer and the log filter. */
++	public function supportsMcpTimedFingerprintMutes(): bool
++	{
++		return defined(FilterService::class . '::MCP_TIMED_FINGERPRINT_MUTES')
++			&& constant(FilterService::class . '::MCP_TIMED_FINGERPRINT_MUTES') === 1;
++	}
++
++	/** @return array{version:int,expiresAt:?int} */
++	public function mcpTimedMuteState(string $fingerprint, string $actorUid): array
++	{
++		$this->accessService->assertEntitled($actorUid);
++		$loaded = $this->load();
++		$until = $loaded['settings']['mcp_timed_fingerprint_mutes'][$fingerprint]['expires_at'] ?? null;
++		return ['version' => $loaded['version'], 'expiresAt' => is_int($until) ? $until : null];
++	}
++
++	/** @return array{expiresAt:int} */
++	public function putMcpTimedMute(string $fingerprint, int $durationMinutes, string $reason, int $expectedVersion, string $actorUid): array
++	{
++		$this->accessService->assertEntitled($actorUid);
++		$reason = trim($reason);
++		if (!$this->supportsMcpTimedFingerprintMutes() || preg_match('/^[a-f0-9]{64}$/D', $fingerprint) !== 1
++			|| $durationMinutes < 1 || $durationMinutes > 1440 || $reason === '' || mb_strlen($reason) > 250) {
++			throw new ValidationException('Invalid timed fingerprint mute.', ['fingerprint' => 'Invalid timed mute.']);
++		}
++		if (!$this->db->inTransaction()) {
++			throw new \LogicException('A timed mute requires the operation transaction.');
++		}
++		// Lock the row before loading its runtime fields, which can change without altering version.
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('lck_settings')
++			->set('version', 'version')
++			->where($qb->expr()->eq('version', $qb->createNamedParameter($expectedVersion)))
++			->executeStatement();
++		$loaded = $this->load();
++		if ($loaded['version'] !== $expectedVersion) {
++			throw new ConflictException();
++		}
++		$now = time();
++		$until = $now + $durationMinutes * 60;
++		$settings = $loaded['settings'];
++		$previous = $settings['mcp_timed_fingerprint_mutes'] ?? [];
++		$mutes = array_filter(is_array($previous) ? $previous : [], static fn (mixed $entry): bool =>
++			is_array($entry) && is_int($entry['expires_at'] ?? null) && $entry['expires_at'] > $now);
++		if (!isset($mutes[$fingerprint]) && count($mutes) >= 100) {
++			throw new ValidationException('Too many active timed mutes.', ['fingerprint' => 'Too many active timed mutes.']);
++		}
++		$mutes[$fingerprint] = ['expires_at' => $until, 'reason' => $reason, 'actor_uid' => $actorUid];
++		$settings['mcp_timed_fingerprint_mutes'] = $mutes;
++
++		// Use the settings CAS on the same connection as the MCP operation receipt.
++		$qb = $this->db->getQueryBuilder();
++		$affected = $qb->update('lck_settings')
++			->set('version', $qb->createNamedParameter($expectedVersion + 1))
++			->set('payload', $qb->createNamedParameter(json_encode($settings, JSON_THROW_ON_ERROR)))
++			->set('updated_at', $qb->createNamedParameter($now))
++			->where($qb->expr()->eq('version', $qb->createNamedParameter($expectedVersion)))
++			->executeStatement();
++		if ($affected !== 1) {
++			throw new ConflictException();
++		}
++		return ['expiresAt' => $until];
++	}
++
+@@ -141,0 +206 @@
++		unset($s['mcp_timed_fingerprint_mutes']);

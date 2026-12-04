@@ -11,11 +11,12 @@ namespace OCA\Mcp\Modules\Check\TourCheck;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\TourCheck\Tools\ReadRoundSummary;
 use OCA\Mcp\Modules\Check\TourCheck\Tools\PrepareIncident;
+use OCA\Mcp\Modules\Check\TourCheck\Tools\CreateIncident;
 
 final class TourCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ReadRoundSummary::class, PrepareIncident::class];
+        return [ReadRoundSummary::class, PrepareIncident::class, CreateIncident::class];
     }
 
     /** @return array<string, array<string, mixed>> */

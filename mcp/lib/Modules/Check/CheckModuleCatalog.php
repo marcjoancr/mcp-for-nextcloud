@@ -26,6 +26,7 @@ use OCA\Mcp\Modules\Check\NachweisCheck\NachweisCheckModule;
 use OCA\Mcp\Modules\Check\DutyCheck\DutyCheckModule;
 use OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckModule;
 use OCA\Mcp\Modules\Check\TicketCheck\TicketCheckModule;
+use OCA\Mcp\Modules\Check\DefectCheck\DefectCheckModule;
 use OCA\Mcp\Modules\Check\WorkTimeCheck\WorkTimeCheckModule;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckModule;
 
@@ -40,6 +41,7 @@ final class CheckModuleCatalog {
         MaintenanceCheckModule::class,
         WorkTimeCheckModule::class,
         TicketCheckModule::class,
+        DefectCheckModule::class,
         ExpenseCheckModule::class,
         DutyCheckModule::class,
         NachweisCheckModule::class,

@@ -34,10 +34,6 @@ final class WritePlanContractTest extends TestCase {
     /** Registered modules that publish no write tool. */
     private const READ_ONLY = [
         \OCA\Mcp\Modules\Logs\LogsModule::class,
-        \OCA\Mcp\Modules\Check\KanzleiCheck\KanzleiCheckModule::class,
-        \OCA\Mcp\Modules\Check\HealthCheck\HealthCheckModule::class,
-        \OCA\Mcp\Modules\Check\CareCheck\CareCheckModule::class,
-        \OCA\Mcp\Modules\Check\TourCheck\TourCheckModule::class,
     ];
 
     /** @return array<class-string, class-string> test class of each writing module, which runs the contract with that module's fakes */
@@ -58,6 +54,11 @@ final class WritePlanContractTest extends TestCase {
             \OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\MaintenanceCheck\MaintenanceCheckDraftTest::class,
             \OCA\Mcp\Modules\Check\SurveyCheck\SurveyCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\SurveyCheck\SurveyCheckModuleTest::class,
             \OCA\Mcp\Modules\Check\HomeCheck\HomeCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\HomeCheck\HomeCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\KanzleiCheck\KanzleiCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\KanzleiCheck\KanzleiCheckDocumentRequestWriteTest::class,
+            \OCA\Mcp\Modules\Check\HealthCheck\HealthCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\HealthCheck\HealthCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\CareCheck\CareCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\CareCheck\CareCheckModuleTest::class,
+            \OCA\Mcp\Modules\Check\TourCheck\TourCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\TourCheck\TourCheckIncidentWriteTest::class,
+            \OCA\Mcp\Modules\Check\DefectCheck\DefectCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\DefectCheck\DefectCheckModuleTest::class,
             \OCA\Mcp\Modules\Check\BookingCheck\BookingCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\BookingCheck\BookingCheckModuleTest::class,
             \OCA\Mcp\Modules\Check\NachweisCheck\NachweisCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\NachweisCheck\NachweisCheckModuleTest::class,
             \OCA\Mcp\Modules\Check\DutyCheck\DutyCheckModule::class => \OCA\Mcp\Tests\Unit\Modules\Check\DutyCheck\DutyCheckModuleTest::class,

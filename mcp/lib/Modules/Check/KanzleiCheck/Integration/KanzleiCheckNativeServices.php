@@ -30,6 +30,10 @@ final class KanzleiCheckNativeServices {
         return ($this->resolve)('OCA\\KanzleiCheck\\Db\\DocRequestMapper');
     }
 
+    public function requestService(): object {
+        return ($this->resolve)('OCA\\KanzleiCheck\\Service\\RequestService');
+    }
+
     public function organisations(): object {
         return ($this->resolve)('OCA\\KanzleiCheck\\Db\\OrgMapper');
     }

@@ -229,7 +229,7 @@ final class ToolsListContractTest extends TestCase {
         $this->assertSame(count($names), count(array_unique($names)), 'tool names must be unique');
         $this->assertContains('logs_list', $names);
         $this->assertContains('logs_analyze', $names);
-        foreach (['customercheck' => 16, 'projectcheck' => 6, 'contractcheck' => 8, 'inventorycheck' => 8, 'budgetcheck' => 9, 'maintenancecheck' => 6, 'worktimecheck' => 4, 'ticketcheck' => 5, 'expensecheck' => 3, 'dutycheck' => 3, 'nachweischeck' => 7, 'bookingcheck' => 3, 'kanzleicheck' => 2, 'healthcheck' => 1, 'surveycheck' => 2, 'audiocheck' => 5, 'homecheck' => 3, 'tourcheck' => 2, 'snackcheck' => 3, 'carecheck' => 2] as $app => $count) {
+        foreach (['customercheck' => 16, 'projectcheck' => 6, 'contractcheck' => 8, 'inventorycheck' => 8, 'budgetcheck' => 9, 'maintenancecheck' => 7, 'worktimecheck' => 6, 'defectcheck' => 4, 'ticketcheck' => 6, 'expensecheck' => 4, 'dutycheck' => 3, 'nachweischeck' => 7, 'bookingcheck' => 4, 'kanzleicheck' => 3, 'healthcheck' => 3, 'surveycheck' => 2, 'audiocheck' => 5, 'homecheck' => 3, 'tourcheck' => 3, 'snackcheck' => 3, 'carecheck' => 3] as $app => $count) {
             $this->assertCount($count, array_filter($names, static fn (string $name): bool => str_starts_with($name, $app . '_')), $app);
         }
     }
@@ -241,7 +241,7 @@ final class ToolsListContractTest extends TestCase {
         $names = array_column($tools, 'name');
         $this->assertContains('files_list', $names);
         $this->assertContains('mcp_status', $names);
-        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck|projectcheck|contractcheck|inventorycheck|budgetcheck|maintenancecheck|worktimecheck|ticketcheck|expensecheck|dutycheck|nachweischeck|bookingcheck|kanzleicheck|healthcheck|surveycheck|audiocheck|homecheck|tourcheck|snackcheck|carecheck)_/', $name) === 1)));
+        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck|projectcheck|contractcheck|inventorycheck|budgetcheck|maintenancecheck|worktimecheck|ticketcheck|defectcheck|expensecheck|dutycheck|nachweischeck|bookingcheck|kanzleicheck|healthcheck|surveycheck|audiocheck|homecheck|tourcheck|snackcheck|carecheck)_/', $name) === 1)));
         $initialize = json_decode($this->initializeJson(false), false, 512, JSON_THROW_ON_ERROR);
         $this->assertSame(ToolPresentation::INSTRUCTIONS . "\n\nSource delivery is unavailable. Contact your administrator.", $initialize->result->instructions);
     }

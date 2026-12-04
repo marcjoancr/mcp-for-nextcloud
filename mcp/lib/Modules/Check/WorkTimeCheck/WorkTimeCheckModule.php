@@ -29,6 +29,7 @@ final class WorkTimeCheckModule implements ToolModule, PreviewsWrites, RendersPl
         private array $factories,
         private WorkTimeCheckAccess $access,
         private ?LoggerInterface $logger = null,
+        private ?Closure $canCorrect = null,
     ) {
         $expected = array_keys(WorkTimeCheckToolCatalog::definitions());
         if (array_diff($expected, array_keys($factories)) !== [] || array_diff(array_keys($factories), $expected) !== []) {
@@ -37,7 +38,11 @@ final class WorkTimeCheckModule implements ToolModule, PreviewsWrites, RendersPl
     }
 
     public function definitions(): array {
-        return array_values(WorkTimeCheckToolCatalog::definitions());
+        $definitions = WorkTimeCheckToolCatalog::definitions();
+        if (!$this->canCorrect()) {
+            unset($definitions['worktimecheck_request_own_time_entry_correction']);
+        }
+        return array_values($definitions);
     }
 
     public function permits(string $userId): bool {
@@ -66,11 +71,18 @@ final class WorkTimeCheckModule implements ToolModule, PreviewsWrites, RendersPl
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'worktimecheck_request_own_manual_entry'
-            ? WorkTimeCheckPlanRenderer::manualEntry($plan) : null;
+        return match ($tool) {
+            'worktimecheck_request_own_manual_entry' => WorkTimeCheckPlanRenderer::manualEntry($plan),
+            'worktimecheck_request_own_absence' => WorkTimeCheckPlanRenderer::ownAbsence($plan),
+            'worktimecheck_request_own_time_entry_correction' => WorkTimeCheckPlanRenderer::ownTimeEntryCorrection($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {
+        if ($name === 'worktimecheck_request_own_time_entry_correction' && !$this->canCorrect()) {
+            throw new UnknownToolException();
+        }
         if (!isset($this->factories[$name])) {
             throw new UnknownToolException();
         }
@@ -83,5 +95,9 @@ final class WorkTimeCheckModule implements ToolModule, PreviewsWrites, RendersPl
             throw new \LogicException('WorkTimeCheck writes must implement WriteTool.');
         }
         return $tool;
+    }
+
+    private function canCorrect(): bool {
+        return isset($this->canCorrect) && ($this->canCorrect)();
     }
 }

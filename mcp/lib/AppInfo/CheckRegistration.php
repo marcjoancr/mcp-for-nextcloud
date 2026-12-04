@@ -24,6 +24,7 @@ use OCA\Mcp\Modules\Check\KanzleiCheck;
 use OCA\Mcp\Modules\Check\BookingCheck;
 use OCA\Mcp\Modules\Check\NachweisCheck;
 use OCA\Mcp\Modules\Check\DutyCheck;
+use OCA\Mcp\Modules\Check\DefectCheck;
 use OCA\Mcp\Modules\Check\ExpenseCheck;
 use OCA\Mcp\Modules\Check\TicketCheck;
 use OCA\Mcp\Modules\Check\WorkTimeCheck;
@@ -155,6 +156,16 @@ final class CheckRegistration {
             ));
         $context->registerService(MaintenanceCheck\Integration\MaintenanceCheckNativeServices::class,
             static fn (ContainerInterface $c) => new MaintenanceCheck\Integration\MaintenanceCheckNativeServices($c->get(...)));
+        $context->registerService(MaintenanceCheck\Writing\MaintenanceCheckPhotoAttachment::class,
+            static fn (ContainerInterface $c) => new MaintenanceCheck\Writing\MaintenanceCheckPhotoAttachment(
+                $c->get(MaintenanceCheck\Access\MaintenanceCheckAccess::class),
+                $c->get(MaintenanceCheck\Integration\MaintenanceCheckNativeServices::class),
+                $c->get(\OCP\Files\IRootFolder::class),
+                $c->get(\OCA\Mcp\Access\ResourceScope\FilesAccessGuard::class),
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
         $context->registerService(MaintenanceCheck\MaintenanceCheckModule::class,
             static fn (ContainerInterface $c) => new MaintenanceCheck\MaintenanceCheckModule(
                 self::factories($c, MaintenanceCheck\MaintenanceCheckToolCatalog::classes()),
@@ -163,22 +174,77 @@ final class CheckRegistration {
             ));
         $context->registerService(WorkTimeCheck\Integration\WorkTimeCheckNativeServices::class,
             static fn (ContainerInterface $c) => new WorkTimeCheck\Integration\WorkTimeCheckNativeServices($c->get(...)));
+        $context->registerService(WorkTimeCheck\Writing\WorkTimeCheckAbsenceRequests::class,
+            static fn (ContainerInterface $c) => new WorkTimeCheck\Writing\WorkTimeCheckAbsenceRequests(
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(WorkTimeCheck\Access\WorkTimeCheckAccess::class),
+                $c->get(WorkTimeCheck\Integration\WorkTimeCheckNativeServices::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
+        $context->registerService(WorkTimeCheck\Writing\WorkTimeCheckCorrections::class,
+            static fn (ContainerInterface $c) => new WorkTimeCheck\Writing\WorkTimeCheckCorrections(
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(WorkTimeCheck\Access\WorkTimeCheckAccess::class),
+                $c->get(WorkTimeCheck\Integration\WorkTimeCheckNativeServices::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
         $context->registerService(WorkTimeCheck\WorkTimeCheckModule::class,
             static fn (ContainerInterface $c) => new WorkTimeCheck\WorkTimeCheckModule(
                 self::factories($c, WorkTimeCheck\WorkTimeCheckToolCatalog::classes()),
                 $c->get(WorkTimeCheck\Access\WorkTimeCheckAccess::class),
                 $c->get(LoggerInterface::class),
+                $c->get(WorkTimeCheck\Access\WorkTimeCheckAccess::class)->supportsOwnCorrectionRequests(...),
             ));
         $context->registerService(TicketCheck\Integration\TicketCheckNativeServices::class,
             static fn (ContainerInterface $c) => new TicketCheck\Integration\TicketCheckNativeServices($c->get(...)));
+        $context->registerService(TicketCheck\Writing\TicketCheckAssignments::class,
+            static fn (ContainerInterface $c) => new TicketCheck\Writing\TicketCheckAssignments(
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(TicketCheck\Access\TicketCheckAccess::class),
+                $c->get(TicketCheck\Integration\TicketCheckNativeServices::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
         $context->registerService(TicketCheck\TicketCheckModule::class,
             static fn (ContainerInterface $c) => new TicketCheck\TicketCheckModule(
                 self::factories($c, TicketCheck\TicketCheckToolCatalog::classes()),
                 $c->get(TicketCheck\Access\TicketCheckAccess::class),
                 $c->get(LoggerInterface::class),
             ));
+        $context->registerService(DefectCheck\Integration\DefectCheckNativeServices::class,
+            static fn (ContainerInterface $c) => new DefectCheck\Integration\DefectCheckNativeServices($c->get(...)));
+        $context->registerService(DefectCheck\Writing\DefectCheckSubmissions::class,
+            static fn (ContainerInterface $c) => new DefectCheck\Writing\DefectCheckSubmissions(
+                $c->get(DefectCheck\Access\DefectCheckAccess::class),
+                $c->get(TicketCheck\Access\TicketCheckAccess::class),
+                $c->get(DefectCheck\Reading\DefectCheckReader::class),
+                $c->get(DefectCheck\Integration\DefectCheckNativeServices::class),
+                $c->get(\OCP\IRequest::class),
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
+        $context->registerService(DefectCheck\DefectCheckModule::class,
+            static fn (ContainerInterface $c) => new DefectCheck\DefectCheckModule(
+                self::factories($c, DefectCheck\DefectCheckToolCatalog::classes()),
+                $c->get(DefectCheck\Access\DefectCheckAccess::class),
+                $c->get(LoggerInterface::class),
+                $c->get(DefectCheck\Integration\DefectCheckNativeServices::class)->canSubmit(...),
+            ));
         $context->registerService(ExpenseCheck\Integration\ExpenseCheckNativeServices::class,
             static fn (ContainerInterface $c) => new ExpenseCheck\Integration\ExpenseCheckNativeServices($c->get(...)));
+        $context->registerService(ExpenseCheck\Writing\ExpenseCheckReceiptFiling::class,
+            static fn (ContainerInterface $c) => new ExpenseCheck\Writing\ExpenseCheckReceiptFiling(
+                $c->get(ExpenseCheck\Access\ExpenseCheckAccess::class),
+                $c->get(ExpenseCheck\Integration\ExpenseCheckNativeServices::class),
+                $c->get(\OCP\Files\IRootFolder::class),
+                $c->get(\OCA\Mcp\Access\ResourceScope\FilesAccessGuard::class),
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
         $context->registerService(ExpenseCheck\ExpenseCheckModule::class,
             static fn (ContainerInterface $c) => new ExpenseCheck\ExpenseCheckModule(
                 self::factories($c, ExpenseCheck\ExpenseCheckToolCatalog::classes()),
@@ -224,6 +290,7 @@ final class CheckRegistration {
                 self::factories($c, HealthCheck\HealthCheckToolCatalog::classes()),
                 $c->get(HealthCheck\Access\HealthCheckAccess::class),
                 $c->get(LoggerInterface::class),
+                $c->get(HealthCheck\Integration\HealthCheckNativeServices::class)->supportsTimedMutes(...),
             ));
         $context->registerService(SurveyCheck\Integration\SurveyCheckNativeServices::class,
             static fn (ContainerInterface $c) => new SurveyCheck\Integration\SurveyCheckNativeServices($c->get(...)));
@@ -251,6 +318,14 @@ final class CheckRegistration {
             ));
         $context->registerService(TourCheck\Integration\TourCheckNativeServices::class,
             static fn (ContainerInterface $c) => new TourCheck\Integration\TourCheckNativeServices($c->get(...)));
+        $context->registerService(TourCheck\Writing\TourCheckIncidentSubmission::class,
+            static fn (ContainerInterface $c) => new TourCheck\Writing\TourCheckIncidentSubmission(
+                $c->get(TourCheck\Access\TourCheckAccess::class),
+                $c->get(TourCheck\Integration\TourCheckNativeServices::class),
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
         $context->registerService(TourCheck\TourCheckModule::class,
             static fn (ContainerInterface $c) => new TourCheck\TourCheckModule(
                 self::factories($c, TourCheck\TourCheckToolCatalog::classes()),

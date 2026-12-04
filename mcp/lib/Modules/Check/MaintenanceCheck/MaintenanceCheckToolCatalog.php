@@ -14,12 +14,13 @@ use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ListWorkOrders;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrder;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ListWorkOrderPhotos;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\SetChecklistResult;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\AttachExistingFilePhoto;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrderChecklist;
 
 final class MaintenanceCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListWorkOrders::class, ReadWorkOrder::class, ReadWorkOrderChecklist::class, ListWorkOrderPhotos::class, CreateWorkOrderDraft::class, SetChecklistResult::class];
+        return [ListWorkOrders::class, ReadWorkOrder::class, ReadWorkOrderChecklist::class, ListWorkOrderPhotos::class, CreateWorkOrderDraft::class, SetChecklistResult::class, AttachExistingFilePhoto::class];
     }
 
     /** @return array<string, array<string, mixed>> */

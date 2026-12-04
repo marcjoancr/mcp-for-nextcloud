@@ -44,4 +44,19 @@ final class MaintenanceCheckPlanRenderer {
         }
         return implode("\n\n", $lines);
     }
+
+    public static function photoAttachment(array $plan): ?string {
+        $before = $plan['before'] ?? [];
+        $workOrder = $before['workOrder'] ?? [];
+        $file = $before['file'] ?? [];
+        if (!isset($workOrder['number'], $file['name'], $file['mime'], $file['sizeBytes'])) { return null; }
+        $lines = [
+            'Attach image ' . PlanText::quoted((string)$file['name']) . ' to work order ' . PlanText::quoted((string)$workOrder['number']),
+            'File · ' . PlanText::inline((string)$file['mime']) . ' · ' . PlanText::inline((string)$file['sizeBytes']) . ' bytes',
+            'Work order status · ' . PlanText::inline((string)$workOrder['status']),
+        ];
+        $operation = $plan['operation_id'] ?? '';
+        if (is_string($operation) && preg_match('/^[a-f0-9]{32}\\.[0-9]{1,12}\\.[a-f0-9]{64}$/D', $operation) === 1) { $lines[] = 'When confirming, repeat operation_id ' . PlanText::code($operation) . '.'; }
+        return implode("\n\n", $lines);
+    }
 }

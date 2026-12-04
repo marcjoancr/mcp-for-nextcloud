@@ -10,11 +10,13 @@ namespace OCA\Mcp\Modules\Check\HealthCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\HealthCheck\Tools\ReadAlertStatus;
+use OCA\Mcp\Modules\Check\HealthCheck\Tools\ListAlertFingerprints;
+use OCA\Mcp\Modules\Check\HealthCheck\Tools\MuteAlertTemporarily;
 
 final class HealthCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ReadAlertStatus::class];
+        return [ReadAlertStatus::class, ListAlertFingerprints::class, MuteAlertTemporarily::class];
     }
 
     /** @return array<string, array<string, mixed>> */

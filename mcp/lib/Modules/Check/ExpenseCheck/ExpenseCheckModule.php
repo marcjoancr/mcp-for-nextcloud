@@ -74,7 +74,11 @@ final class ExpenseCheckModule implements ToolModule, RestrictedModule, Previews
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'expensecheck_create_own_expense_draft' ? ExpenseCheckPlanRenderer::draft($plan) : null;
+        return match ($tool) {
+            'expensecheck_create_own_expense_draft' => ExpenseCheckPlanRenderer::draft($plan),
+            'expensecheck_file_own_inbox_receipt' => ExpenseCheckPlanRenderer::fileInboxReceipt($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

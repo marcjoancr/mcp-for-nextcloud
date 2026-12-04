@@ -66,20 +66,21 @@ class GrantPolicy implements ScopeReader {
         'inventorycheck' => ['read', 'edit'],
         'budgetcheck' => ['read', 'create', 'edit'],
         'maintenancecheck' => ['read', 'create', 'edit'],
-        'worktimecheck' => ['read', 'create'],
-        'ticketcheck' => ['read', 'create'],
-        'expensecheck' => ['read', 'create'],
+        'worktimecheck' => ['read', 'create', 'edit'],
+        'defectcheck' => ['read', 'create'],
+        'ticketcheck' => ['read', 'create', 'edit'],
+        'expensecheck' => ['read', 'create', 'edit'],
         'dutycheck' => ['read', 'create'],
         'nachweischeck' => ['read', 'create'],
-        'bookingcheck' => ['read', 'create'],
-        'kanzleicheck' => ['read'],
-        'healthcheck' => ['read'],
+        'bookingcheck' => ['read', 'create', 'delete'],
+        'kanzleicheck' => ['read', 'create'],
+        'healthcheck' => ['read', 'edit'],
         'surveycheck' => ['read', 'create'],
         'audiocheck' => ['read', 'create', 'edit'],
         'homecheck' => ['read', 'edit'],
-        'tourcheck' => ['read'],
+        'tourcheck' => ['read', 'create'],
         'snackcheck' => ['read', 'create'],
-        'carecheck' => ['read'],
+        'carecheck' => ['read', 'create'],
     ];
 
     /**
@@ -87,7 +88,7 @@ class GrantPolicy implements ScopeReader {
      * user, so nobody may read it by omission. Mail is a new sensitive capability: upgrading must not grant it.
      * Administrators explicitly grant these reads to individuals or trusted groups.
      */
-    public const DENIED_READS = ['logs', 'mail', 'forms', 'customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'expensecheck', 'dutycheck', 'nachweischeck', 'bookingcheck', 'kanzleicheck', 'healthcheck', 'surveycheck', 'audiocheck', 'homecheck', 'tourcheck', 'snackcheck', 'carecheck'];
+    public const DENIED_READS = ['logs', 'mail', 'forms', 'customercheck', 'projectcheck', 'contractcheck', 'inventorycheck', 'budgetcheck', 'maintenancecheck', 'worktimecheck', 'ticketcheck', 'defectcheck', 'expensecheck', 'dutycheck', 'nachweischeck', 'bookingcheck', 'kanzleicheck', 'healthcheck', 'surveycheck', 'audiocheck', 'homecheck', 'tourcheck', 'snackcheck', 'carecheck'];
 
     /** App id under which every value of this policy is stored. */
     public const APP = 'mcp';

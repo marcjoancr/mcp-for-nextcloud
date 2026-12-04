@@ -30,6 +30,14 @@ final class TicketCheckNativeServices {
         return ($this->resolve)('OCA\\Ticketcheck\\Service\\TicketService');
     }
 
+    public function userValidation(): object {
+        return ($this->resolve)('OCA\\Ticketcheck\\Service\\UserValidationService');
+    }
+
+    public function activityEvents(): object {
+        return ($this->resolve)('OCA\\Ticketcheck\\Service\\ActivityEventService');
+    }
+
     public function comments(): object {
         return ($this->resolve)('OCA\\Ticketcheck\\Db\\CommentMapper');
     }

@@ -34,6 +34,7 @@ export function createPresentation({ t }) {
 			dutycheck: 'DutyCheck',
 			expensecheck: 'ExpenseCheck',
 			ticketcheck: 'TicketCheck',
+			defectcheck: 'DefectCheck',
 			worktimecheck: 'WorkTimeCheck',
 			maintenancecheck: 'MaintenanceCheck',
 		}

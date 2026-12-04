@@ -10,13 +10,14 @@ namespace OCA\Mcp\Modules\Check\ExpenseCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\CreateOwnExpenseDraft;
+use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\FileOwnInboxReceipt;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ListOwnExpenses;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ListOwnReceiptItems;
 
 final class ExpenseCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListOwnExpenses::class, ListOwnReceiptItems::class, CreateOwnExpenseDraft::class];
+        return [ListOwnExpenses::class, ListOwnReceiptItems::class, CreateOwnExpenseDraft::class, FileOwnInboxReceipt::class];
     }
 
     /** @return array<string, array<string, mixed>> */

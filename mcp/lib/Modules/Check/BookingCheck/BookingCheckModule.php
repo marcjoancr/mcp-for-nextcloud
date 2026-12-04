@@ -74,7 +74,11 @@ final class BookingCheckModule implements ToolModule, RestrictedModule, Previews
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'bookingcheck_create_offering_draft' ? BookingCheckPlanRenderer::draft($plan) : null;
+        return match ($tool) {
+            'bookingcheck_create_offering_draft' => BookingCheckPlanRenderer::draft($plan),
+            'bookingcheck_decline_waitlist_entry' => BookingCheckPlanRenderer::waitlistRemoval($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

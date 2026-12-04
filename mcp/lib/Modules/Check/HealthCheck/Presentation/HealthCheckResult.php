@@ -11,9 +11,8 @@ namespace OCA\Mcp\Modules\Check\HealthCheck\Presentation;
 use OCA\Mcp\Mcp\Tools\Results\ToolResult;
 
 final class HealthCheckResult {
-    /** @param array<string, mixed> $status */
-    public static function structured(array $status): array {
-        $data = ['status' => $status];
+    /** @param array<string, mixed> $data */
+    public static function structured(array $data): array {
         return ToolResult::json($data) + ['structuredContent' => $data];
     }
 }

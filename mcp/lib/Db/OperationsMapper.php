@@ -193,6 +193,9 @@ final class OperationsMapper implements OperationStore, \OCA\Mcp\Modules\Forms\E
                 'inventorycheck_destination_project_id', 'inventorycheck_destination_maintenance_id',
                 'nachweischeck_time_entry_id', 'nachweischeck_project_id', 'nachweischeck_receipt_id',
                 'budgetcheck_transaction_id', 'dutycheck_assignment_id',
+                'defectcheck_form_id', 'defectcheck_submission_key', 'healthcheck_expires_at',
+                'bookingcheck_waitlist_entry_id', 'carecheck_task_catalog_id', 'kanzleicheck_request_id',
+                'worktimecheck_absence_id', 'tourcheck_site_id', 'tourcheck_incident_id', 'client_incident_id',
             ]));
             if(isset($refs['mutation']))$refs['mutation']=array_intersect_key($refs['mutation'],array_flip(['phase','remote','cache']));
             $u=$this->db->getQueryBuilder();

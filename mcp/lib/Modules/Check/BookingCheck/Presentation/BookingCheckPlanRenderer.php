@@ -31,4 +31,12 @@ final class BookingCheckPlanRenderer {
         }
         return implode("\n\n", $lines);
     }
+
+    public static function waitlistRemoval(array $plan): string {
+        $id = $plan['waitlistEntryId'] ?? null;
+        $state = $plan['state'] ?? null;
+        if (!is_int($id) || !in_array($state, ['waiting', 'offered', 'notified'], true)) return 'Decline the selected BookingCheck waitlist entry after confirmation.';
+        return 'Decline ' . PlanText::quoted((string)($plan['action'] ?? 'BookingCheck waitlist entry')) . ' entry ' . $id . ' (' . PlanText::quoted($state)
+            . '). If it holds a seat, BookingCheck will release it, offer it to the next eligible person and queue the native notification email.';
+    }
 }

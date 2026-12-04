@@ -56,6 +56,10 @@ final class BookingCheckNativeServices {
         return ($this->resolve)('OCA\\BookingCheck\\Service\\WaitlistService');
     }
 
+    public function waitlistEntries(): object {
+        return ($this->resolve)('OCA\\BookingCheck\\Db\\WaitlistEntryMapper');
+    }
+
     public function reservations(): object {
         return ($this->resolve)('OCA\\BookingCheck\\Service\\ReservationService');
     }

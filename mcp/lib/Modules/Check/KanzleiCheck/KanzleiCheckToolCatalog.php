@@ -11,11 +11,12 @@ namespace OCA\Mcp\Modules\Check\KanzleiCheck;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\KanzleiCheck\Tools\ListDocumentRequests;
 use OCA\Mcp\Modules\Check\KanzleiCheck\Tools\PrepareDocumentRequest;
+use OCA\Mcp\Modules\Check\KanzleiCheck\Tools\CreateDocumentRequest;
 
 final class KanzleiCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListDocumentRequests::class, PrepareDocumentRequest::class];
+        return [ListDocumentRequests::class, PrepareDocumentRequest::class, CreateDocumentRequest::class];
     }
 
     /** @return array<string, array<string, mixed>> */

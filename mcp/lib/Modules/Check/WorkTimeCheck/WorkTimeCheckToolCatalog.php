@@ -12,10 +12,13 @@ use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\ListOwnTimeEntries;
 use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\ListOwnAbsences;
 use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\CompareOwnDutyAbsences;
 use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\RequestOwnManualEntry;
+use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\RequestOwnAbsence;
+use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\RequestOwnTimeEntryCorrection;
 
 final class WorkTimeCheckToolCatalog {
     public static function classes(): array {
-        return [ListOwnTimeEntries::class, ListOwnAbsences::class, CompareOwnDutyAbsences::class, RequestOwnManualEntry::class];
+        return [ListOwnTimeEntries::class, ListOwnAbsences::class, CompareOwnDutyAbsences::class, RequestOwnManualEntry::class,
+            RequestOwnAbsence::class, RequestOwnTimeEntryCorrection::class];
     }
 
     public static function definitions(): array {

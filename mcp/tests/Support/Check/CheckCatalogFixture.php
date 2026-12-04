@@ -83,6 +83,10 @@ final class CheckCatalogFixture {
                 }
             }
 
+            public function isAppAdmin(string $uid): bool {
+                return $this->canUseApp($uid);
+            }
+
             public function isGuest(): bool {
                 return false;
             }
@@ -100,12 +104,20 @@ final class CheckCatalogFixture {
         if ($name === 'HealthCheck') {
             $logs = $stub(LogsAccess::class);
             $logs->method('permits')->willReturn(true);
-            return new $module($factories, new $access($appManager, $users, $logs, $services));
+            return new $module($factories, new $access($appManager, $users, $logs, $services), canMute: static fn (): bool => true);
+        }
+        if ($name === 'WorkTimeCheck') {
+            return new $module($factories, new $access($appManager, $users, $services), canCorrect: static fn (): bool => true);
         }
         if ($name === 'HomeCheck') {
             $session = $stub(IUserSession::class);
             $session->method('getUser')->willReturn($user);
             return new $module($factories, new $access($appManager, $users, $session));
+        }
+        if ($name === 'DefectCheck') {
+            $session = $stub(IUserSession::class);
+            $session->method('getUser')->willReturn($user);
+            return new $module($factories, new $access($appManager, $users, $session, $services), canSubmit: static fn (): bool => true);
         }
         if (in_array($name, ['TicketCheck', 'DutyCheck', 'BookingCheck', 'TourCheck', 'CareCheck'], true)) {
             $session = $stub(IUserSession::class);

@@ -72,6 +72,20 @@ final class TicketCheckToolDefinition {
         );
     }
 
+    public static function assignTicket(): ToolDefinition {
+        return CheckToolDefinition::build(
+            'ticketcheck',
+            'ticketcheck_assign_ticket',
+            'edit',
+            'Assign an accessible TicketCheck ticket to an eligible user after confirmation. TicketCheck may send its native assignment email and companion notification.',
+            [
+                'ticketId' => ['type' => 'integer', 'minimum' => 1],
+                'assigneeUid' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
+            ],
+            ['ticketId', 'assigneeUid'],
+        );
+    }
+
     public static function createTicket(): ToolDefinition {
         return CheckToolDefinition::build(
             'ticketcheck',

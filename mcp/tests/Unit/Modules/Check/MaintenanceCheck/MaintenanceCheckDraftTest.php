@@ -19,10 +19,12 @@ use OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckToolCatalog;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Integration\MaintenanceCheckNativeServices;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\CreateWorkOrderDraft;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\SetChecklistResult;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\AttachExistingFilePhoto;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrderChecklist;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Reading\MaintenanceCheckReader;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Writing\MaintenanceCheckDrafts;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Writing\MaintenanceCheckChecklist;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Writing\MaintenanceCheckPhotoAttachment;
 use OCA\Mcp\OAuth\ConnectionContext;
 use OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
 use OCA\Mcp\Tests\Support\OperationActors;
@@ -30,6 +32,10 @@ use OCA\Mcp\Tests\Unit\InMemoryConfig;
 use OCA\Mcp\Tests\Unit\SqliteDatabase;
 use OCP\App\IAppManager;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCA\Mcp\Access\ResourceScope\FilesAccessGuard;
+use OCP\Files\File;
+use OCP\Files\Folder;
+use OCP\Files\IRootFolder;
 use OCP\IUser;
 use OCP\IUserManager;
 use PHPUnit\Framework\TestCase;
@@ -46,9 +52,11 @@ final class MaintenanceCheckDraftTest extends TestCase {
         $checklistPlan = $module->call('maintenancecheck_set_checklist_result', [
             'workOrderId' => 17, 'itemCode' => 'inspect', 'result' => 'ok',
         ], 'alice')['structuredContent'];
+        $photoPlan = $module->call('maintenancecheck_attach_existing_file_photo', ['workOrderId' => 17, 'fileId' => 71], 'alice')['structuredContent'];
         $this->assertEveryWriteToolHasAReadablePlan($module, [
             $tool => $plan,
             'maintenancecheck_set_checklist_result' => $checklistPlan,
+            'maintenancecheck_attach_existing_file_photo' => $photoPlan,
         ]);
         $checklistRead = $module->call('maintenancecheck_list_work_order_checklist', ['workOrderId' => 17], 'alice')['structuredContent'];
         self::assertSame(['code' => 'inspect', 'label' => 'Inspect unit', 'result' => null, 'note' => null, 'visible' => true], $checklistRead['items'][0]);
@@ -99,10 +107,28 @@ final class MaintenanceCheckDraftTest extends TestCase {
         $states = new PlanState((new InMemoryConfig())->mock($this));
         $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
         $writer = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
+        $file = $this->createStub(File::class);
+        $file->method('getId')->willReturn(71);
+        $file->method('getName')->willReturn('inspection.jpg');
+        $file->method('getMimetype')->willReturn('image/jpeg');
+        $file->method('getSize')->willReturn(100);
+        $file->method('getEtag')->willReturn('inspection-etag');
+        $file->method('isReadable')->willReturn(true);
+        $folder = $this->createStub(Folder::class);
+        $folder->method('getById')->with(71)->willReturn([$file]);
+        $root = $this->createStub(IRootFolder::class);
+        $root->method('getUserFolder')->with('alice')->willReturn($folder);
+        $files = $this->getMockBuilder(FilesAccessGuard::class)->disableOriginalConstructor()
+            ->onlyMethods(['assertScopeReadable', 'assertVisible', 'clearCache'])->getMock();
+        $files->method('assertScopeReadable');
+        $files->method('assertVisible');
+        $files->method('clearCache');
+        $photoAttachment = new MaintenanceCheckPhotoAttachment($access, $native, $root, $files, $states, $journal, static fn (): bool => true);
         $reader = new MaintenanceCheckReader($access, $native);
         $factories = array_fill_keys(array_keys(MaintenanceCheckToolCatalog::definitions()), static fn () => throw new \LogicException('Read factory unused'));
         $factories['maintenancecheck_create_work_order_draft'] = static fn () => new CreateWorkOrderDraft($writer, new MaintenanceCheckDrafts($access, $native));
         $factories['maintenancecheck_set_checklist_result'] = static fn () => new SetChecklistResult($writer, new MaintenanceCheckChecklist($access, $native));
+        $factories['maintenancecheck_attach_existing_file_photo'] = static fn () => new AttachExistingFilePhoto($photoAttachment);
         $factories['maintenancecheck_list_work_order_checklist'] = static fn () => new ReadWorkOrderChecklist($reader);
         return new MaintenanceCheckModule($factories, $access);
     }

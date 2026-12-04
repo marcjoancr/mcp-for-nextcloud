@@ -54,6 +54,46 @@ final class WorkTimeCheckToolDefinition {
         );
     }
 
+    public static function requestOwnAbsence(): ToolDefinition {
+        return new ToolDefinition(
+            'worktimecheck_request_own_absence',
+            'worktimecheck',
+            'create',
+            'After confirmation, submit an absence request for yourself through WorkTimeCheck. The confirmation states whether native policy currently predicts manager approval or automatic approval and lists the emails/calendar notifications that WorkTimeCheck may send.',
+            [
+                'type' => 'object',
+                'properties' => [
+                    'type' => ['type' => 'string', 'enum' => ['vacation', 'sick_leave', 'personal_leave', 'parental_leave', 'special_leave', 'unpaid_leave', 'home_office', 'business_trip', 'child_sick', 'overtime_comp']],
+                    'startDate' => ['type' => 'string', 'format' => 'date'],
+                    'endDate' => ['type' => 'string', 'format' => 'date'],
+                    'reason' => ['type' => 'string', 'maxLength' => 1000],
+                    PlanState::ARGUMENT => PlanState::property(),
+                    'operation_id' => OperationJournal::property(),
+                ],
+                'required' => ['type', 'startDate', 'endDate'],
+                'additionalProperties' => false,
+            ],
+            'arbeitszeitcheck',
+        );
+    }
+
+    public static function requestOwnTimeEntryCorrection(): ToolDefinition {
+        return self::build(
+            'worktimecheck_request_own_time_entry_correction',
+            'After confirmation, submit a correction proposal for your own WorkTimeCheck entry through the native correction service. WorkTimeCheck validates the proposal, records its audit trail, notifies approvers, and may auto-approve when its policy has no assignable manager.',
+            [
+                'entryId' => ['type' => 'integer', 'minimum' => 1],
+                'justification' => ['type' => 'string', 'minLength' => 10, 'maxLength' => 2000],
+                'startTime' => ['type' => 'string', 'format' => 'date-time'],
+                'endTime' => ['type' => 'string', 'format' => 'date-time'],
+                'description' => ['type' => 'string', 'maxLength' => 512],
+                'workLocation' => ['type' => 'string', 'enum' => ['', 'office', 'home', 'external']],
+            ],
+            'edit',
+            ['entryId', 'justification'],
+        );
+    }
+
     public static function build(string $name, string $description, array $properties = [], string $operation = 'read', array $required = []): ToolDefinition {
         if ($operation !== 'read') {
             $properties[PlanState::ARGUMENT] = PlanState::property();

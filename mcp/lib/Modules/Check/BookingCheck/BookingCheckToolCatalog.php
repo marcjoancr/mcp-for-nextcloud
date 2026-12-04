@@ -12,11 +12,12 @@ use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\BookingCheck\Tools\ListUpcomingEvents;
 use OCA\Mcp\Modules\Check\BookingCheck\Tools\ListWaitlist;
 use OCA\Mcp\Modules\Check\BookingCheck\Tools\CreateOfferingDraft;
+use OCA\Mcp\Modules\Check\BookingCheck\Tools\DeclineWaitlistEntry;
 
 final class BookingCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListUpcomingEvents::class, CreateOfferingDraft::class, ListWaitlist::class];
+        return [ListUpcomingEvents::class, CreateOfferingDraft::class, ListWaitlist::class, DeclineWaitlistEntry::class];
     }
 
     /** @return array<string, array<string, mixed>> */

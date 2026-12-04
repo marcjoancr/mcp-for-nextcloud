@@ -1,0 +1,281 @@
+--- a/lib/Service/TimeEntryCorrectionService.php
++++ b/lib/Service/TimeEntryCorrectionService.php
+@@ -26,0 +27,2 @@
++	public const MCP_OWN_CORRECTION_API = 1;
++
+@@ -40,0 +43 @@
++		private readonly ?TeamResolverService $teamResolver = null,
+@@ -43,0 +47,177 @@
++	private function assertNoProjectCheckLink(TimeEntry $entry): void
++	{
++		if (trim((string)$entry->getProjectCheckProjectId()) !== '' || (int)$entry->getProjectCheckTimeEntryId() > 0) {
++			throw new \InvalidArgumentException('MCP_PROJECTCHECK_LINKED');
++		}
++	}
++
++	/** Capability gate for the MCP own-entry correction facade. */
++	public function supportsMcpOwnCorrectionRequest(): bool
++	{
++		return self::MCP_OWN_CORRECTION_API === 1;
++	}
++
++	/**
++	 * Submit a correction for the acting user's own entry through the native
++	 * validation, month-lock, audit, notification, and no-manager auto-approval flow.
++	 * The caller must pass an already normalized proposal; HTTP/session parsing remains
++	 * the controller's responsibility.
++	 *
++	 * @param array<string,mixed> $proposal
++	 */
++	public function requestOwnCorrection(TimeEntry $entry, string $actorUid, string $justification, array $proposal, string $expectedRevision): TimeEntry
++	{
++		if (!$this->supportsMcpOwnCorrectionRequest()) {
++			throw new \RuntimeException('The MCP own-correction API is unavailable.');
++		}
++		$currentUser = \OCP\Server::get(\OCP\IUserSession::class)->getUser();
++		if ($currentUser === null || $currentUser->getUID() !== $actorUid || !$currentUser->isEnabled()) {
++			throw new \InvalidArgumentException('Authenticated user does not match the correction owner.');
++		}
++		if (!\OCP\Server::get(PermissionService::class)->isUserAllowedByAccessGroups($actorUid)) {
++			throw new \InvalidArgumentException('The user is not allowed to use WorkTimeCheck.');
++		}
++		$request = \OCP\Server::get(\OCP\IRequest::class);
++		if (strncasecmp((string)$request->getHeader('Authorization'), 'Basic ', 6) === 0) {
++			$license = \OCP\Server::get(LicenseService::class);
++			$seats = \OCP\Server::get(MobileSeatService::class);
++			if (!$license->isMobilePlanActive() || !$seats->isUserAllowed($actorUid)) {
++				throw new \InvalidArgumentException('Mobile client license or seat required.');
++			}
++		}
++		if ($actorUid === '' || $entry->getUserId() !== $actorUid) {
++			throw new \InvalidArgumentException('Time entry not found.');
++		}
++		return $this->timeTrackingService->withUserMutationLock($actorUid, function () use ($entry, $actorUid, $justification, $proposal, $expectedRevision): TimeEntry {
++			$entry = $this->timeEntryMapper->find((int)$entry->getId());
++			if ($entry->getUserId() !== $actorUid) {
++				throw new \InvalidArgumentException('Time entry not found.');
++			}
++			if (!hash_equals($entry->getContentRevision(), $expectedRevision)) {
++				throw new \InvalidArgumentException('MCP_CORRECTION_STALE');
++			}
++			$this->assertNoProjectCheckLink($entry);
++			$justification = trim($justification);
++			if (mb_strlen($justification) < 10 || mb_strlen($justification) > 2000) {
++				throw new \InvalidArgumentException('Please provide a reason of 10 to 2000 characters.');
++			}
++			$currentStatus = $entry->getStatus();
++			if ($currentStatus === TimeEntry::STATUS_PENDING_APPROVAL) {
++				throw new \InvalidArgumentException('Correction request already pending.');
++			}
++			if ($currentStatus === TimeEntry::STATUS_BREAK) {
++				throw new \InvalidArgumentException('End the active break before requesting a correction.');
++			}
++			$entryStartTime = $entry->getStartTime();
++			if ($entryStartTime === null) {
++				throw new \InvalidArgumentException('Time entry has no start time.');
++			}
++			if ($proposal === []) {
++				throw new \InvalidArgumentException('At least one proposed change is required.');
++			}
++			if ($entry->getEndTime() === null && !isset($proposal['endTime'])) {
++				throw new \InvalidArgumentException('A clock-out time is required to correct an unfinished session.');
++			}
++			if (isset($proposal['endTime'])) {
++				$proposedEnd = new \DateTime((string)$proposal['endTime']);
++				if ($proposedEnd->getTimestamp() > time()) {
++					throw new \InvalidArgumentException('The clock-out time cannot be in the future.');
++				}
++			}
++			if (!$entry->canRequestCorrection(\OCA\ArbeitszeitCheck\Constants::EDIT_WINDOW_DAYS)) {
++				throw new \InvalidArgumentException('This time entry cannot be corrected.');
++			}
++			$error = $this->validateProposal($entry, $proposal);
++			if ($error !== null) {
++				throw new \InvalidArgumentException($error);
++			}
++
++			$originalBreaks = null;
++			if ($entry->getBreaks() !== null && $entry->getBreaks() !== '') {
++				$decodedBreaks = json_decode($entry->getBreaks(), true);
++				if (is_array($decodedBreaks)) {
++					$originalBreaks = $decodedBreaks;
++				}
++			}
++			$originalData = [
++				'startTime' => $entryStartTime->format('c'),
++				'endTime' => $entry->getEndTime()?->format('c'),
++				'status' => $currentStatus,
++				'breakStartTime' => $entry->getBreakStartTime()?->format('c'),
++				'breakEndTime' => $entry->getBreakEndTime()?->format('c'),
++				'breaks' => $originalBreaks,
++				'durationHours' => $entry->getDurationHours(),
++				'paidDurationHours' => $entry->getPaidDurationHours(),
++				'paidBreakSeconds' => $entry->getPaidBreakSeconds(),
++				'description' => $entry->getDescription(),
++				'workLocation' => $entry->getWorkLocation(),
++			];
++			return $this->submitOwnCorrectionRequest($entry, $actorUid, $justification, $originalData, $proposal, $entry->getEndTime() === null, $expectedRevision, true)['entry'];
++		});
++	}
++
++	/**
++	 * Shared persistence and post-commit workflow used by both the HTTP controller
++	 * and the MCP compatibility facade after their own boundary validation.
++	 *
++	 * @param array<string,mixed> $originalData
++	 * @param array<string,mixed> $proposal
++	 * @return array{entry:TimeEntry,autoApproved:bool}
++	 */
++	public function submitOwnCorrectionRequest(TimeEntry $entry, string $actorUid, string $justification, array $originalData, array $proposal, bool $unfinishedSession, string $expectedRevision, bool $mcpOwnRequest = false): array
++	{
++		if ($actorUid === '' || $entry->getUserId() !== $actorUid || $proposal === []) {
++			throw new \InvalidArgumentException('Invalid correction request actor or proposal.');
++		}
++		$currentStatus = $entry->getStatus();
++		$correctionData = [
++			'justification' => $justification,
++			'original' => $originalData,
++			'proposed' => $proposal,
++			'requested_at' => date('c'),
++		];
++		if ($unfinishedSession) {
++			$correctionData['type'] = 'open_session_correction';
++		}
++		$entry->setJustification(json_encode($correctionData, JSON_THROW_ON_ERROR));
++		$entry->setStatus(TimeEntry::STATUS_PENDING_APPROVAL);
++		$entry->setUpdatedAt(AppLocalNaiveDateTimeNormalizer::nowMutableInAppStorage($this->config));
++		$updated = $this->writeEntryUnderMonthClosureLocks($entry, null, null,
++			$this->entryWriteMonthClosureKeys($entry, null, null), function () use ($entry, $expectedRevision, $mcpOwnRequest): TimeEntry {
++				$current = $this->timeEntryMapper->find((int)$entry->getId());
++				if (!hash_equals($current->getContentRevision(), $expectedRevision)) {
++					throw new \InvalidArgumentException('MCP_CORRECTION_STALE');
++				}
++				if ($mcpOwnRequest) {
++					$this->assertNoProjectCheckLink($current);
++				}
++				return $this->timeEntryMapper->update($entry);
++			});
++		$this->auditLogMapper->logAction(
++			$actorUid,
++			'time_entry_correction_requested',
++			'time_entry',
++			$entry->getId(),
++			$originalData,
++			['original_status' => $currentStatus, 'justification' => $justification, 'proposed_changes' => $proposal]
++		);
++		try {
++			$this->notificationService->notifyTimeEntryCorrectionRequested($actorUid, $updated->getSummary(), $justification);
++		} catch (\Throwable $e) {
++			\OCP\Log\logger('arbeitszeitcheck')->warning('Failed to send correction request notification', ['exception' => $e]);
++		}
++		$autoApproved = false;
++		$resolver = $this->teamResolver ?? \OCP\Server::get(TeamResolverService::class);
++		if (!$resolver->hasAssignableManagerForEmployee($actorUid)) {
++			$updated = $this->autoApprove($updated, !$mcpOwnRequest);
++			$this->auditLogMapper->logAction($actorUid, 'time_entry_correction_auto_approved', 'time_entry', $updated->getId(), null, ['approved_by' => 'system'], 'system');
++			try {
++				$this->notificationService->notifyTimeEntryCorrectionApproved($actorUid, $updated->getSummary());
++			} catch (\Throwable $e) {
++				\OCP\Log\logger('arbeitszeitcheck')->warning('Failed to send auto-approval notification', ['exception' => $e]);
++			}
++			$autoApproved = true;
++		}
++		return ['entry' => $updated, 'autoApproved' => $autoApproved];
++	}
++
+@@ -864 +1044 @@
+-	public function autoApprove(TimeEntry $entry): TimeEntry
++	public function autoApprove(TimeEntry $entry, bool $syncProjectCheckBilling = true): TimeEntry
+@@ -941 +1121,3 @@
+-		$updated->setBillingSyncWarning($this->syncProjectCheckBilling($updated, 'system'));
++		if ($syncProjectCheckBilling) {
++			$updated->setBillingSyncWarning($this->syncProjectCheckBilling($updated, 'system'));
++		}
+--- a/lib/Controller/TimeEntryController.php
++++ b/lib/Controller/TimeEntryController.php
+@@ -2532,10 +2531,0 @@
+-			$correctionData = [
+-				'justification' => $justification,
+-				'original' => $originalData,
+-				'proposed' => $proposedData,
+-				'requested_at' => date('c')
+-			];
+-			if ($unfinishedSession) {
+-				$correctionData['type'] = 'open_session_correction';
+-			}
+-
+@@ -2603,24 +2592,0 @@
+-			// Update entry with correction request
+-			$entry->setJustification(json_encode($correctionData));
+-			$entry->setStatus(TimeEntry::STATUS_PENDING_APPROVAL);
+-			$entry->setUpdatedAt(AppLocalNaiveDateTimeNormalizer::nowMutableInAppStorage($this->config));
+-
+-			$updatedEntry = $this->withEntryMonthClosureLocks($entry, function () use ($entry) {
+-				return $this->timeEntryMapper->update($entry);
+-			});
+-
+-			// Create audit log
+-			$this->auditLogMapper->logAction(
+-				$userId,
+-				'time_entry_correction_requested',
+-				'time_entry',
+-				$id, // entityId
+-				$originalData, // oldValues
+-				[
+-					'original_status' => $currentStatus,
+-					'justification' => $justification,
+-					'proposed_changes' => $proposedData
+-				] // newValues
+-			);
+-
+-			// Send notification to manager (if manager exists)
+@@ -2628 +2594,2 @@
+-				$this->notificationService->notifyTimeEntryCorrectionRequested(
++				$correctionResult = $this->correctionService->submitOwnCorrectionRequest(
++					$entry,
+@@ -2630,2 +2597,5 @@
+-					$updatedEntry->getSummary(),
+-					$justification
++					$justification,
++					$originalData,
++					$proposedData,
++					$unfinishedSession,
++					$entry->getContentRevision()
+@@ -2633,16 +2603,4 @@
+-			} catch (\Throwable $e) {
+-				// Notification failure shouldn't block the correction request
+-				\OCP\Log\logger('arbeitszeitcheck')->warning('Failed to send correction request notification', ['exception' => $e]);
+-			}
+-
+-			// Auto-approve when no assignable manager exists (same rule as absences)
+-			if (!$this->teamResolver->hasAssignableManagerForEmployee($userId)) {
+-				try {
+-					$updatedEntry = $this->correctionService->autoApprove($updatedEntry);
+-				} catch (\OCA\ArbeitszeitCheck\Exception\ConcurrentDecisionException $e) {
+-					// A split override that no longer applies after the proposed
+-					// times is a conflict, not a validation error (spec §9.7).
+-					return new JSONResponse($e->toHttpPayload(), Http::STATUS_CONFLICT);
+-				} catch (\InvalidArgumentException $e) {
+-					// autoApprove re-validates the proposal before applying; a
+-					// validation error is a client error, not a 500.
++			} catch (\OCA\ArbeitszeitCheck\Exception\ConcurrentDecisionException $e) {
++				return new JSONResponse($e->toHttpPayload(), Http::STATUS_CONFLICT);
++			} catch (\InvalidArgumentException $e) {
++				if ($e->getMessage() === 'MCP_CORRECTION_STALE') {
+@@ -2651,8 +2609,3 @@
+-						'error' => $e->getMessage(),
+-					], Http::STATUS_BAD_REQUEST);
+-				}
+-				$this->auditLogMapper->logAction($userId, 'time_entry_correction_auto_approved', 'time_entry', $updatedEntry->getId(), null, ['approved_by' => 'system'], 'system');
+-				try {
+-					$this->notificationService->notifyTimeEntryCorrectionApproved($userId, $updatedEntry->getSummary());
+-				} catch (\Throwable $e) {
+-					\OCP\Log\logger('arbeitszeitcheck')->warning('Failed to send auto-approval notification', ['exception' => $e]);
++						'error' => $this->l10n->t('This time entry was changed in the meantime. Reload it and submit the correction again.'),
++						'error_code' => 'CORRECTION_STALE',
++					], Http::STATUS_CONFLICT);
+@@ -2659,0 +2613,4 @@
++				return new JSONResponse(['success' => false, 'error' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
++			}
++			$updatedEntry = $correctionResult['entry'];
++			if ($correctionResult['autoApproved']) {

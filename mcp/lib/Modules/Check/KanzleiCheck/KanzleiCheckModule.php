@@ -9,15 +9,21 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\KanzleiCheck;
 
 use Closure;
+use OCA\Mcp\Mcp\Confirmation\PreviewsWrites;
+use OCA\Mcp\Mcp\Confirmation\RendersPlans;
+use OCA\Mcp\Mcp\Confirmation\WriteGate;
 use OCA\Mcp\Mcp\Tools\RestrictedModule;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolModule;
+use OCA\Mcp\Mcp\Tools\WriteTool;
+use OCA\Mcp\Modules\Check\KanzleiCheck\Presentation\KanzleiCheckPlanRenderer;
+use OCA\Mcp\Modules\Check\KanzleiCheck\Presentation\KanzleiCheckResult;
 use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Modules\Check\KanzleiCheck\Access\KanzleiCheckAccess;
 use Psr\Log\LoggerInterface;
 
-final class KanzleiCheckModule implements ToolModule, RestrictedModule {
+final class KanzleiCheckModule implements ToolModule, RestrictedModule, PreviewsWrites, RendersPlans {
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
@@ -59,10 +65,21 @@ final class KanzleiCheckModule implements ToolModule, RestrictedModule {
         if (!$tool instanceof Tool || $tool::definition()->name !== $name) {
             throw new \LogicException('Factory returned a different KanzleiCheck tool.');
         }
-        if ($tool::definition()->operation !== 'read') {
-            throw new \LogicException('KanzleiCheck only exposes read tools.');
+        if ($tool instanceof WriteTool && !WriteGate::confirmed($arguments)) {
+            return KanzleiCheckResult::structured(WriteGate::plan($this, $tool::definition()->toArray(), $arguments, $userId));
         }
 
         return $tool->execute($arguments, new ToolContext($userId));
+    }
+
+    public function preview(string $name, array $arguments, string $userId): array {
+        if (!isset($this->factories[$name])) throw new UnknownToolException();
+        $tool = ($this->factories[$name])();
+        if (!$tool instanceof WriteTool) throw new \LogicException('A KanzleiCheck read has no confirmation plan.');
+        return $tool->preview($arguments, new ToolContext($userId));
+    }
+
+    public function renderPlan(string $tool, array $plan): ?string {
+        return $tool === 'kanzleicheck_create_document_request' ? KanzleiCheckPlanRenderer::documentRequest($plan) : null;
     }
 }

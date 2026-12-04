@@ -34,6 +34,7 @@ final class TicketCheckModuleTest extends TestCase {
             'ticketcheck_list_tickets',
             'ticketcheck_list_ticket_activity',
             'ticketcheck_add_internal_note',
+            'ticketcheck_assign_ticket',
             'ticketcheck_create_ticket',
             'ticketcheck_create_customer_support_ticket',
         ], array_keys($definitions));

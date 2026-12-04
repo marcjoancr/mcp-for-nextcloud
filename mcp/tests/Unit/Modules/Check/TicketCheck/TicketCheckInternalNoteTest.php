@@ -21,8 +21,10 @@ use OCA\Mcp\Modules\Check\TicketCheck\Reading\TicketCheckReader;
 use OCA\Mcp\Modules\Check\TicketCheck\TicketCheckModule;
 use OCA\Mcp\Modules\Check\TicketCheck\TicketCheckToolCatalog;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\AddInternalNote;
+use OCA\Mcp\Modules\Check\TicketCheck\Tools\AssignTicket;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\CreateTicket;
 use OCA\Mcp\Modules\Check\TicketCheck\Writing\TicketCheckInternalNotes;
+use OCA\Mcp\Modules\Check\TicketCheck\Writing\TicketCheckAssignments;
 use OCA\Mcp\Modules\Check\TicketCheck\Writing\TicketCheckCreation;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\CreateCustomerSupportTicket;
 use OCA\Mcp\Modules\Check\TicketCheck\Writing\TicketCheckCustomerSupportTickets;
@@ -116,6 +118,24 @@ final class TicketCheckInternalNoteTest extends TestCase {
         self::assertTrue($result['items'][0]['contentTruncated']);
     }
 
+    public function testAssignmentChangedUnderTheNativeLockRequiresASecondConfirmation(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'ticketcheck_assign_ticket';
+        $arguments = ['ticketId' => 3, 'assigneeUid' => 'bob'];
+        $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
+        $native->assignedUnderLock = 'carol';
+        try {
+            $module->call($tool, $arguments + [
+                'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+            ], 'alice');
+            self::fail('Assignment changed after the plan was read.');
+        } catch (\OCA\Mcp\Mcp\Confirmation\PlanChanged $change) {
+            self::assertSame('carol', $change->plan['target']['currentAssigneeUid']);
+            self::assertSame([], $native->assignments);
+            self::assertSame(0, $native->assignmentEmails);
+        }
+    }
+
     public function testConfirmedNoteUsesNativeInternalOnlyPathAndIsIdempotent(): void {
         [$module, $native] = $this->fixture();
         $tool = 'ticketcheck_add_internal_note';
@@ -128,10 +148,14 @@ final class TicketCheckInternalNoteTest extends TestCase {
             'workspaceId' => 9, 'companyId' => 42, 'title' => 'Support',
             'description' => 'A sufficiently detailed ticket description.', 'priority' => 'normal',
         ], 'alice')['structuredContent'];
+        $assignmentPlan = $module->call('ticketcheck_assign_ticket', [
+            'ticketId' => 3, 'assigneeUid' => 'bob',
+        ], 'alice')['structuredContent'];
         $this->assertEveryWriteToolHasAReadablePlan($module, [
             $tool => $plan,
             'ticketcheck_create_ticket' => $createPlan,
             'ticketcheck_create_customer_support_ticket' => $crossPlan,
+            'ticketcheck_assign_ticket' => $assignmentPlan,
         ]);
 
         self::assertSame([
@@ -160,6 +184,32 @@ final class TicketCheckInternalNoteTest extends TestCase {
         $retry = $module->call($tool, $confirmed, 'alice')['structuredContent'];
         self::assertTrue($retry['operation']['replayed']);
         self::assertCount(1, $native->writes);
+    }
+
+    public function testTicketAssignmentShowsNativeNotificationsAndReplaysWithoutRepeatingThem(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'ticketcheck_assign_ticket';
+        $arguments = ['ticketId' => 3, 'assigneeUid' => 'bob'];
+        $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
+        self::assertSame([], $native->assignments);
+        self::assertStringContainsString('TicketCheck may send an assignment email', $module->renderPlan($tool, $plan));
+        self::assertSame('bob', $plan['assignment']['assigneeUid']);
+
+        $confirmed = $arguments + [
+            'confirm' => true,
+            'plan_state' => $plan['plan_state'],
+            'operation_id' => $plan['operation_id'],
+        ];
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertSame(['ticketId' => 7, 'number' => 'TC-00007', 'assigneeUid' => 'bob', 'status' => 'IN_PROGRESS'], $result['ticket']);
+        self::assertSame([[7, 'bob']], $native->assignments);
+        self::assertSame(1, $native->assignmentEmails);
+        self::assertSame(['ticket_id' => 7], $result['operation']['resource_refs']);
+
+        $retry = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertTrue($retry['operation']['replayed']);
+        self::assertCount(1, $native->assignments);
+        self::assertSame(1, $native->assignmentEmails);
     }
 
     public function testChangedSurvivingTicketRequiresAChangedPlan(): void {
@@ -243,11 +293,13 @@ final class TicketCheckInternalNoteTest extends TestCase {
         $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
         $writes = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
         $notes = new TicketCheckInternalNotes($access, $services);
+        $assignments = new TicketCheckAssignments($states, $journal, $access, $services, static fn (): bool => true);
         $factories = [];
         foreach (TicketCheckToolCatalog::classes() as $toolClass) {
             $factories[$toolClass::definition()->name] = match ($toolClass::definition()->name) {
                 'ticketcheck_list_tickets' => static fn (): Tool => new $toolClass($reader),
                 'ticketcheck_add_internal_note' => static fn (): Tool => new $toolClass($writes, $notes),
+                'ticketcheck_assign_ticket' => static fn (): Tool => new $toolClass($assignments),
                 'ticketcheck_list_ticket_activity' => static fn (): Tool => new $toolClass($reader),
                 'ticketcheck_create_ticket' => static fn (): Tool => new $toolClass($writes, new TicketCheckCreation($access, $services)),
                 'ticketcheck_create_customer_support_ticket' => static fn (): Tool => new $toolClass($writes,
@@ -267,6 +319,9 @@ final class TicketNoteNativeFixture {
     public string $activityContent = 'Visible reply';
     public array $inTransaction = [];
     public int $publicNotifications = 0;
+    public array $assignments = [];
+    public int $assignmentEmails = 0;
+    public ?string $assignedUnderLock = null;
     public int $activeTicketId = 7;
     public int $commentTicketId = 7;
     public bool $canCreateInternal = true;
@@ -287,6 +342,7 @@ final class TicketNoteNativeFixture {
             public function canCreateInternalNotes(): bool { return $this->owner->canCreateInternal; }
             public function canViewTicketWithProjectAccess(object $ticket): bool { return $this->owner->canViewTicket; }
             public function canCommentOnTicket(object $ticket): bool { return $this->owner->canComment; }
+            public function canEditTicket(object $ticket): bool { return true; }
         };
         $this->tickets = new class {
             public function find(int $ticketId): object { return new TicketNoteFakeTicket($ticketId); }
@@ -325,6 +381,13 @@ final class TicketNoteNativeFixture {
                 }
                 return new TicketNoteFakeComment(501, $ticketId, $isInternal);
             }
+            public function assignTicket(int $ticketId, ?string $userId, ?callable $assertAuthorized = null): object {
+                $ticket = new TicketNoteFakeTicket($ticketId, $this->owner->assignedUnderLock);
+                $assertAuthorized?->__invoke($ticket);
+                $this->owner->assignments[] = [$ticketId, $userId];
+                $this->owner->assignmentEmails++;
+                return $ticket;
+            }
         };
     }
 
@@ -334,6 +397,9 @@ final class TicketNoteNativeFixture {
             'OCA\\Ticketcheck\\Db\\TicketMapper' => $this->tickets,
             'OCA\\Ticketcheck\\Db\\CommentMapper' => $this->comments,
             'OCA\\Ticketcheck\\Service\\TicketService' => $this->service,
+            'OCA\\Ticketcheck\\Service\\UserValidationService' => new class {
+                public function validateUserForAssignment(string $uid, int $projectId): array { return ['valid' => $uid === 'bob', 'reason' => 'not assignable']; }
+            },
             'OCA\\Ticketcheck\\Db\\HelpdeskCustomerMapper' => new class {
                 public function find(int $id): object { return new TicketNoteFakeCustomer($id); }
             },
@@ -360,11 +426,14 @@ final class TicketNoteNativeFixture {
 }
 
 final class TicketNoteFakeTicket {
-    public function __construct(private int $id) {}
+    public function __construct(private int $id, private ?string $assignedTo = null) {}
     public function getId(): int { return $this->id; }
     public function getTicketNumber(): string { return 'TC-' . str_pad((string)$this->id, 5, '0', STR_PAD_LEFT); }
     public function getTitle(): string { return 'Access request'; }
     public function getCustomerId(): int { return 31; }
+    public function getProjectId(): int { return 5; }
+    public function getAssignedTo(): ?string { return $this->assignedTo; }
+    public function getStatus(): string { return 'IN_PROGRESS'; }
 }
 
 final class TicketNoteFakeCustomer {

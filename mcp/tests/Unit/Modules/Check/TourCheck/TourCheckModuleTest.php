@@ -47,7 +47,7 @@ final class TourCheckModuleTest extends TestCase {
             'completedAt' => null,
         ]], $result);
         self::assertSame(['assertAppAccess', ['getVisible', 12]], $native->calls);
-        self::assertSame(['OCA\\TourCheck\\Service\\AccessControlService', 'OCA\\TourCheck\\Service\\RoundService'], $native->resolvedClasses);
+        self::assertSame(['OCA\TourCheck\Service\AccessControlService', 'OCA\TourCheck\Service\RoundService'], $native->resolvedClasses);
     }
 
     public function testSessionIdentityMismatchDoesNotResolveOrReadNativeRound(): void {
@@ -72,7 +72,7 @@ final class TourCheckModuleTest extends TestCase {
 
     public function testToolIsAppQualifiedAndDefaultDenied(): void {
         [$module] = $this->fixture();
-        self::assertSame(['tourcheck_read_round_summary', 'tourcheck_prepare_incident'], array_column($module->definitions(), 'name'));
+        self::assertSame(['tourcheck_read_round_summary', 'tourcheck_prepare_incident', 'tourcheck_create_incident'], array_column($module->definitions(), 'name'));
         $definition = $module->definitions()[0];
         self::assertSame('tourcheck', $definition['module']);
         self::assertSame('tourcheck', $definition['app']);
@@ -100,7 +100,9 @@ final class TourCheckModuleTest extends TestCase {
         $reader = new TourCheckReader($access, $services);
         $factories = [];
         foreach (TourCheckToolCatalog::classes() as $toolClass) {
-            $factories[$toolClass::definition()->name] = static fn () => new $toolClass($reader);
+            $factories[$toolClass::definition()->name] = $toolClass === \OCA\Mcp\Modules\Check\TourCheck\Tools\CreateIncident::class
+				? static fn () => throw new \LogicException('Incident creation is covered by its dedicated writer tests.')
+				: static fn () => new $toolClass($reader);
         }
         return [new TourCheckModule($factories, $access), $native];
     }
@@ -135,9 +137,9 @@ final class TourCheckTestServices {
     public function resolve(string $class): object {
         $this->resolvedClasses[] = $class;
         return match ($class) {
-            'OCA\\TourCheck\\Service\\AccessControlService' => $this->access,
-            'OCA\\TourCheck\\Service\\RoundService' => $this->rounds,
-            'OCA\\TourCheck\\Service\\SiteService' => new class($this) {
+            'OCA\TourCheck\Service\AccessControlService' => $this->access,
+            'OCA\TourCheck\Service\RoundService' => $this->rounds,
+            'OCA\TourCheck\Service\SiteService' => new class($this) {
                 public function __construct(private TourCheckTestServices $owner) {}
                 public function getVisible(int $siteId): object {
                     $this->owner->calls[] = ['getSiteVisible', $siteId];

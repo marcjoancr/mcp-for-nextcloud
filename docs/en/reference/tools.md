@@ -78,24 +78,25 @@ native access again when a tool is called.
 | App and version | Reads | Confirmed writes |
 | --- | --- | --- |
 | AudioCheck 1.3.15 | List your personal playlists and search audio files within your Files scope. | Create or rename a personal playlist and add an accessible track. |
-| BookingCheck 0.10.5 | List upcoming events and availability. Administrators with the waitlist feature can list entries and expiry dates for one target. | Create an unlisted offering draft.
+| BookingCheck 0.10.5 | List upcoming events and availability. Administrators with the waitlist feature can list entries and expiry dates for one target. | Create an unlisted offering draft. Waitlist administrators can decline an entry and may trigger reallocation and the native notification queue.
 | BudgetCheck 1.6.1 | List accessible workspaces, page through transactions for a period of up to one year, and read monthly household totals, forecasts and project workspace summaries. | Create a monthly target as a manager. Record or correct transactions within the native workspace role and version checks. |
-| CareCheck 0.4.3 | Read aggregate counts for daily route coverage within the dispatcher’s native scope. Prepare a task catalogue entry for review. | |
+| CareCheck 0.4.3 | Read aggregate counts for daily route coverage within the dispatcher’s native scope. Prepare a task catalogue entry for review. | Staff can add an active entry to the shared task catalogue. |
 | ContractCheck 1.0.4 | List visible contracts, read computed deadlines, list accessible documents, and prepare a review task. | Create a restricted fixed-term draft, update a visible contract, or link a file with native access to both resources. |
+| DefectCheck 1.0.2 | List and read published forms as a native app administrator. Read a linked ticket within TicketCheck helpdesk permissions. | Submit a report without contact fields, locations or attachments. Submission requires the native TicketCheck defect intake facade. |
 | DutyCheck 0.3.16 | Read your published or closed shifts for a date range of up to 90 days. Planners can list open draft periods, employees and locations. | Add a shift to an open draft period within your planning scope.
-| ExpenseCheck 1.0.3 | Page through your own claims and list your receipt and claim line metadata. | Create your own standard expense claim draft with a title and currency. |
-| HealthCheck 1.4.5 (logcheck) | Read alert readiness and watcher status with both native HealthCheck entitlement and MCP log access. | |
+| ExpenseCheck 1.0.3 | Page through your own claims and list your receipt and claim line metadata. | Create your own standard expense claim draft with a title and currency. File your inbox receipt on an exact line of your editable claim. |
+| HealthCheck 1.4.5 (logcheck) | Read alert readiness, watcher status and accumulated alert fingerprints with native entitlement and MCP log access. | Mute an exact fingerprint for up to 24 hours with the [native HealthCheck companion](https://github.com/marcjoancr/mcp-for-nextcloud/tree/main/native/logcheck-timed-mutes). |
 | HomeCheck 1.1.5 | Read summaries and tiles in your own navigation layout. | Reorder the tiles in your saved layout.
 | InventoryCheck 1.6.0 | List visible locations, items and stock balances. | Adjust stock, post a receipt or issue, transfer stock and record issues against authorised projects or work orders. |
-| KanzleiCheck 0.2.0 | List recent document request statuses and deadlines for one organisation. Staff need a native responsibility assignment. Prepare a document request for an accessible organisation. | |
-| MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary, its checklist and photo metadata. | Create a corrective work order draft with the native office role. Record an assigned checklist result within the native execution scope. |
+| KanzleiCheck 0.2.0 | List recent document request statuses and deadlines for one organisation. Staff need a native responsibility assignment. Prepare a document request for an accessible organisation. | Create an open request with its items. The native app publishes it to the organisation and may send configured reminders. |
+| MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary, its checklist and photo metadata. | Create a corrective work order draft with the native office role. Record an assigned checklist result or attach a JPEG, PNG or WebP from your Files scope to the assigned order. |
 | NachweisCheck 0.4.3 | Read a visible grant project, its work packages, deadlines, active financing positions and dossier readiness. | Record your time on a bookable work package or an ordinary receipt split across active financing positions.
 | ProjectCheck 2.0.108 | Search projects, read a project and its authorized budget totals, and page through your time entries. | Create a project, change its status or record your time under native project permissions. ProjectCheck sets the rate. |
 | SnackCheck 1.2.0 | List your recent self-recorded consumption and look up available items and prices at the default site. | Record your own consumption at the default site in the open period. The confirmation shows the item, quantity, and charge. |
 | SurveyCheck 1.0.3 | Read aggregate results from an archived survey with native owner access and suppression of small response groups. | Create a confidential, owner-only survey draft.
-| TicketCheck 2.7.0 | Page through standard helpdesk tickets and their non-internal comment activity as an agent or administrator. | Create a standard ticket or a ticket for a linked CRM customer, or add an internal note. These writes suppress customer notifications. |
-| TourCheck 0.1.7 | Read a round summary for a site visible to the caller, including schedule and status. Prepare an incident report for an authorised site or round. | |
-| WorkTimeCheck 1.13.1 (arbeitszeitcheck) | Page through your own time entries and absences. Compare your approved absences with your DutyCheck shifts. | Submit your own manual time entry to an assigned manager’s native approval queue when manual capture and manager approval are enabled. The manager decision controls approval and paid-break allocation. |
+| TicketCheck 2.7.0 | Page through standard helpdesk tickets and their non-internal comment activity as an agent or administrator. | Create a standard ticket or a ticket for a linked CRM customer, or add an internal note. Assign a ticket to an eligible user and let TicketCheck send its assignment notifications. |
+| TourCheck 0.1.7 | Read a round summary for a site visible to the caller, including schedule and status. Prepare an incident report for an authorised site or round. | Open an incident. The native app records it in its compliance journal, runs configured Flow rules and may notify supervisors for critical severity. |
+| WorkTimeCheck 1.13.1 (arbeitszeitcheck) | Page through your own time entries and absences. Compare your approved absences with your DutyCheck shifts. | Submit your own manual time entry to an assigned manager’s native approval queue when manual capture and manager approval are enabled. Request your own absence. The native app chooses the approval route and sends its configured notifications. The native WorkTimeCheck correction companion adds requests for corrections to your own entries. |
 
 The cross-module tools require the native app and MCP prerequisites on each
 side. InventoryCheck stores a native movement reference against the exact
@@ -109,16 +110,25 @@ reviewing its confirmation plan, reuse the same `operation_id` and `plan_state`
 if the response is lost. This retrieves the same native task when Nextcloud
 can verify it. A shared task calendar requires `confirm_shared: true`.
 
-CareCheck, KanzleiCheck and TourCheck preparation returns data the user can
-review in the conversation. These tools leave submission to the native app.
+CareCheck, KanzleiCheck and TourCheck preparation returns proposed data for
+review. Creating the native record is a separate confirmed operation.
 
-DefectCheck reports become TicketCheck tickets visible to users with the native
-helpdesk role. The published TicketCheck 2.7.0 package lacks the public report
-facade and DefectCheck 1.0.2 returns HTTP 503 with that package. The isolated
-test with the source revisions below accepted an anonymous submission and
-returned the same report reference on retry, producing one TicketCheck ticket.
+A DefectCheck submission uses the published form's slug and schema version.
+The result includes the report ID and reference. Use the report ID to look up
+its ticket with both native app permissions and both MCP grants. The read
+returns the ticket number and status. TicketCheck 2.7.0 from the Nextcloud
+App Store lacks the native defect intake facade required for submission.
 [DefectCheck source](https://github.com/aSoftwareByDesignRepository/nextcloud-defectcheck/tree/8e33ab04443850616dd29e01ab9ebe0bbf7bf9ef)
 and [TicketCheck source](https://github.com/aSoftwareByDesignRepository/nextcloud-ticketcheck/tree/e033ad895d2b4a419642b0a1f2c17f88a3b202aa).
+
+HealthCheck evaluates expiry while filtering each new match. Existing
+notifications already queued retain their prior delivery rules. The fingerprint
+read returns hashes and counts without exposing sample log messages.
+
+The WorkTimeCheck companion shares correction persistence and approval with
+the app's web endpoint. The MCP correction applies to your own entries without
+ProjectCheck links. The new absence and correction tools apply the native
+mobile license and user-seat checks for Basic authentication.
 
 Check write confirmations include the
 `plan_state` and `operation_id` returned by preview. Repeat the same
