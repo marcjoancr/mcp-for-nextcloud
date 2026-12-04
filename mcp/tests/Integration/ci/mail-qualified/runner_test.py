@@ -294,7 +294,8 @@ class RunnerTest(unittest.TestCase):
                     if failure == 'abi' and '-r' in args:raise RuntimeError('Wrong PHP ABI')
                     return b''
                 f.call, f.docker = Mock(side_effect=call), Mock(side_effect=docker)
-                pin = {'url': 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/php85-tokenizer-8.5.12-r0.apk', 'sha256': ('0' * 64 if failure == 'hash' else hashlib.sha256(payload).hexdigest())}
+                pin = dict(run.PROFILE['testRuntime']['tokenizer'])
+                pin['sha256'] = '0' * 64 if failure == 'hash' else hashlib.sha256(payload).hexdigest()
                 with patch.dict(run.PROFILE, testRuntime={'phpVersion': '8.5.12', 'tokenizer': pin}), contextlib.redirect_stdout(io.StringIO()):
                     if failure:
                         with self.assertRaises(RuntimeError):f.prepare_test_runtime()
