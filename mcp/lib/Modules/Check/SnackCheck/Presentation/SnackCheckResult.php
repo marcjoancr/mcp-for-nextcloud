@@ -29,4 +29,13 @@ final class SnackCheckResult {
 				: null,
 		];
 	}
+
+	public static function catalogItem(array $row): array {
+		return [
+			'id' => (int)$row['id'],
+			'name' => (string)$row['name'],
+			'unitPriceCents' => (int)$row['price_cents'],
+			'currency' => (string)$row['currency'],
+		];
+	}
 }

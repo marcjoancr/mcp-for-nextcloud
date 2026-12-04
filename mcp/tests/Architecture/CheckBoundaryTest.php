@@ -33,6 +33,20 @@ final class CheckBoundaryTest extends TestCase {
     }
 
     public function testCheckToolOperationsDenyByDefaultAndUseTheirNativeAppIds(): void {
+        $prerequisites = [];
+        foreach (CheckModuleCatalog::MODULES as $module) {
+            $catalog = substr($module, 0, -strlen('Module')) . 'ToolCatalog';
+            foreach ($catalog::definitions() as $definition) {
+                foreach ($definition['grantAllOf'] ?? [] as $targetModule => $operations) {
+                    foreach ($operations as $operation) {
+                        $prerequisites[$targetModule][] = $operation;
+                        self::assertContains($operation, GrantPolicy::CATALOG[$targetModule]);
+                        self::assertFalse(GrantPolicy::defaultGranted($targetModule, $operation));
+                    }
+                }
+            }
+        }
+
         foreach (CheckModuleCatalog::MODULES as $module) {
             $catalog = substr($module, 0, -strlen('Module')) . 'ToolCatalog';
             $definitions = $catalog::definitions();
@@ -46,7 +60,7 @@ final class CheckBoundaryTest extends TestCase {
             self::assertArrayHasKey($moduleId, GrantPolicy::CATALOG);
             self::assertEqualsCanonicalizing(
                 GrantPolicy::CATALOG[$moduleId],
-                array_values(array_unique(array_column($definitions, 'operation'))),
+                array_values(array_unique([...array_column($definitions, 'operation'), ...($prerequisites[$moduleId] ?? [])])),
                 $moduleId,
             );
             foreach ($definitions as $definition) {

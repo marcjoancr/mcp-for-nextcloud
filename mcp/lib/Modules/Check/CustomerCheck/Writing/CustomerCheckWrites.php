@@ -25,6 +25,7 @@ final class CustomerCheckWrites {
         private CustomerCheckAccess $access,
         private CustomerCheckNativeServices $services,
         private CustomerCheckWriteTargets $targets,
+        private CustomerCheckProjectCustomerLink $projectCustomerLink,
     ) {}
 
     public function planCreateCompany(array $args, string $uid, bool $lock): array {
@@ -165,6 +166,59 @@ final class CustomerCheckWrites {
             }
             $activity = $this->services->activities()->setDone($before['id'], true, $uid, self::revision($before));
             return ['activity' => CustomerCheckRecords::project('activity', $activity)];
+        });
+    }
+
+    public function planLinkProjectCheckCustomer(array $args, string $uid, bool $lock): array {
+        return $this->plan($args, $uid, $lock, function (?object $company) use ($args, $uid): array {
+            if ($company === null) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            $existingId = (int)($company->getPcCustomerId() ?? 0);
+            $targetId = $args['existingPcCustomerId'];
+            if ($existingId > 0 && $existingId !== $targetId) {
+                throw new ToolFailure(Translator::t('This CustomerCheck company is already linked to a different ProjectCheck customer.'));
+            }
+            $this->projectCustomerLink->assertVisible($company, $uid, $targetId);
+            $before = CustomerCheckRecords::project('company', $company);
+            $before['existingPcCustomerId'] = $existingId > 0 ? $existingId : null;
+            return [$before, ['existingPcCustomerId' => $targetId]];
+        });
+    }
+
+    public function linkProjectCheckCustomer(array $plan, string $uid): array {
+        return CustomerCheckErrors::run(function () use ($plan, $uid): array {
+            $this->projectCustomerLink->assertAvailable($uid);
+            $companyId = $plan['company']['id'];
+            $targetId = $plan['after']['existingPcCustomerId'];
+            $result = $this->services->siblingWrites()->createOrLinkPcCustomer(
+                $companyId,
+                $uid,
+                $targetId,
+                $plan['before']['updatedAt'],
+                null,
+            );
+            if (($result['created'] ?? true) !== false || (int)($result['pcCustomerId'] ?? 0) !== $targetId) {
+                throw new ToolFailure(Translator::t('CustomerCheck did not preserve the requested ProjectCheck customer link.'));
+            }
+            return [
+                'company' => CustomerCheckRecords::project('company', $result['company']),
+                'projectcheckCustomerId' => $targetId,
+                'created' => false,
+            ];
+        });
+    }
+
+    /** Recheck the foreign actor scope on journal replay without repeating the CRM write. */
+    public function verifyProjectCheckCustomerLink(array $args, string $uid): void {
+        CustomerCheckErrors::run(function () use ($args, $uid): void {
+            $workspaceId = $args['workspaceId'];
+            $company = $this->access->company($workspaceId, $args['companyId']);
+            $linkedId = (int)($company->getPcCustomerId() ?? 0);
+            if ($linkedId !== $args['existingPcCustomerId']) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            $this->projectCustomerLink->assertVisible($company, $uid, $linkedId);
         });
     }
 

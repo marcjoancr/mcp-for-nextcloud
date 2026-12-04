@@ -42,6 +42,7 @@ final class CustomerCheckWriteCoordinator {
      * @param Closure(array, string, bool):array $snapshot
      * @param Closure(array, string):array $apply
      * @param Closure(array, array, string):array $afterWrite
+     * @param Closure(array, string):void|null $authorizationRecheck
      */
     public function execute(
         ToolDefinition $tool,
@@ -50,6 +51,7 @@ final class CustomerCheckWriteCoordinator {
         Closure $snapshot,
         Closure $apply,
         Closure $afterWrite,
+        ?Closure $authorizationRecheck = null,
     ): array {
         $name = $tool->name;
         $definition = $tool->toArray();
@@ -57,7 +59,7 @@ final class CustomerCheckWriteCoordinator {
         $this->assertGrant($definition, $userId);
         $workspaceId = $arguments['workspaceId'];
         $this->access->verifyReceipt($userId, $workspaceId, $arguments['companyId'] ?? null);
-        $result = $this->journal->execute($name, $userId, $arguments, function () use ($name, $definition, $arguments, $userId, $snapshot, $apply, $afterWrite): array {
+        $result = $this->journal->execute($name, $userId, $arguments, function () use ($name, $definition, $arguments, $userId, $snapshot, $apply, $afterWrite, $authorizationRecheck): array {
             $plan = [];
             $result = $this->journal->atomicLocal($this->db, function () use ($name, $definition, $arguments, $userId, $snapshot, $apply, &$plan): array {
                 $this->assertGrant($definition, $userId);
@@ -78,11 +80,13 @@ final class CustomerCheckWriteCoordinator {
                     'customercheck_contact_id' => $result['contact']['id'] ?? null,
                     'customercheck_deal_id' => $result['deal']['id'] ?? null,
                     'customercheck_activity_id' => $result['activity']['id'] ?? null,
+                    'customercheck_projectcheck_customer_id' => $result['projectcheckCustomerId'] ?? null,
                 ], static fn (?int $id): bool => $id !== null));
                 return $result;
-            }, function () use ($definition, $arguments, $userId): void {
+            }, function () use ($definition, $arguments, $userId, $authorizationRecheck): void {
                 $this->assertGrant($definition, $userId);
                 $this->access->verifyReceipt($userId, $arguments['workspaceId'], $arguments['companyId'] ?? null);
+                $authorizationRecheck?->__invoke($arguments, $userId);
             });
 
             $result += $afterWrite($plan, $result, $userId);
@@ -94,6 +98,15 @@ final class CustomerCheckWriteCoordinator {
             return $result;
         });
 
+        if (($result['operation']['replayed'] ?? false)
+            && ($result['operation']['state'] ?? null) === 'succeeded'
+            && $authorizationRecheck !== null
+        ) {
+            $this->assertGrant($definition, $userId);
+            $this->access->verifyReceipt($userId, $workspaceId, $arguments['companyId'] ?? null);
+            $authorizationRecheck($arguments, $userId);
+        }
+
         if (isset($result['operation']['operation_id'])) {
             $refs = $this->journal->privateResources($userId, $result['operation']['operation_id']);
             $companyId = $refs['customercheck_company_id'] ?? $arguments['companyId'] ?? null;
@@ -104,6 +117,7 @@ final class CustomerCheckWriteCoordinator {
                 'contact_id' => $refs['customercheck_contact_id'] ?? null,
                 'deal_id' => $refs['customercheck_deal_id'] ?? null,
                 'activity_id' => $refs['customercheck_activity_id'] ?? null,
+                'projectcheck_customer_id' => $refs['customercheck_projectcheck_customer_id'] ?? null,
             ], static fn (mixed $id): bool => is_int($id) && $id > 0);
         }
 

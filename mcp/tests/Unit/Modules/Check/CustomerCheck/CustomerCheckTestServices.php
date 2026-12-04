@@ -11,6 +11,12 @@ use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
 
 final class CustomerCheckTestServices {
     public int $creates = 0;
+    public int $links = 0;
+    public int $projectChecks = 0;
+    public bool $projectAllowed = true;
+    public bool $projectAppAllowed = true;
+    public bool $revokeProjectAppAfterLink = false;
+    public string $projectVersion = '2.0.108';
     public CustomerCheckTestEntity $company;
 
     public function __construct(private bool $allowed, private string $role) {
@@ -53,6 +59,34 @@ final class CustomerCheckTestServices {
         $this->creates++;
         return new CustomerCheckTestEntity(['id' => 22, 'updatedAt' => new \DateTime('2026-12-03T11:00:00Z')] + $data);
     }
+
+    public function projectWriteAvailable(): bool {
+        return true;
+    }
+
+    public function createOrLinkPcCustomer(int $companyId, string $actorUid, ?int $existingPcCustomerId, ?string $updatedAtPrecondition, ?string $idempotencyKey = null): array {
+        if ($companyId !== 10 || $actorUid !== 'alice' || $existingPcCustomerId !== 31 || $updatedAtPrecondition !== '2026-12-03T11:00:00+00:00' || $idempotencyKey !== null) {
+            throw new \RuntimeException('Unexpected ProjectCheck link request.');
+        }
+        $this->links++;
+        $this->company->fields['pcCustomerId'] = 31;
+        if ($this->revokeProjectAppAfterLink) {
+            $this->projectAppAllowed = false;
+        }
+        return ['company' => $this->company, 'pcCustomerId' => 31, 'created' => false];
+    }
+
+    public function ensureLink(object $request): object {
+        $this->projectChecks++;
+        $allowed = $this->projectAllowed
+            && ($request->actorUid ?? null) === 'alice'
+            && ($request->crmCompanyId ?? null) === 10
+            && ($request->existingPcCustomerId ?? null) === 31;
+        return (object)[
+            'ok' => $allowed,
+            'data' => $allowed ? ['pcCustomerId' => 31, 'created' => false] : null,
+        ];
+    }
 }
 
 final class CustomerCheckTestEntity {
@@ -64,6 +98,7 @@ final class CustomerCheckTestEntity {
 
     public function __call(string $method, array $arguments): mixed {
         return $this->fields[lcfirst(substr($method, 3))] ?? match ($method) {
+            'getSlug' => 'visible-company',
             'getUpdatedAt' => new \DateTime('2026-12-03T11:00:00Z'),
             default => null,
         };

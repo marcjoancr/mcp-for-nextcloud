@@ -9,12 +9,13 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\TicketCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
+use OCA\Mcp\Modules\Check\TicketCheck\Tools\AddInternalNote;
 use OCA\Mcp\Modules\Check\TicketCheck\Tools\ListTickets;
 
 final class TicketCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListTickets::class];
+        return [ListTickets::class, AddInternalNote::class];
     }
 
     /** @return array<string, array<string, mixed>> */

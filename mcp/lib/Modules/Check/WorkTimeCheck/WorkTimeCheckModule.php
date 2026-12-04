@@ -9,15 +9,21 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\WorkTimeCheck;
 
 use Closure;
+use OCA\Mcp\Mcp\Confirmation\PreviewsWrites;
+use OCA\Mcp\Mcp\Confirmation\RendersPlans;
+use OCA\Mcp\Mcp\Confirmation\WriteGate;
 use OCA\Mcp\Mcp\Tools\RestrictedModule;
+use OCA\Mcp\Mcp\Tools\Results\ToolResult;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolModule;
+use OCA\Mcp\Mcp\Tools\WriteTool;
 use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Modules\Check\WorkTimeCheck\Access\WorkTimeCheckAccess;
+use OCA\Mcp\Modules\Check\WorkTimeCheck\Presentation\WorkTimeCheckPlanRenderer;
 use Psr\Log\LoggerInterface;
 
-final class WorkTimeCheckModule implements ToolModule, RestrictedModule {
+final class WorkTimeCheckModule implements ToolModule, PreviewsWrites, RendersPlans, RestrictedModule {
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
@@ -43,13 +49,39 @@ final class WorkTimeCheckModule implements ToolModule, RestrictedModule {
     }
 
     public function call(string $name, array $arguments, string $userId): array {
+        $tool = $this->resolve($name);
+        if ($tool instanceof WriteTool && !WriteGate::confirmed($arguments)) {
+            $plan = WriteGate::plan($this, $tool::definition()->toArray(), $arguments, $userId);
+            return ToolResult::json($plan) + ['structuredContent' => $plan];
+        }
+        return $tool->execute($arguments, new ToolContext($userId));
+    }
+
+    public function preview(string $name, array $arguments, string $userId): array {
+        $tool = $this->resolve($name);
+        if (!$tool instanceof WriteTool) {
+            throw new \LogicException('A WorkTimeCheck read has no confirmation plan.');
+        }
+        return $tool->preview($arguments, new ToolContext($userId));
+    }
+
+    public function renderPlan(string $tool, array $plan): ?string {
+        return $tool === 'worktimecheck_request_own_manual_entry'
+            ? WorkTimeCheckPlanRenderer::manualEntry($plan) : null;
+    }
+
+    private function resolve(string $name): Tool {
         if (!isset($this->factories[$name])) {
             throw new UnknownToolException();
         }
         $tool = ($this->factories[$name])();
-        if (!$tool instanceof Tool || $tool::definition()->name !== $name || $tool::definition()->operation !== 'read') {
+        if (!$tool instanceof Tool || $tool::definition()->name !== $name) {
             throw new \LogicException('Factory returned a different WorkTimeCheck tool.');
         }
-        return $tool->execute($arguments, new ToolContext($userId));
+        $isWrite = WriteGate::isWrite($tool::definition()->toArray());
+        if ($isWrite !== ($tool instanceof WriteTool)) {
+            throw new \LogicException('WorkTimeCheck writes must implement WriteTool.');
+        }
+        return $tool;
     }
 }

@@ -14,9 +14,21 @@ use Closure;
 final class CustomerCheckNativeServices {
     public const APP = 'customercheck';
     public const VERSION = '1.6.193';
+    public const PROJECTCHECK_APP = 'projectcheck';
+    public const PROJECTCHECK_VERSION = '2.0.108';
+    public const PROJECTCHECK_WRITE_FACADE = 'OCA\\ProjectCheck\\Public\\CrmCustomerWriteFacade';
+    public const PROJECTCHECK_WRITE_REQUEST = 'OCA\\ProjectCheck\\Public\\CrmCustomerWriteRequest';
 
-    /** @param Closure(string):object $resolve */
-    public function __construct(private Closure $resolve) {}
+    /**
+     * @param Closure(string):object $resolve
+     * @param Closure(string):object|null $resolvePublic
+     * @param Closure(array):object|null $projectCustomerRequestFactory test seam for the optional sibling DTO
+     */
+    public function __construct(
+        private Closure $resolve,
+        private ?Closure $resolvePublic = null,
+        private ?Closure $projectCustomerRequestFactory = null,
+    ) {}
 
     public function accessControl(): object {
         return ($this->resolve)('OCA\\CustomerCheck\\Service\\AccessControlService');
@@ -60,6 +72,23 @@ final class CustomerCheckNativeServices {
 
     public function siblingWrites(): object {
         return ($this->resolve)('OCA\\CustomerCheck\\Service\\SiblingCustomerWriteService');
+    }
+
+    public function projectCustomerWriteFacade(): object {
+        return $this->resolvePublic !== null
+            ? ($this->resolvePublic)(self::PROJECTCHECK_WRITE_FACADE)
+            : \OCP\Server::get(self::PROJECTCHECK_WRITE_FACADE);
+    }
+
+    public function projectCustomerWriteRequest(array $data): object {
+        if ($this->projectCustomerRequestFactory !== null) {
+            return ($this->projectCustomerRequestFactory)($data);
+        }
+        if (!class_exists(self::PROJECTCHECK_WRITE_REQUEST)) {
+            throw new \LogicException('The ProjectCheck customer write request DTO is unavailable.');
+        }
+        $requestClass = self::PROJECTCHECK_WRITE_REQUEST;
+        return $requestClass::fromArray($data);
     }
 
     public function mailReview(): object {

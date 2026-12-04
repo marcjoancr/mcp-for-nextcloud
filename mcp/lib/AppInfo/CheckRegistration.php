@@ -49,6 +49,11 @@ final class CheckRegistration {
             static fn (ContainerInterface $c) => new CustomerCheck\Integration\CustomerCheckNativeServices(
                 static fn (string $service): object => $c->get($service),
             ));
+        $context->registerService(CustomerCheck\Writing\CustomerCheckProjectCustomerLink::class,
+            static fn (ContainerInterface $c) => new CustomerCheck\Writing\CustomerCheckProjectCustomerLink(
+                $c->get(CustomerCheck\Integration\CustomerCheckNativeServices::class),
+                $c->get(ProjectCheck\Access\ProjectCheckAccess::class)->permits(...),
+            ));
         $context->registerService(CustomerCheck\Execution\CustomerCheckWriteCoordinator::class, static function (ContainerInterface $c): CustomerCheck\Execution\CustomerCheckWriteCoordinator {
             $grants = $c->get(CheckWriteGrants::class);
             return new CustomerCheck\Execution\CustomerCheckWriteCoordinator(
@@ -76,6 +81,7 @@ final class CheckRegistration {
                 'customercheck_change_deal_stage' => static fn () => $c->get(CustomerCheck\Tools\ChangeDealStage::class),
                 'customercheck_create_activity' => static fn () => $c->get(CustomerCheck\Tools\CreateActivity::class),
                 'customercheck_complete_activity' => static fn () => $c->get(CustomerCheck\Tools\CompleteActivity::class),
+                'customercheck_link_projectcheck_customer' => static fn () => $c->get(CustomerCheck\Tools\LinkProjectCheckCustomer::class),
             ], $c->get(CustomerCheck\Access\CustomerCheckAccess::class), $c->get(LoggerInterface::class)));
 
         $context->registerService(ProjectCheck\Integration\ProjectCheckNativeServices::class,

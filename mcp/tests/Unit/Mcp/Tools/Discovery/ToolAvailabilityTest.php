@@ -39,6 +39,43 @@ final class ToolAvailabilityTest extends TestCase {
         self::assertFalse($availability->allowed($definition, 'alice'));
     }
 
+    public function testCustomerLinkRequiresItsOwnGrantAndBothNativeApps(): void {
+        $config = (new InMemoryConfig())->mock($this);
+        $policy = InMemoryConfig::policy($config, new InMemoryOAuthStore());
+        $enabled = ['customercheck' => true, 'projectcheck' => true];
+        $apps = $this->createMock(\OCP\App\IAppManager::class);
+        $apps->method('isEnabledForUser')->willReturnCallback(static function (string $app) use (&$enabled): bool {
+            return $enabled[$app];
+        });
+        $users = $this->createMock(\OCP\IUserManager::class);
+        $users->method('get')->willReturn($this->createMock(\OCP\IUser::class));
+        $availability = new ToolAvailability($policy, $apps, $users);
+        $tool = 'customercheck_link_projectcheck_customer';
+        $definition = \OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckToolCatalog::definitions()[$tool];
+
+        self::assertSame(['customercheck', 'projectcheck'], ToolAvailability::requiredApps($definition));
+        $policy->setGrant('alice', 'customercheck', 'edit', true);
+        $policy->setGrant('alice', 'projectcheck', 'read', true);
+        $policy->setGrant('alice', 'projectcheck', 'create', true);
+        InMemoryConfig::storeToolPolicy($config, 'user', 'alice', $tool, 'allow');
+        self::assertFalse($availability->allowed($definition, 'alice'));
+
+        $policy->setGrant('alice', 'projectcheck', 'link_customer', true);
+        InMemoryConfig::storeToolPolicy($config, 'user', 'alice', $tool, 'deny');
+        self::assertFalse($availability->allowed($definition, 'alice'));
+        InMemoryConfig::storeToolPolicy($config, 'user', 'alice', $tool, 'allow');
+        self::assertTrue($availability->allowed($definition, 'alice'));
+
+        foreach (array_keys($enabled) as $app) {
+            $enabled[$app] = false;
+            self::assertFalse($availability->allowed($definition, 'alice'), $app);
+            $enabled[$app] = true;
+        }
+
+        $policy->setGrant('alice', 'projectcheck', 'link_customer', false);
+        self::assertFalse($availability->allowed($definition, 'alice'));
+    }
+
     public function testRoleGrantAndAppChecksKeepTheirOrder(): void {
         $policy = InMemoryConfig::policy((new InMemoryConfig())->mock($this), new InMemoryOAuthStore());
         $apps = $this->createMock(\OCP\App\IAppManager::class);

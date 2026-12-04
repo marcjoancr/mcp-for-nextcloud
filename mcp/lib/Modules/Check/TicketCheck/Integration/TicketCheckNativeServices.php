@@ -25,4 +25,12 @@ final class TicketCheckNativeServices {
     public function tickets(): object {
         return ($this->resolve)('OCA\\Ticketcheck\\Db\\TicketMapper');
     }
+
+    public function ticketService(): object {
+        return ($this->resolve)('OCA\\Ticketcheck\\Service\\TicketService');
+    }
+
+    public function comments(): object {
+        return ($this->resolve)('OCA\\Ticketcheck\\Db\\CommentMapper');
+    }
 }

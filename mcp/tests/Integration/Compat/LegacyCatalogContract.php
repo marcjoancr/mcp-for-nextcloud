@@ -17,13 +17,13 @@ final class LegacyCatalogContract {
 
 	private const CHECK_ADDITIONS = [
 		'customercheck' => ['read', 'create', 'edit'],
-		'projectcheck' => ['read', 'create'],
+		'projectcheck' => ['read', 'create', 'link_customer'],
 		'contractcheck' => ['read', 'create'],
 		'inventorycheck' => ['read', 'edit'],
 		'budgetcheck' => ['read', 'create'],
 		'maintenancecheck' => ['read', 'create'],
-		'worktimecheck' => ['read'],
-		'ticketcheck' => ['read'],
+		'worktimecheck' => ['read', 'create'],
+		'ticketcheck' => ['read', 'create'],
 		'expensecheck' => ['read', 'create'],
 		'dutycheck' => ['read'],
 		'nachweischeck' => ['read'],
@@ -34,7 +34,7 @@ final class LegacyCatalogContract {
 		'audiocheck' => ['read', 'create'],
 		'homecheck' => ['read'],
 		'tourcheck' => ['read'],
-		'snackcheck' => ['read'],
+		'snackcheck' => ['read', 'create'],
 		'carecheck' => ['read'],
 	];
 

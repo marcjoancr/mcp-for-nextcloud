@@ -25,4 +25,28 @@ final class SnackCheckNativeServices {
 	public function periods(): object {
 		return ($this->resolve)('OCA\\SnackCheck\\Service\\PeriodService');
 	}
+
+	public function sites(): object {
+		return ($this->resolve)('OCA\\SnackCheck\\Db\\SiteMapper');
+	}
+
+	public function catalog(): object {
+		return ($this->resolve)('OCA\\SnackCheck\\Service\\CatalogService');
+	}
+
+	public function periodRows(): object {
+		return ($this->resolve)('OCA\\SnackCheck\\Db\\PeriodMapper');
+	}
+
+	public function logs(): object {
+		return ($this->resolve)('OCA\\SnackCheck\\Db\\ConsumptionLogMapper');
+	}
+
+	public function consumption(): object {
+		return ($this->resolve)('OCA\\SnackCheck\\Service\\ConsumptionLogService');
+	}
+
+	public function rateLimit(): object {
+		return ($this->resolve)('OCA\\SnackCheck\\Service\\RateLimitService');
+	}
 }

@@ -48,6 +48,33 @@ final class TicketCheckAccess {
         }
     }
 
+    public function assertInternalNoteAccess(string $uid): void {
+        $this->assertReadAccess($uid);
+        $permissions = $this->native->permissions();
+        if ($permissions->isGuest() || !$permissions->canCreateInternalNotes()) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+    }
+
+    public function internalNoteTarget(string $uid, int $ticketId): object {
+        $this->assertInternalNoteAccess($uid);
+        try {
+            $ticket = $this->native->ticketService()->getActiveTicket($ticketId);
+        } catch (\Throwable) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        $this->assertTicketInternalNoteAccess($uid, $ticket);
+        return $ticket;
+    }
+
+    public function assertTicketInternalNoteAccess(string $uid, object $ticket): void {
+        $this->assertInternalNoteAccess($uid);
+        $permissions = $this->native->permissions();
+        if (!$permissions->canViewTicketWithProjectAccess($ticket) || !$permissions->canCommentOnTicket($ticket)) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+    }
+
     private function isCurrentSessionUser(IUser $user, string $uid): bool {
         $sessionUser = $this->session->getUser();
         return $sessionUser !== null

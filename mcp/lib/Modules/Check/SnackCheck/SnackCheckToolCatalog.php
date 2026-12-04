@@ -9,23 +9,25 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\SnackCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
+use OCA\Mcp\Modules\Check\SnackCheck\Tools\RecordOwnConsumption;
+use OCA\Mcp\Modules\Check\SnackCheck\Tools\ListDefaultSiteItems;
 use OCA\Mcp\Modules\Check\SnackCheck\Tools\ListMyConsumptions;
 
 final class SnackCheckToolCatalog {
 	/** @return list<class-string<Tool>> */
 	public static function classes(): array {
-		return [ListMyConsumptions::class];
+		return [ListMyConsumptions::class, ListDefaultSiteItems::class, RecordOwnConsumption::class];
 	}
 
+	/** @return array<string, array<string, mixed>> */
 	public static function definitions(): array {
 		$definitions = [];
 		foreach (self::classes() as $tool) {
-			$definition = $tool::definition()->toArray();
-			$name = $definition['name'];
-			if (isset($definitions[$name])) {
-				throw new \LogicException('Duplicate SnackCheck tool definition.');
+			$definition = $tool::definition();
+			if (isset($definitions[$definition->name])) {
+				throw new \LogicException('Duplicate tool: ' . $definition->name);
 			}
-			$definitions[$name] = $definition;
+			$definitions[$definition->name] = $definition->toArray();
 		}
 		return $definitions;
 	}

@@ -15,6 +15,8 @@ use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
 
 final class SnackCheckReader {
+	public const MAX_CATALOG_OFFSET = 10_000;
+
 	private const MAX_LIMIT = 50;
 
 	public function __construct(
@@ -56,6 +58,38 @@ final class SnackCheckReader {
 			'period' => ['label' => (string)$period->getLabel(), 'state' => (string)$period->getState()],
 			'items' => array_slice($items, 0, $limit),
 			'truncated' => count($items) > $limit,
+		];
+	}
+
+	public function listDefaultSiteItems(array $arguments, string $uid): array {
+		$site = $this->access->defaultSite($uid);
+		$siteId = (int)$site->getId();
+		$offset = $arguments['offset'] ?? 0;
+		if (!is_int($offset) || $offset < 0 || $offset > self::MAX_CATALOG_OFFSET) {
+			throw new \InvalidArgumentException('Catalog offset is outside the supported range.');
+		}
+		$limit = $this->limit($arguments['limit'] ?? 20);
+		$query = $this->db->getQueryBuilder();
+		$result = $query->select('id', 'name', 'price_cents', 'currency')
+			->from('snk_catalog_items')
+			->where($query->expr()->eq('site_id', $query->createNamedParameter($siteId, IQueryBuilder::PARAM_INT)))
+			->andWhere($query->expr()->eq('active', $query->createNamedParameter(1, IQueryBuilder::PARAM_INT)))
+			->orderBy('sort_order', 'ASC')
+			->addOrderBy('name', 'ASC')
+			->addOrderBy('id', 'ASC')
+			->setFirstResult($offset)
+			->setMaxResults($limit + 1)
+			->executeQuery();
+		try {
+			$rows = $result->fetchAll();
+		} finally {
+			$result->closeCursor();
+		}
+
+		return [
+			'site' => ['id' => $siteId, 'name' => (string)$site->getName()],
+			'items' => array_map(SnackCheckResult::catalogItem(...), array_slice($rows, 0, $limit)),
+			'nextOffset' => count($rows) > $limit && $offset + $limit <= self::MAX_CATALOG_OFFSET ? $offset + $limit : null,
 		];
 	}
 

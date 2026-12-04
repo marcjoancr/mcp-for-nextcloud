@@ -51,7 +51,7 @@ Plus:
 ### CustomerCheck
 
 CustomerCheck 1.6.193 provides seven reads for workspaces, companies, contacts,
-opportunities, follow-ups and agreements. The eight writes can create or update
+opportunities, follow-ups and agreements. The original eight writes can create or update
 companies and contacts, create opportunities and change their stage, and add or
 complete follow-ups. Administrators assign each tool explicitly, users select it
 for the connection, and CustomerCheck checks the user's workspace role.
@@ -61,12 +61,19 @@ plan and repeat the same arguments with the returned `plan_state` and
 `operation_id` after approval. If the record changed, approve the new plan.
 Repeating a successful confirmation returns the existing operation receipt.
 
+The customer link tool connects a CustomerCheck company to an existing
+ProjectCheck customer using their IDs. Assign the link tool in CustomerCheck
+and the **link existing ProjectCheck customers** operation in ProjectCheck.
+Select the tool for the connection. Linking requires ProjectCheck 2.0.108,
+write access to the CustomerCheck workspace, and native ProjectCheck app and
+customer access.
+
 ### Check suite integrations
 
 The Check tools require the native app version listed below, an explicit MCP
 tool grant, and selection on the connection. Each app also applies its native
-access rules. Tools are hidden when the native app is
-unavailable or the account cannot use it.
+access rules. The MCP hides tools for disabled or missing apps and checks
+native access again when a tool is called.
 
 | App and version | Reads | Confirmed writes |
 | --- | --- | --- |
@@ -84,15 +91,19 @@ unavailable or the account cannot use it.
 | MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary. | Create a corrective work order draft for an existing customer with the native office role. |
 | NachweisCheck 0.4.3 | Read a visible grant project, its work packages, and its deadlines. | |
 | ProjectCheck 2.0.108 | Search projects, read a project and its authorized budget totals, and page through your time entries. | Record your time on a project that accepts time entries and where you can log hours. ProjectCheck sets the rate. |
-| SnackCheck 1.2.0 | List your recent self-recorded consumption from the open or latest closed period. | |
+| SnackCheck 1.2.0 | List your recent self-recorded consumption and look up available items and prices at the default site. | Record your own consumption at the default site in the open period. The confirmation shows the item, quantity, and charge. |
 | SurveyCheck 1.0.3 | Read aggregate results from an archived survey with native owner access and suppression of small response groups. | |
-| TicketCheck 2.7.0 | Page through the standard helpdesk tickets available to agents and administrators. | |
+| TicketCheck 2.7.0 | Page through the standard helpdesk tickets available to agents and administrators. | Add an internal staff note to a visible ticket with native internal-note permission. The operation stores the comment without publishing an activity event or sending customer email. |
 | TourCheck 0.1.7 | Read a round summary for a site visible to the caller, including schedule and status. | |
-| WorkTimeCheck 1.13.1 (arbeitszeitcheck) | Page through your own work time entries. | |
+| WorkTimeCheck 1.13.1 (arbeitszeitcheck) | Page through your own work time entries. | Submit your own manual time entry to an assigned manager’s native approval queue when manual capture and manager approval are enabled. The manager decision controls approval and paid-break allocation. |
 
-DefectCheck submits reports to TicketCheck. Agents with the native helpdesk role
-can find those reports through the TicketCheck integration.
-[DefectCheck documentation](https://github.com/aSoftwareByDesignRepository/nextcloud-defectcheck#defectcheck-for-nextcloud).
+DefectCheck reports become TicketCheck tickets visible to users with the native
+helpdesk role. The published TicketCheck 2.7.0 package lacks the public report
+facade and DefectCheck 1.0.2 returns HTTP 503 with that package. The isolated
+test with the source revisions below accepted an anonymous submission and
+returned the same report reference on retry, producing one TicketCheck ticket.
+[DefectCheck source](https://github.com/aSoftwareByDesignRepository/nextcloud-defectcheck/tree/8e33ab04443850616dd29e01ab9ebe0bbf7bf9ef)
+and [TicketCheck source](https://github.com/aSoftwareByDesignRepository/nextcloud-ticketcheck/tree/e033ad895d2b4a419642b0a1f2c17f88a3b202aa).
 
 Check write confirmations include the
 `plan_state` and `operation_id` returned by preview. Repeat the same

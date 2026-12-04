@@ -11,6 +11,7 @@ namespace OCA\Mcp\Modules\Check\CustomerCheck\Tools;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolDefinition;
 use OCA\Mcp\Mcp\Tools\WriteTool;
+use Closure;
 use OCA\Mcp\Modules\Check\CustomerCheck\Execution\CustomerCheckWriteCoordinator;
 use OCA\Mcp\Modules\Check\CustomerCheck\Writing\CustomerCheckWrites;
 
@@ -22,12 +23,14 @@ abstract class CustomerCheckWriteTool implements WriteTool {
     abstract protected function snapshot(array $arguments, string $userId, bool $lock): array;
     abstract protected function apply(array $plan, string $userId): array;
     protected function afterWrite(array $plan, array $result, string $userId): array { return []; }
+    protected function authorizationRecheck(): ?Closure { return null; }
     public function execute(array $arguments, ToolContext $context): array {
         return $this->coordinator->execute(
             static::definition(), $arguments, $context->userId,
             $this->snapshot(...),
             $this->apply(...),
             $this->afterWrite(...),
+            $this->authorizationRecheck(),
         );
     }
     public function preview(array $arguments, ToolContext $context): array {

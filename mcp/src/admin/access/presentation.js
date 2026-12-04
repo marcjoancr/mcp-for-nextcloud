@@ -87,6 +87,7 @@ export function createPresentation({ t }) {
 			quote: t('mcp', 'quote'),
 			share: t('mcp', 'share'),
 			link: t('mcp', 'link'),
+			link_customer: t('mcp', 'link existing ProjectCheck customers'),
 		}
 	}
 	function operationHint(module, operation) {

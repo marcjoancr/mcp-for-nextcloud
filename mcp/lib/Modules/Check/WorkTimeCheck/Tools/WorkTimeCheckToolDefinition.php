@@ -9,22 +9,32 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\WorkTimeCheck\Tools;
 
 use OCA\Mcp\Mcp\Tools\ToolDefinition;
+use OCA\Mcp\Mcp\Confirmation\PlanState;
+use OCA\Mcp\Mcp\Operations\OperationJournal;
 
 final class WorkTimeCheckToolDefinition {
-    public static function build(string $name, string $description, array $properties = []): ToolDefinition {
+    public static function build(string $name, string $description, array $properties = [], string $operation = 'read', array $required = []): ToolDefinition {
+        if ($operation !== 'read') {
+            $properties[PlanState::ARGUMENT] = PlanState::property();
+            $properties['operation_id'] = OperationJournal::property();
+        }
+        $schema = [
+            'type' => 'object',
+            'properties' => $properties + ($operation === 'read' ? [
+                'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
+                'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 10000],
+            ] : []),
+            'additionalProperties' => false,
+        ];
+        if ($required !== []) {
+            $schema['required'] = $required;
+        }
         return new ToolDefinition(
             $name,
             'worktimecheck',
-            'read',
+            $operation,
             $description,
-            [
-                'type' => 'object',
-                'properties' => $properties + [
-                    'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
-                    'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 10000],
-                ],
-                'additionalProperties' => false,
-            ],
+            $schema,
             'arbeitszeitcheck',
         );
     }

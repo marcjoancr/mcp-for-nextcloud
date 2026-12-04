@@ -9,10 +9,11 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\WorkTimeCheck;
 
 use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\ListOwnTimeEntries;
+use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\RequestOwnManualEntry;
 
 final class WorkTimeCheckToolCatalog {
     public static function classes(): array {
-        return [ListOwnTimeEntries::class];
+        return [ListOwnTimeEntries::class, RequestOwnManualEntry::class];
     }
 
     public static function definitions(): array {

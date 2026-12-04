@@ -22,14 +22,14 @@ use OCP\IUserManager;
 use PHPUnit\Framework\TestCase;
 
 final class SnackCheckModuleTest extends TestCase {
-	public function testPublishesOneReadWithOnlyAnOptionalPageSize(): void {
+	public function testPublishesPersonalReadWithOnlyAnOptionalPageSize(): void {
 		[$module] = $this->fixture();
 		$definitions = [];
 		foreach ($module->definitions() as $definition) {
 			$definitions[$definition['name']] = ToolPublication::present($definition);
 		}
 
-		self::assertSame(['snackcheck_list_my_consumptions'], array_keys($definitions));
+		self::assertSame(['snackcheck_list_my_consumptions', 'snackcheck_list_default_site_items', 'snackcheck_record_own_consumption'], array_keys($definitions));
 		$definition = $definitions['snackcheck_list_my_consumptions'];
 		self::assertSame('snackcheck', $definition['module']);
 		self::assertSame('snackcheck', $definition['app']);
@@ -54,6 +54,29 @@ final class SnackCheckModuleTest extends TestCase {
 		self::assertStringNotContainsString('Private expense detail', json_encode($result, JSON_THROW_ON_ERROR));
 		self::assertStringNotContainsString('proxy actor', json_encode($result, JSON_THROW_ON_ERROR));
 		self::assertStringNotContainsString('actorUid', json_encode($result, JSON_THROW_ON_ERROR));
+	}
+
+	public function testListsOnlyActiveDefaultSiteItemsInOrder(): void {
+		[$module, , $database] = $this->fixture();
+		$database->dbal->executeStatement('CREATE TABLE snk_catalog_items (
+			id INTEGER PRIMARY KEY, site_id INTEGER, active INTEGER, sort_order INTEGER, name TEXT, price_cents INTEGER, currency TEXT
+		)');
+		foreach ([[19, 7, 1, 0], [1, 8, 1, 2], [3, 7, 0, 0], [6, 7, 1, 1]] as [$id, $site, $active, $order]) {
+			$database->dbal->insert('snk_catalog_items', [
+				'id' => $id, 'site_id' => $site, 'active' => $active, 'sort_order' => $order,
+				'name' => 'Coffee', 'price_cents' => 125, 'currency' => 'EUR',
+			]);
+		}
+
+		$page = $module->call('snackcheck_list_default_site_items', ['limit' => 1], 'alice')['structuredContent'];
+		self::assertSame(['id' => 7, 'name' => 'Default'], $page['site']);
+		self::assertSame([['id' => 19, 'name' => 'Coffee', 'unitPriceCents' => 125, 'currency' => 'EUR']], $page['items']);
+		self::assertSame(1, $page['nextOffset']);
+		$next = $module->call('snackcheck_list_default_site_items', ['offset' => 1], 'alice')['structuredContent'];
+		self::assertSame([6], array_column($next['items'], 'id'));
+		self::assertNull($next['nextOffset']);
+		$this->expectException(\InvalidArgumentException::class);
+		$module->call('snackcheck_list_default_site_items', ['offset' => 10_001], 'alice');
 	}
 
 	public function testFallsBackToLatestClosedPeriodWithoutCreatingOne(): void {
@@ -163,7 +186,9 @@ final class SnackCheckModuleTest extends TestCase {
 		$reader = new SnackCheckReader($access, $services, $database->connection());
 		$factories = [];
 		foreach (SnackCheckToolCatalog::classes() as $tool) {
-			$factories[$tool::definition()->name] = static fn (): Tool => new $tool($reader);
+			$factories[$tool::definition()->name] = $tool::definition()->operation === 'read'
+				? static fn (): Tool => new $tool($reader)
+				: static fn (): Tool => throw new \LogicException('Write factory unused');
 		}
 		$native->database = $database;
 		return [new SnackCheckModule($factories, $access), $native, $database];
@@ -181,6 +206,12 @@ final class SnackCheckFakeServices {
 			'OCA\\SnackCheck\\Service\\AccessControlService' => new class($this) {
 				public function __construct(private SnackCheckFakeServices $owner) {}
 				public function canAccessApp(string $uid): bool { return $uid === 'alice' && $this->owner->appDoor; }
+			},
+			'OCA\\SnackCheck\\Db\\SiteMapper' => new class {
+				public function findByCode(string $code): ?object { return $code === 'DEFAULT' ? $this : null; }
+				public function getActive(): int { return 1; }
+				public function getId(): int { return 7; }
+				public function getName(): string { return 'Default'; }
 			},
 			'OCA\\SnackCheck\\Service\\PeriodService' => new class($this) {
 				public function __construct(private SnackCheckFakeServices $owner) {}

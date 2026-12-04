@@ -40,4 +40,13 @@ final class SnackCheckAccess {
 			throw new ToolFailure(ToolFailure::FORBIDDEN);
 		}
 	}
+
+	public function defaultSite(string $uid): object {
+		$this->assertAppAccess($uid);
+		$site = $this->native->sites()->findByCode('DEFAULT');
+		if ($site === null || (int)$site->getActive() !== 1) {
+			throw new ToolFailure(ToolFailure::NOT_FOUND);
+		}
+		return $site;
+	}
 }

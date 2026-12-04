@@ -23,6 +23,7 @@ use OCA\Mcp\Modules\Check\CustomerCheck\Tools\CreateDeal;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ChangeDealStage;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\CreateActivity;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\CompleteActivity;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\LinkProjectCheckCustomer;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\WriteTool;
@@ -46,6 +47,7 @@ final class CustomerCheckToolCatalog {
             ChangeDealStage::class,
             CreateActivity::class,
             CompleteActivity::class,
+            LinkProjectCheckCustomer::class,
         ];
     }
     /** @return array<string, array<string, mixed>> */

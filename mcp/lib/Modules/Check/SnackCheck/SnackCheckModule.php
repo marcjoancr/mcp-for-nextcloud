@@ -9,15 +9,21 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\SnackCheck;
 
 use Closure;
+use OCA\Mcp\Mcp\Confirmation\PreviewsWrites;
+use OCA\Mcp\Mcp\Confirmation\RendersPlans;
+use OCA\Mcp\Mcp\Confirmation\WriteGate;
 use OCA\Mcp\Mcp\Tools\RestrictedModule;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolModule;
+use OCA\Mcp\Mcp\Tools\WriteTool;
 use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Modules\Check\SnackCheck\Access\SnackCheckAccess;
+use OCA\Mcp\Modules\Check\SnackCheck\Presentation\SnackCheckPlanRenderer;
+use OCA\Mcp\Modules\Check\SnackCheck\Presentation\SnackCheckResult;
 use Psr\Log\LoggerInterface;
 
-final class SnackCheckModule implements ToolModule, RestrictedModule {
+final class SnackCheckModule implements ToolModule, RestrictedModule, PreviewsWrites, RendersPlans {
 	/** @param array<string, Closure():Tool> $factories */
 	public function __construct(
 		private array $factories,
@@ -52,6 +58,26 @@ final class SnackCheckModule implements ToolModule, RestrictedModule {
 	}
 
 	public function call(string $name, array $arguments, string $userId): array {
+		$tool = $this->resolve($name);
+		if ($tool instanceof WriteTool && !WriteGate::confirmed($arguments)) {
+			return SnackCheckResult::structured(WriteGate::plan($this, $tool::definition()->toArray(), $arguments, $userId));
+		}
+		return $tool->execute($arguments, new ToolContext($userId));
+	}
+
+	public function preview(string $name, array $arguments, string $userId): array {
+		$tool = $this->resolve($name);
+		if (!$tool instanceof WriteTool) {
+			throw new \LogicException('A SnackCheck read has no confirmation plan.');
+		}
+		return $tool->preview($arguments, new ToolContext($userId));
+	}
+
+	public function renderPlan(string $tool, array $plan): ?string {
+		return $tool === 'snackcheck_record_own_consumption' ? SnackCheckPlanRenderer::consumption($plan) : null;
+	}
+
+	private function resolve(string $name): Tool {
 		if (!isset($this->factories[$name])) {
 			throw new UnknownToolException();
 		}
@@ -59,9 +85,9 @@ final class SnackCheckModule implements ToolModule, RestrictedModule {
 		if (!$tool instanceof Tool || $tool::definition()->name !== $name) {
 			throw new \LogicException('Factory returned a different SnackCheck tool.');
 		}
-		if ($tool::definition()->operation !== 'read') {
-			throw new \LogicException('SnackCheck only exposes read tools.');
+		if (WriteGate::isWrite($tool::definition()->toArray()) && !$tool instanceof WriteTool) {
+			throw new \LogicException('Writes must implement WriteTool.');
 		}
-		return $tool->execute($arguments, new ToolContext($userId));
+		return $tool;
 	}
 }

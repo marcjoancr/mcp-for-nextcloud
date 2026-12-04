@@ -11,6 +11,7 @@ use OCA\Mcp\Access\Grants\GrantPolicy;
 use OCA\Mcp\Db\OperationsMapper;
 use OCA\Mcp\Mcp\Confirmation\PlanChanged;
 use OCA\Mcp\Mcp\Confirmation\PlanState;
+use OCA\Mcp\Mcp\Operations\BeforeEffectFailure;
 use OCA\Mcp\Mcp\Operations\OperationJournal;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPublication;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
@@ -38,7 +39,7 @@ final class CustomerCheckModuleTest extends TestCase {
 
     use \OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
 
-    public function testTheModuleRendersAllEightWritePlans(): void {
+    public function testTheModuleRendersAllNineWritePlans(): void {
         [$module] = $this->fixture();
         $workspace = ['workspaceId' => 7];
         $company = $workspace + ['companyId' => 10];
@@ -51,6 +52,7 @@ final class CustomerCheckModuleTest extends TestCase {
             'change_deal_stage' => $company + ['dealId' => 12, 'stage' => 'won'],
             'create_activity' => $company + ['type' => 'call', 'title' => 'Call', 'dueDate' => '2026-12-03'],
             'complete_activity' => $company + ['activityId' => 13],
+            'link_projectcheck_customer' => $company + ['existingPcCustomerId' => 31],
         ];
         $plans = [];
         foreach ($actions as $action => $args) {
@@ -67,12 +69,157 @@ final class CustomerCheckModuleTest extends TestCase {
         foreach ($module->definitions() as $definition) {
             $published[$definition['name']] = ToolPublication::present($definition);
         }
-        self::assertCount(15, $published);
+        self::assertCount(16, $published);
         self::assertTrue($published['customercheck_search_companies']['annotations']['readOnlyHint']);
         self::assertFalse($published['customercheck_create_company']['annotations']['readOnlyHint']);
         self::assertArrayHasKey('confirm', $published['customercheck_create_company']['inputSchema']['properties']);
         self::assertContains('dueDate', $published['customercheck_create_activity']['inputSchema']['required']);
         self::assertFalse(GrantPolicy::defaultGranted('customercheck', 'read'));
+    }
+
+    public function testLinkingAnExistingProjectCheckCustomerIsExplicitAndReplayRechecksBothScopes(): void {
+        [$module, $crm] = $this->fixture();
+        $definitions = CustomerCheckToolCatalog::definitions();
+        self::assertArrayHasKey('customercheck_link_projectcheck_customer', $definitions);
+        $definition = $definitions['customercheck_link_projectcheck_customer'];
+        self::assertSame('customercheck', $definition['module']);
+        self::assertSame('projectcheck', $definition['app']);
+        self::assertSame('edit', $definition['operation']);
+        self::assertSame(['projectcheck' => ['link_customer']], $definition['grantAllOf']);
+        self::assertSame(['workspaceId', 'companyId', 'existingPcCustomerId'], array_slice($definition['inputSchema']['required'], 0, 3));
+
+        $arguments = ['workspaceId' => 7, 'companyId' => 10, 'existingPcCustomerId' => 31];
+        $plan = $module->preview('customercheck_link_projectcheck_customer', $arguments, 'alice');
+        self::assertSame(31, $plan['after']['existingPcCustomerId']);
+        self::assertSame(0, $crm->links);
+        self::assertNotNull($module->renderPlan('customercheck_link_projectcheck_customer', $plan));
+
+        $confirmed = $arguments + [
+            'confirm' => true,
+            'plan_state' => $plan['plan_state'],
+            'operation_id' => $plan['operation_id'],
+        ];
+        $result = $module->call('customercheck_link_projectcheck_customer', $confirmed, 'alice')['structuredContent'];
+        self::assertSame(31, $result['projectcheckCustomerId']);
+        self::assertSame(31, $result['operation']['resource_refs']['projectcheck_customer_id']);
+        self::assertSame(1, $crm->links);
+        $replay = $module->call('customercheck_link_projectcheck_customer', $confirmed, 'alice')['structuredContent'];
+        self::assertTrue($replay['operation']['replayed']);
+        self::assertSame(31, $replay['operation']['resource_refs']['projectcheck_customer_id']);
+        self::assertSame(1, $crm->links, 'A replay must not repeat the CustomerCheck mutation.');
+        self::assertSame(4, $crm->projectChecks, 'Preview, locked revalidation, pre-commit revalidation, and replay must check the ProjectCheck actor scope.');
+    }
+
+    public function testTheLinkToolDeniesInaccessibleTargetsAndChangedLinks(): void {
+        [$module, $crm] = $this->fixture();
+        $tool = 'customercheck_link_projectcheck_customer';
+        $arguments = ['workspaceId' => 7, 'companyId' => 10, 'existingPcCustomerId' => 31];
+
+        $crm->projectAllowed = false;
+        try {
+            $module->preview($tool, $arguments, 'alice');
+            self::fail('A ProjectCheck customer the actor cannot view or edit must remain hidden.');
+        } catch (ToolFailure $e) {
+            self::assertSame(ToolFailure::NOT_FOUND, $e->getMessage());
+        }
+        self::assertSame(0, $crm->links);
+
+        $crm->projectAllowed = true;
+        $plan = $module->preview($tool, $arguments, 'alice');
+        $crm->company->fields['pcCustomerId'] = 32;
+        try {
+            $module->call($tool, $arguments + [
+                'confirm' => true,
+                'plan_state' => $plan['plan_state'],
+                'operation_id' => $plan['operation_id'],
+            ], 'alice');
+            self::fail('A different customer link prevents the confirmed link.');
+        } catch (BeforeEffectFailure $failure) {
+            self::assertStringContainsString('already linked to a different ProjectCheck customer', $failure->getMessage());
+            self::assertSame(32, $crm->company->fields['pcCustomerId']);
+            self::assertSame(0, $crm->links);
+        }
+    }
+
+    public function testTheLinkToolRequiresProjectCheckAppAccessAndExactVersion(): void {
+        foreach ([['allowed' => false, 'version' => '2.0.108'], ['allowed' => true, 'version' => '2.0.109']] as $case) {
+            [$module, $crm] = $this->fixture(projectVersion: $case['version']);
+            $crm->projectAppAllowed = $case['allowed'];
+
+            try {
+                $module->preview('customercheck_link_projectcheck_customer', [
+                    'workspaceId' => 7,
+                    'companyId' => 10,
+                    'existingPcCustomerId' => 31,
+                ], 'alice');
+                self::fail('Customer visibility alone must not bypass ProjectCheck app access or its pinned version.');
+            } catch (ToolFailure $failure) {
+                self::assertSame(ToolFailure::FORBIDDEN, $failure->getMessage());
+            }
+            self::assertSame(0, $crm->projectChecks, 'The native customer facade must not run when ProjectCheck app access fails.');
+            self::assertSame(0, $crm->links);
+        }
+    }
+
+    public function testProjectCheckAppAccessRevokedAfterPreviewDeniesConfirmation(): void {
+        [$module, $crm] = $this->fixture();
+        $arguments = ['workspaceId' => 7, 'companyId' => 10, 'existingPcCustomerId' => 31];
+        $plan = $module->preview('customercheck_link_projectcheck_customer', $arguments, 'alice');
+        $crm->projectAppAllowed = false;
+
+        try {
+            $module->call('customercheck_link_projectcheck_customer', $arguments + [
+                'confirm' => true,
+                'plan_state' => $plan['plan_state'],
+                'operation_id' => $plan['operation_id'],
+            ], 'alice');
+            self::fail('Revoked ProjectCheck app access must deny a previously previewed link.');
+        } catch (BeforeEffectFailure $failure) {
+            self::assertSame(ToolFailure::FORBIDDEN, $failure->getMessage());
+        }
+        self::assertSame(0, $crm->links);
+    }
+
+    public function testProjectCheckAppAccessRevokedAfterApplyRollsBackBeforeCommit(): void {
+        [$module, $crm] = $this->fixture();
+        $arguments = ['workspaceId' => 7, 'companyId' => 10, 'existingPcCustomerId' => 31];
+        $plan = $module->preview('customercheck_link_projectcheck_customer', $arguments, 'alice');
+        $crm->revokeProjectAppAfterLink = true;
+
+        try {
+            $module->call('customercheck_link_projectcheck_customer', $arguments + [
+                'confirm' => true,
+                'plan_state' => $plan['plan_state'],
+                'operation_id' => $plan['operation_id'],
+            ], 'alice');
+            self::fail('ProjectCheck access revoked during the local write must fail before commit.');
+        } catch (BeforeEffectFailure $failure) {
+            self::assertSame('The local transaction was rolled back. No change was committed.', $failure->getMessage());
+        }
+        self::assertSame(1, $crm->links, 'The fixture simulates native apply before the enclosing DB transaction rolls back.');
+        self::assertSame(2, $crm->projectChecks, 'The pre-commit app gate runs before a final customer lookup.');
+    }
+
+    public function testLinkReplayFailsClosedIfCustomerCheckLinkWasRemoved(): void {
+        [$module, $crm] = $this->fixture();
+        $tool = 'customercheck_link_projectcheck_customer';
+        $arguments = ['workspaceId' => 7, 'companyId' => 10, 'existingPcCustomerId' => 31];
+        $plan = $module->preview($tool, $arguments, 'alice');
+        $confirmed = $arguments + [
+            'confirm' => true,
+            'plan_state' => $plan['plan_state'],
+            'operation_id' => $plan['operation_id'],
+        ];
+        $module->call($tool, $confirmed, 'alice');
+        $crm->company->fields['pcCustomerId'] = null;
+
+        try {
+            $module->call($tool, $confirmed, 'alice');
+            self::fail('A replay must not recreate a removed CustomerCheck link.');
+        } catch (ToolFailure $e) {
+            self::assertSame(ToolFailure::NOT_FOUND, $e->getMessage());
+        }
+        self::assertSame(1, $crm->links);
     }
 
     public function testUnsupportedVersionAndDirectoryDenialHideTheModule(): void {
@@ -137,7 +284,7 @@ final class CustomerCheckModuleTest extends TestCase {
         self::assertSame('https://new.example.test/', $crm->company->fields['website']);
     }
 
-    private function fixture(string $version = '1.6.193', bool $allowed = true, string $role = 'member'): array {
+    private function fixture(string $version = '1.6.193', bool $allowed = true, string $role = 'member', string $projectVersion = '2.0.108'): array {
         $app = $this->createStub(IAppManager::class);
         $app->method('getAppVersion')->willReturn($version);
         $app->method('isEnabledForUser')->willReturn(true);
@@ -147,16 +294,32 @@ final class CustomerCheckModuleTest extends TestCase {
         $users->method('get')->willReturn($user);
 
         $crm = new CustomerCheckTestServices($allowed, $role);
+        $crm->projectVersion = $projectVersion;
         $database = new SqliteDatabase($this, [new Version002700Date20261107000000()]);
         $db = $database->connection();
         $clock = $this->createStub(ITimeFactory::class);
         $clock->method('getTime')->willReturn(1000);
         $states = new PlanState((new InMemoryConfig())->mock($this));
         $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
-        $services = new CustomerCheckNativeServices($crm->service(...));
+        $services = new CustomerCheckNativeServices(
+            $crm->service(...),
+            $crm->service(...),
+            static fn (array $data): object => (object)$data,
+        );
         $access = new CustomerCheckAccess($app, $users, $services);
         $reader = new CustomerCheckReader($access, $services);
-        $writer = new CustomerCheckWrites($access, $services, new CustomerCheckWriteTargets($access, $services));
+        $projectCustomerLink = new \OCA\Mcp\Modules\Check\CustomerCheck\Writing\CustomerCheckProjectCustomerLink(
+            $services,
+            static fn (string $uid): bool => $uid === 'alice'
+                && $crm->projectAppAllowed
+                && $crm->projectVersion === '2.0.108',
+        );
+        $writer = new CustomerCheckWrites(
+            $access,
+            $services,
+            new CustomerCheckWriteTargets($access, $services),
+            $projectCustomerLink,
+        );
         $coordinator = new CustomerCheckWriteCoordinator($access, $states, $journal, $db, static fn (): bool => true);
         $factories = [];
         foreach (CustomerCheckToolCatalog::classes() as $tool) {

@@ -23,20 +23,26 @@ use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
 
 final class TicketCheckModuleTest extends TestCase {
-    public function testItPublishesOnlyTheBoundedReadTool(): void {
+    public function testItPublishesBoundedReadAndConfirmedInternalNoteTools(): void {
         [$module] = $this->fixture();
         $definitions = [];
         foreach ($module->definitions() as $definition) {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['ticketcheck_list_tickets'], array_keys($definitions));
+        self::assertSame(['ticketcheck_list_tickets', 'ticketcheck_add_internal_note'], array_keys($definitions));
         self::assertTrue($definitions['ticketcheck_list_tickets']['annotations']['readOnlyHint']);
         self::assertFalse($definitions['ticketcheck_list_tickets']['annotations']['destructiveHint']);
         self::assertTrue($definitions['ticketcheck_list_tickets']['annotations']['idempotentHint']);
         self::assertSame(50, $definitions['ticketcheck_list_tickets']['inputSchema']['properties']['limit']['maximum']);
         self::assertSame(10000, $definitions['ticketcheck_list_tickets']['inputSchema']['properties']['offset']['maximum']);
         self::assertArrayNotHasKey('required', $definitions['ticketcheck_list_tickets']['inputSchema']);
+        $note = $definitions['ticketcheck_add_internal_note'];
+        self::assertSame('create', $note['operation']);
+        self::assertSame(['ticketId', 'content', 'plan_state', 'operation_id', 'confirm'], array_keys($note['inputSchema']['properties']));
+        self::assertSame(['ticketId', 'content'], $note['inputSchema']['required']);
+        self::assertArrayNotHasKey('is_internal', $note['inputSchema']['properties']);
+        self::assertArrayNotHasKey('visibility', $note['inputSchema']['properties']);
     }
 
     public function testReadUsesExplicitActorAndReturnsOnlyApprovedFields(): void {
@@ -130,7 +136,9 @@ final class TicketCheckModuleTest extends TestCase {
         $reader = new TicketCheckReader($access, $services);
         $factories = [];
         foreach (TicketCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = static fn (): Tool => new $tool($reader);
+            $factories[$tool::definition()->name] = $tool::definition()->operation === 'read'
+                ? static fn (): Tool => new $tool($reader)
+                : static fn (): Tool => throw new \LogicException('Write factory unused in this read fixture.');
         }
 
         return [new TicketCheckModule($factories, $access), $native];
