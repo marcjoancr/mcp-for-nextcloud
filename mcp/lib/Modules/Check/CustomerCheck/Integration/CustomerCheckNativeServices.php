@@ -75,9 +75,7 @@ final class CustomerCheckNativeServices {
     }
 
     public function projectCustomerWriteFacade(): object {
-        return $this->resolvePublic !== null
-            ? ($this->resolvePublic)(self::PROJECTCHECK_WRITE_FACADE)
-            : \OCP\Server::get(self::PROJECTCHECK_WRITE_FACADE);
+        return ($this->resolvePublic ?? $this->resolve)(self::PROJECTCHECK_WRITE_FACADE);
     }
 
     public function projectCustomerWriteRequest(array $data): object {

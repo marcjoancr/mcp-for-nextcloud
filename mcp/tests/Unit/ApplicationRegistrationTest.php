@@ -73,7 +73,8 @@ final class ApplicationRegistrationTest extends TestCase {
         $built = [];
         $container = $this->sharedContainer($built);
         $module = $container->get(\OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class);
-        self::assertCount(15, $module->definitions());
+        self::assertCount(16, $module->definitions());
+        self::assertContains('customercheck_link_projectcheck_customer', array_column($module->definitions(), 'name'));
         foreach (\OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckToolCatalog::classes() as $tool) {
             self::assertInstanceOf($tool, $container->get($tool));
         }

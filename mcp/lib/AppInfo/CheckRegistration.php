@@ -48,6 +48,7 @@ final class CheckRegistration {
         $context->registerService(CustomerCheck\Integration\CustomerCheckNativeServices::class,
             static fn (ContainerInterface $c) => new CustomerCheck\Integration\CustomerCheckNativeServices(
                 static fn (string $service): object => $c->get($service),
+                static fn (string $service): object => \OCP\Server::get($service),
             ));
         $context->registerService(CustomerCheck\Writing\CustomerCheckProjectCustomerLink::class,
             static fn (ContainerInterface $c) => new CustomerCheck\Writing\CustomerCheckProjectCustomerLink(

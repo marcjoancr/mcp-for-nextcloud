@@ -707,6 +707,7 @@ final class NextcloudApiUsage {
         'OCA\\Talk\\Service\\RoomService::setLogger' => 'Sabre\\DAV\\Server::setLogger, in Platform/Dav/CardDav/EmbeddedCardDavServer',
         'OCA\\Deck\\Db\\Acl::getToken' => 'OCP\\Share\\IShare::getToken and OCA\\Talk\\Room::getToken, in Modules/Files/Sharing and Modules/Talk',
         'OCA\\Deck\\Db\\Acl::getCreatedAt' => 'OCA\\Deck\\Db\\Card::getCreatedAt, in Modules/Deck/Cards/CardStateReader',
+        'OCA\\Deck\\Db\\Acl::setCreatedAt' => 'OCA\\ArbeitszeitCheck\\Db\\TimeEntry::setCreatedAt, in Modules/Check/WorkTimeCheck/Writing/WorkTimeCheckManualEntries',
         'OCP\\Files\\IRootFolder::removeListener' => 'Sabre\\DAV\\Server::removeListener, in Platform/Dav/CalDav/EmbeddedCalDavDispatcher',
         'OCP\\BackgroundJob\\TimedJob::execute' => 'calls target app tool capabilities; jobs implement run() and never call execute()',
         'OCP\\DB\\QueryBuilder\\IQueryBuilder::execute' => 'the app\'s own tools, in Modules/Calendar/CalendarModule and Modules/Calendar/Selftest/CalendarSelftestRunner',
