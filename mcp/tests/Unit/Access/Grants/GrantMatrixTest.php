@@ -112,7 +112,8 @@ final class GrantMatrixTest extends TestCase {
     public function testCatalogAppsAndService(): void {
         $page = $this->fx->matrix()->page('', '', 1);
         $this->assertSame(['files' => GrantPolicy::CATALOG['files'], 'notes' => GrantPolicy::CATALOG['notes'], 'calendar' => GrantPolicy::CATALOG['calendar'], 'people' => GrantPolicy::CATALOG['people'], 'logs' => ['read']], $page['catalog']);
-        $this->assertSame(['files' => true, 'notes' => true, 'deck' => false, 'calendar' => true, 'talk' => false, 'contacts' => false, 'tasks' => false, 'people' => true, 'logs' => true, 'mail' => false, 'forms' => false], $page['appsEnabled']);
+        $expectedApps = array_replace(array_fill_keys(array_keys(GrantMatrix::MODULE_APPS), false), ['files' => true, 'notes' => true, 'calendar' => true, 'people' => true, 'logs' => true]);
+        $this->assertSame($expectedApps, $page['appsEnabled']);
         $this->assertFalse($page['serviceEnabled']);
     }
 
@@ -160,7 +161,8 @@ final class GrantMatrixTest extends TestCase {
 
         // People and logs come with the core, so they stay whatever optional app is missing.
         $this->assertSame(['files' => GrantPolicy::CATALOG['files'], 'people' => GrantPolicy::CATALOG['people'], 'logs' => GrantPolicy::CATALOG['logs']], $page['catalog']);
-        $this->assertSame(['files' => true, 'notes' => false, 'deck' => false, 'calendar' => false, 'talk' => false, 'contacts' => false, 'tasks' => false, 'people' => true, 'logs' => true, 'mail' => false, 'forms' => false], $page['appsEnabled']);
+        $expectedApps = array_replace(array_fill_keys(array_keys(GrantMatrix::MODULE_APPS), false), ['files' => true, 'people' => true, 'logs' => true]);
+        $this->assertSame($expectedApps, $page['appsEnabled']);
         $this->assertTrue($page['users'][0]['grants']['notes']['edit']);
     }
 

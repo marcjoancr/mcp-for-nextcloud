@@ -17,10 +17,13 @@ use OCA\Mcp\Tests\Unit\InMemoryConfig;
 use OCA\Mcp\Tests\Unit\L10n\JsonL10n;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPresentation;
 use OCA\Mcp\Mcp\Tools\ToolRegistry;
+use OCA\Mcp\Modules\Check\CustomerCheck;
+use OCA\Mcp\Tests\Unit\Modules\Check\CustomerCheck\CustomerCheckTestServices;
 use OCP\App\IAppManager;
 use OCP\IL10N;
 use OCP\IUser;
 use OCP\IUserManager;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
@@ -103,6 +106,23 @@ final class ToolsListContractTest extends TestCase {
             }
             return new \OCA\Mcp\Modules\Calendar\CalendarModule($factories, (\OCA\Mcp\Tests\Support\Platform\FileAccess\References\OutputReferenceFilters::inactive($this))->assertAvailable(...));
         }
+        if ($class === CustomerCheck\CustomerCheckModule::class) {
+            $apps = $this->createStub(IAppManager::class);
+            $apps->method('isEnabledForUser')->willReturn(true);
+            $apps->method('getAppVersion')->willReturn(CustomerCheck\Integration\CustomerCheckNativeServices::VERSION);
+            $user = $this->createStub(IUser::class);
+            $user->method('isEnabled')->willReturn(true);
+            $users = $this->createStub(IUserManager::class);
+            $users->method('get')->willReturn($user);
+            $native = new CustomerCheckTestServices(true, 'member');
+            return new CustomerCheck\CustomerCheckModule(
+                array_fill_keys(array_keys(CustomerCheck\CustomerCheckToolCatalog::definitions()), static fn () => throw new \LogicException('Metadata only')),
+                new CustomerCheck\Access\CustomerCheckAccess($apps, $users, new CustomerCheck\Integration\CustomerCheckNativeServices($native->service(...))),
+            );
+        }
+        if (in_array($class, \OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES, true)) {
+            return \OCA\Mcp\Tests\Support\Check\CheckCatalogFixture::build($class, static fn (string $type): object => self::createStub($type));
+        }
         if ($class === \Closure::class) { return static fn () => null; }
         $constructor = (new \ReflectionClass($class))->getConstructor();
         $args = [];
@@ -156,7 +176,7 @@ final class ToolsListContractTest extends TestCase {
         $policy = InMemoryConfig::policy($configuration, new \OCA\Mcp\Tests\Unit\OAuth\InMemoryOAuthStore());
         foreach (GrantPolicy::CATALOG as $module => $operations) {
             foreach ($operations as $operation) {
-                $policy->setGrant('alice', $module, $operation, $grants === null || $grants($module, $operation));
+                $config->grant('alice', $module, $operation, $grants === null || $grants($module, $operation));
             }
         }
         $apps = $this->createMock(IAppManager::class);
@@ -210,6 +230,9 @@ final class ToolsListContractTest extends TestCase {
         $this->assertSame(count($names), count(array_unique($names)), 'tool names must be unique');
         $this->assertContains('logs_list', $names);
         $this->assertContains('logs_analyze', $names);
+        foreach (['customercheck' => 16, 'projectcheck' => 6, 'contractcheck' => 8, 'inventorycheck' => 8, 'budgetcheck' => 9, 'maintenancecheck' => 7, 'worktimecheck' => 6, 'defectcheck' => 4, 'ticketcheck' => 6, 'expensecheck' => 4, 'dutycheck' => 3, 'nachweischeck' => 7, 'bookingcheck' => 4, 'kanzleicheck' => 3, 'healthcheck' => 3, 'surveycheck' => 2, 'audiocheck' => 5, 'homecheck' => 3, 'tourcheck' => 3, 'snackcheck' => 3, 'carecheck' => 3] as $app => $count) {
+            $this->assertCount($count, array_filter($names, static fn (string $name): bool => str_starts_with($name, $app . '_')), $app);
+        }
     }
 
     public function testAppInitializesAndListsFilesWhenOptionalAppsAreUnavailable(): void {
@@ -219,7 +242,7 @@ final class ToolsListContractTest extends TestCase {
         $names = array_column($tools, 'name');
         $this->assertContains('files_list', $names);
         $this->assertContains('mcp_status', $names);
-        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk)_/', $name) === 1)));
+        $this->assertSame([], array_values(array_filter($names, static fn (string $name) => preg_match('/^(notes|calendar|deck|talk|customercheck|projectcheck|contractcheck|inventorycheck|budgetcheck|maintenancecheck|worktimecheck|ticketcheck|defectcheck|expensecheck|dutycheck|nachweischeck|bookingcheck|kanzleicheck|healthcheck|surveycheck|audiocheck|homecheck|tourcheck|snackcheck|carecheck)_/', $name) === 1)));
         $initialize = json_decode($this->initializeJson(false), false, 512, JSON_THROW_ON_ERROR);
         $this->assertSame(ToolPresentation::INSTRUCTIONS . "\n\nSource delivery is unavailable. Contact your administrator.", $initialize->result->instructions);
     }
@@ -272,7 +295,10 @@ final class ToolsListContractTest extends TestCase {
                     $this->assertSame($tools[$name]->title, $tools[$name]->annotations->title, $language . ': ' . $name);
                 }
                 foreach ($tools as $tool) {
-                    $descriptions[$language][$tool->name] = $tool->description;
+                    // CustomerCheck's descriptions are localized as well as its titles.
+                    if (!str_starts_with($tool->name, 'customercheck_')) {
+                        $descriptions[$language][$tool->name] = $tool->description;
+                    }
                     if (preg_match('/^(notes|deck|talk)_/', $tool->name) === 1 || $tool->name === 'mcp_status') {
                         $this->assertDoesNotMatchRegularExpression(
                             '/[À-ÿ]/u',
@@ -347,79 +373,79 @@ final class ToolsListContractTest extends TestCase {
         $this->assertSame('Unknown tool', $call['error']['message']);
     }
 
-    /**
-     * The title map is the source of truth for the display layer; the humanized fallback only keeps a
-     * new tool from breaking at runtime, so a missing entry must fail here instead.
-     */
-    public function testSensitiveGrantsPublishOnlyTheirOwnTools(): void {
-        $garbageCollectionWasEnabled=gc_enabled();gc_enable();
-        try {
-        foreach ([
-            ['mail', 'read', ['mail_list_accounts', 'mail_list_mailboxes']],
-            ['mail', 'search', ['mail_search_messages']],
-            ['mail', 'read_message', ['mail_read_message', 'mail_read_message_metadata', 'mail_read_thread']],
-            ['mail', 'read_outbox', ['mail_read_outbox']],
-            ['mail', 'send', ['mail_send']],
-            ['mail', 'schedule', ['mail_schedule']],
-            ['mail', 'cancel_delivery', ['mail_cancel_delivery']],
-            ['mail', 'read_delivery', ['mail_read_delivery']],
-            ['mail', 'repair_sent', ['mail_sent_repair']],
-
-            ['mail', 'read_attachment', ['mail_read_attachment']],
-            ['mail', 'read_drafts', ['mail_read_drafts']],
-            ['mail', 'write_drafts', ['mail_write_draft']],
-            ['mail', 'delete_drafts', ['mail_delete_draft']],
-            ['talk', 'search', ['talk_search_messages']],
-            ['deck', 'read_comments', ['deck_list_comments']],
-            ['deck', 'comment', ['deck_add_comment']],
-            ['forms', 'read', ['forms_list', 'forms_read']],
-            ['forms', 'read_responses', ['forms_read_responses']],
-            ['forms', 'summarize_responses', ['forms_summarize_responses']],
-            ['deck', 'search', ['deck_search_cards']],
-            ['calendar', 'availability', ['calendar_check_availability', 'calendar_check_resource_availability', 'calendar_find_slots']],
-            ['talk', 'publish_summary', ['talk_publish_summary']],
-        ] as [$module, $operation, $expected]) {
-            $response = $this->handle('{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
-                \OCA\Mcp\Mcp\Protocol\ProtocolMetadata::VERSION, '{}', true,
-                static fn (string $m, string $op): bool => $m === $module && $op === $operation);
-            $tools = json_decode($response, false, 512, JSON_THROW_ON_ERROR)->result->tools;
-            $names = [];
-            foreach ($tools as $tool) {
-                if (!str_starts_with($tool->name, 'mail_') && !str_starts_with($tool->name, 'forms_') && !str_starts_with($tool->name, 'deck_') && !str_starts_with($tool->name, 'talk_') && !str_starts_with($tool->name, 'calendar_')) {
-                    continue;
-                }
-                $names[] = $tool->name;
-                self::assertSame(!in_array($operation, ['comment', 'publish_summary', 'write_drafts', 'delete_drafts', 'send', 'schedule', 'cancel_delivery', 'repair_sent'], true), $tool->annotations->readOnlyHint);
-                self::assertSame(in_array($operation, ['comment', 'publish_summary', 'write_drafts', 'delete_drafts', 'send', 'schedule', 'cancel_delivery', 'repair_sent'], true), property_exists($tool->inputSchema->properties, 'confirm'));
-            }
-            self::assertEqualsCanonicalizing($expected, $names);
-        }
-        } finally {if(!$garbageCollectionWasEnabled)gc_disable();}
+    /** Every sensitive grant has an independent publication and annotation contract. */
+    /** @return iterable<string, array{string, string, list<string>}> */
+    public static function sensitiveGrantScenarios(): iterable {
+        yield 'mail read' => ['mail', 'read', ['mail_list_accounts', 'mail_list_mailboxes']];
+        yield 'mail search' => ['mail', 'search', ['mail_search_messages']];
+        yield 'mail read message' => ['mail', 'read_message', ['mail_read_message', 'mail_read_message_metadata', 'mail_read_thread']];
+        yield 'mail read outbox' => ['mail', 'read_outbox', ['mail_read_outbox']];
+        yield 'mail send' => ['mail', 'send', ['mail_send']];
+        yield 'mail schedule' => ['mail', 'schedule', ['mail_schedule']];
+        yield 'mail cancel delivery' => ['mail', 'cancel_delivery', ['mail_cancel_delivery']];
+        yield 'mail read delivery' => ['mail', 'read_delivery', ['mail_read_delivery']];
+        yield 'mail repair sent' => ['mail', 'repair_sent', ['mail_sent_repair']];
+        yield 'mail read attachment' => ['mail', 'read_attachment', ['mail_read_attachment']];
+        yield 'mail read drafts' => ['mail', 'read_drafts', ['mail_read_drafts']];
+        yield 'mail write drafts' => ['mail', 'write_drafts', ['mail_write_draft']];
+        yield 'mail delete drafts' => ['mail', 'delete_drafts', ['mail_delete_draft']];
+        yield 'talk search' => ['talk', 'search', ['talk_search_messages']];
+        yield 'deck read comments' => ['deck', 'read_comments', ['deck_list_comments']];
+        yield 'deck comment' => ['deck', 'comment', ['deck_add_comment']];
+        yield 'forms read' => ['forms', 'read', ['forms_list', 'forms_read']];
+        yield 'forms read responses' => ['forms', 'read_responses', ['forms_read_responses']];
+        yield 'forms summarize responses' => ['forms', 'summarize_responses', ['forms_summarize_responses']];
+        yield 'deck search' => ['deck', 'search', ['deck_search_cards']];
+        yield 'calendar availability' => ['calendar', 'availability', ['calendar_check_availability', 'calendar_check_resource_availability', 'calendar_find_slots']];
+        yield 'talk publish summary' => ['talk', 'publish_summary', ['talk_publish_summary']];
     }
 
-    public function testNewToolsRequireIndependentAssignmentsDespiteLegacyOperationGrants(): void {
-        $garbageCollectionWasEnabled = gc_enabled();
-        gc_enable();
-        try {
-            $newTools = ['mail_send','mail_schedule','mail_cancel_delivery','mail_read_delivery','mail_sent_repair','forms_summarize_responses', 'deck_search_cards', 'calendar_check_availability', 'forms_list', 'forms_read', 'forms_read_responses', 'mail_search_messages',
-                'mail_read_message', 'mail_read_message_metadata', 'mail_read_outbox', 'mail_read_thread', 'deck_list_comments', 'deck_add_comment', 'talk_publish_summary', 'mail_read_attachment', 'mail_read_drafts',
-                'mail_write_draft', 'mail_delete_draft', 'talk_search_messages', 'talk_read_message_context'];
-            $request = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
-            $version = \OCA\Mcp\Mcp\Protocol\ProtocolMetadata::VERSION;
-            $legacy = json_decode($this->handle($request, $version, '{}', true, null, []), true)['result']['tools'];
-            self::assertSame([], array_values(array_intersect($newTools, array_column($legacy, 'name'))),
-                'Legacy operation grants cannot silently enable new tools');
-            foreach ($newTools as $name) {
-                $response = json_decode($this->handle($request, $version, '{}', true,
-                    static fn (): bool => false, [$name => true]), true);
-                $published = array_values(array_diff(array_column($response['result']['tools'], 'name'), ['mcp_status', 'mcp_guide']));
-                self::assertSame([$name], $published, 'One tool assignment must not enable another capability');
+    /** Each grant independently exposes only its own tools with the appropriate safety annotations. */
+    #[DataProvider('sensitiveGrantScenarios')]
+    public function testSensitiveGrantsPublishOnlyTheirOwnTools(string $module, string $operation, array $expected): void {
+        $response = $this->handle('{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+            \OCA\Mcp\Mcp\Protocol\ProtocolMetadata::VERSION, '{}', true,
+            static fn (string $m, string $op): bool => $m === $module && $op === $operation);
+        $tools = json_decode($response, false, 512, JSON_THROW_ON_ERROR)->result->tools;
+        $names = [];
+        foreach ($tools as $tool) {
+            if (!str_starts_with($tool->name, 'mail_') && !str_starts_with($tool->name, 'forms_') && !str_starts_with($tool->name, 'deck_') && !str_starts_with($tool->name, 'talk_') && !str_starts_with($tool->name, 'calendar_')) {
+                continue;
             }
-        } finally {
-            if (!$garbageCollectionWasEnabled) {
-                gc_disable();
-            }
+            $names[] = $tool->name;
+            self::assertSame(!in_array($operation, ['comment', 'publish_summary', 'write_drafts', 'delete_drafts', 'send', 'schedule', 'cancel_delivery', 'repair_sent'], true), $tool->annotations->readOnlyHint);
+            self::assertSame(in_array($operation, ['comment', 'publish_summary', 'write_drafts', 'delete_drafts', 'send', 'schedule', 'cancel_delivery', 'repair_sent'], true), property_exists($tool->inputSchema->properties, 'confirm'));
         }
+        self::assertEqualsCanonicalizing($expected, $names);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function independentlyAssignedTools(): iterable {
+        foreach (['mail_send','mail_schedule','mail_cancel_delivery','mail_read_delivery','mail_sent_repair','forms_summarize_responses', 'deck_search_cards', 'calendar_check_availability', 'forms_list', 'forms_read', 'forms_read_responses', 'mail_search_messages',
+            'mail_read_message', 'mail_read_message_metadata', 'mail_read_outbox', 'mail_read_thread', 'deck_list_comments', 'deck_add_comment', 'talk_publish_summary', 'mail_read_attachment', 'mail_read_drafts',
+            'mail_write_draft', 'mail_delete_draft', 'talk_search_messages', 'talk_read_message_context'] as $name) {
+            yield $name => [$name];
+        }
+    }
+
+    public function testLegacyOperationGrantsDoNotEnableNewTools(): void {
+        $newTools = array_keys(iterator_to_array(self::independentlyAssignedTools()));
+        $request = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
+        $version = \OCA\Mcp\Mcp\Protocol\ProtocolMetadata::VERSION;
+        $legacy = json_decode($this->handle($request, $version, '{}', true, null, []), true)['result']['tools'];
+        self::assertSame([], array_values(array_intersect($newTools, array_column($legacy, 'name'))),
+            'Legacy operation grants cannot silently enable new tools');
+    }
+
+    /** A single assignment must not expose any other new capability. */
+    #[DataProvider('independentlyAssignedTools')]
+    public function testNewToolsRequireIndependentAssignmentsDespiteLegacyOperationGrants(string $name): void {
+        $request = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
+        $version = \OCA\Mcp\Mcp\Protocol\ProtocolMetadata::VERSION;
+        $response = json_decode($this->handle($request, $version, '{}', true,
+            static fn (): bool => false, [$name => true]), true);
+        $published = array_values(array_diff(array_column($response['result']['tools'], 'name'), ['mcp_status', 'mcp_guide']));
+        self::assertSame([$name], $published, 'One tool assignment must not enable another capability');
     }
 
     public function testSavingMailAttachmentsRequiresFilesCreateInAdditionToItsOwnToolGrant(): void {

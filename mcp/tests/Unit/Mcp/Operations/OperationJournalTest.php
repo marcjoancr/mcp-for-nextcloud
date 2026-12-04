@@ -70,6 +70,26 @@ final class OperationJournalTest extends TestCase {
         self::assertStringNotContainsString('private', json_encode($this->rows));
     }
 
+    public function testUncertainResourceRemainsReservedAcrossConnectionsForThatActor(): void {
+        $tool = 'expensecheck_file_own_inbox_receipt';
+        $arguments = ['receiptId' => 12];
+        $preview = $this->journal->plan($tool, 'alice', $arguments, ['plan_state' => 'proof']);
+        $target = 'expensecheck-receipt:12';
+        $before = $this->journal->execute($tool, 'alice', $arguments + [
+            'operation_id' => $preview['operation_id'], 'plan_state' => 'proof',
+        ], static fn (): array => throw new \RuntimeException('Native result unavailable'), resourceTarget: $target);
+        self::assertSame('uncertain', $before['operation']['state']);
+
+        $this->connection->set(42);
+        $next = $this->journal->plan($tool, 'alice', $arguments, ['plan_state' => 'proof']);
+        $this->expectExceptionMessage('Another write owns this target');
+        $this->journal->execute($tool, 'alice', $arguments + [
+            'operation_id' => $next['operation_id'], 'plan_state' => 'proof',
+        ], static function (): array {
+            self::fail('A new connection must not repeat an unresolved effect.');
+        }, resourceTarget: $target);
+    }
+
     public function testSharedDestinationApprovalDoesNotChangeThePlannedEffectIdentity(): void {
         $args=['message_id'=>4,'attachment_id'=>'1','path'=>'/shared/report.pdf'];
         $p=$this->journal->plan('mail_save_attachment','alice',$args,['plan_state'=>'proof']);

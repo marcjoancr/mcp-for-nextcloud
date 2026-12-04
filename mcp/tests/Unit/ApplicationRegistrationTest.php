@@ -28,7 +28,7 @@ final class ApplicationRegistrationTest extends TestCase {
         $container = $this->createMock(ContainerInterface::class);
         $get = function (string $id) use (&$get, &$built, $factories, &$container): object {
             if (isset($built[$id])) { return $built[$id]; }
-            self::assertFalse(preg_match('/^OCA\\\\(?:Deck|Talk|DAV|Notes|Forms|Mail)\\\\/', $id) === 1, 'Optional app resolved eagerly: '.$id);
+            self::assertFalse(preg_match('/^OCA\\\\(?:Deck|Talk|DAV|Notes|Forms|Mail|CustomerCheck)\\\\/', $id) === 1, 'Optional app resolved eagerly: '.$id);
             if (isset($factories[$id])) { return $built[$id] = $factories[$id]($container); }
             if (!str_starts_with($id, 'OCA\\Mcp\\') || interface_exists($id)) { return $built[$id] = $this->createMock($id); }
             $class = new \ReflectionClass($id);
@@ -67,6 +67,38 @@ final class ApplicationRegistrationTest extends TestCase {
         }
         self::assertInstanceOf(\OCA\Mcp\Modules\Files\Creation\IncomingFileCreation::class,
             $container->get(\OCA\Mcp\Modules\Files\Contracts\IncomingFileWriter::class));
+    }
+
+    public function testCustomerCheckFactoriesBuildAllToolsWithoutResolvingNativeCustomerCheck(): void {
+        $built = [];
+        $container = $this->sharedContainer($built);
+        $module = $container->get(\OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckModule::class);
+        self::assertCount(16, $module->definitions());
+        self::assertContains('customercheck_link_projectcheck_customer', array_column($module->definitions(), 'name'));
+        foreach (\OCA\Mcp\Modules\Check\CustomerCheck\CustomerCheckToolCatalog::classes() as $tool) {
+            self::assertInstanceOf($tool, $container->get($tool));
+        }
+    }
+
+    public function testCheckSuiteFactoriesBuildToolsWithoutResolvingNativeDependencies(): void {
+        $built = [];
+        $container = $this->sharedContainer($built);
+        foreach (\OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES as $class) {
+            $module = $container->get($class);
+            $factories = (new \ReflectionProperty($module, 'factories'))->getValue($module);
+            $companionTools = [
+                'defectcheck_submit_report', 'healthcheck_mute_alert_temporarily', 'worktimecheck_request_own_time_entry_correction',
+            ];
+            self::assertSame(array_column($module->definitions(), 'name'),
+                array_values(array_diff(array_keys($factories), $companionTools)));
+            foreach ($factories as $name => $factory) {
+                self::assertSame($name, $factory()::definition()->name);
+            }
+        }
+        self::assertSame([], array_filter(array_keys($built), static function (string $id): bool {
+            $namespace = explode('\\', $id, 3);
+            return $namespace[0] === 'OCA' && str_ends_with(strtolower($namespace[1] ?? ''), 'check');
+        }));
     }
 
     public function testFormsAudienceResolvesNativeServicesOnlyThroughRegisteredCallbacks(): void {

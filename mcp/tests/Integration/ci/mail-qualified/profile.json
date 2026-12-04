@@ -14,8 +14,8 @@
   "testRuntime": {
     "phpVersion": "8.5.12",
     "tokenizer": {
-      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/php85-tokenizer-8.5.12-r0.apk",
-      "sha256": "5020af709d77e877db0bd5ed4b3fa3fa8eed037bfbcc4e5852aa5a72390accd1"
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/php85-tokenizer-8.5.13-r0.apk",
+      "sha256": "0d5a2c9786334f7331055b6f76abc31284670ccb3ba921081cbf1018a7bae7d5"
     }
   },
   "upstreamRuntime": {

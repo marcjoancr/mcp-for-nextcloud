@@ -209,6 +209,31 @@ final class OperationsMapperTest extends TestCase {
         $store->reserve($row);$id=str_repeat('a',64);$store->finish('scope','send','succeeded',['delivery_id'=>$id,'source_tool'=>'mail_send','body'=>'private','artifact'=>'private'],100);
         $store->compact(1000);self::assertSame(['delivery_id'=>$id,'source_tool'=>'mail_send'],$store->get('scope','send')['resource_refs']);
     }
+    public function testCheckWriteReceiptsKeepTheirResourceIdsAfterCompaction(): void {
+        $database = new SqliteDatabase($this, [new Version002700Date20261107000000()]);
+        $store = new OperationsMapper($database->connection());
+        $receipts = [
+            'customercheck_link_projectcheck_customer' => ['customercheck_company_id' => 3, 'customercheck_projectcheck_customer_id' => 8],
+            'snackcheck_record_own_consumption' => ['snackcheck_consumption_id' => 4],
+            'ticketcheck_add_internal_note' => ['ticketcheck_ticket_id' => 9, 'ticketcheck_comment_id' => 11],
+            'worktimecheck_request_own_manual_entry' => ['worktimecheck_entry_id' => 15],
+        ];
+        foreach ($receipts as $tool => $refs) {
+            self::assertTrue($store->reserve([
+                'scope_key' => 'scope', 'operation_id' => $tool, 'actor_uid' => 'alice',
+                'tool_name' => $tool, 'effect_digest' => 'digest', 'target_key' => null,
+                'state' => 'running', 'resource_refs' => [], 'created_at' => 100, 'updated_at' => 100,
+            ]));
+            $store->finish('scope', $tool, 'succeeded', $refs + ['content' => 'private'], 100);
+        }
+
+        $store->compact(1000);
+
+        foreach ($receipts as $tool => $refs) {
+            self::assertSame($refs, $store->get('scope', $tool)['resource_refs'], $tool);
+        }
+    }
+
     public function testMailMaintenanceCannotEraseFormsRecoveryOrOriginalAuthority():void {
         $db=new SqliteDatabase($this,[new Version002700Date20261107000000()]);$store=new OperationsMapper($db->connection());
         $row=['scope_key'=>'forms','operation_id'=>'change','actor_uid'=>'alice','tool_name'=>'forms_update','effect_digest'=>'digest','target_key'=>null,'state'=>'running','resource_refs'=>[],'created_at'=>100,'updated_at'=>100];

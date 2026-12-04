@@ -2,6 +2,17 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.17.0
+
+- Group 113 tools for 21 optional Check apps under one integration directory.
+- Add native Check reads, confirmed writes and cross-app workflows with explicit tool selection, native permissions and replay receipts.
+- Qualify DefectCheck submission with the TicketCheck intake facade. Ship versioned native companions for WorkTimeCheck own-entry corrections and HealthCheck timed fingerprint mutes.
+
+## 2.16.0
+
+- Add seven reads and eight confirmed writes for CustomerCheck 1.6.193, covering companies, contacts, opportunities, follow-ups and agreements.
+- Require explicit tool assignment and selection, plus CustomerCheck workspace permissions. Recheck approval under native locks and retain operation receipts for safe retries.
+
 ## 2.15.1
 
 - Accept the two HTTPS file origins observed in native Codex uploads from Denmark East and North Europe.

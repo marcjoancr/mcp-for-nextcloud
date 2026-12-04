@@ -16,6 +16,27 @@ export function createPresentation({ t }) {
 			logs: t('mcp', 'Server log'),
 			mail: t('mcp', 'Mail'),
 			forms: t('mcp', 'Forms'),
+			customercheck: 'CustomerCheck',
+			projectcheck: 'ProjectCheck',
+			contractcheck: 'ContractCheck',
+			inventorycheck: 'InventoryCheck',
+			budgetcheck: 'BudgetCheck',
+			carecheck: 'CareCheck',
+			snackcheck: 'SnackCheck',
+			tourcheck: 'TourCheck',
+			homecheck: 'HomeCheck',
+			audiocheck: 'AudioCheck',
+			surveycheck: 'SurveyCheck',
+			healthcheck: 'HealthCheck',
+			kanzleicheck: 'KanzleiCheck',
+			bookingcheck: 'BookingCheck',
+			nachweischeck: 'NachweisCheck',
+			dutycheck: 'DutyCheck',
+			expensecheck: 'ExpenseCheck',
+			ticketcheck: 'TicketCheck',
+			defectcheck: 'DefectCheck',
+			worktimecheck: 'WorkTimeCheck',
+			maintenancecheck: 'MaintenanceCheck',
 		}
 	}
 	function operationLabels(module = '') {
@@ -67,6 +88,7 @@ export function createPresentation({ t }) {
 			quote: t('mcp', 'quote'),
 			share: t('mcp', 'share'),
 			link: t('mcp', 'link'),
+			link_customer: t('mcp', 'link existing ProjectCheck customers'),
 		}
 	}
 	function operationHint(module, operation) {

@@ -154,10 +154,10 @@ final class GrantPolicyTest extends TestCase {
         }
     }
 
-    public function testReadStartsAllowedAndWriteStartsDenied(): void {
+    public function testDefaultGrantsAllowOnlyNonSensitiveReads(): void {
         foreach (GrantPolicy::CATALOG as $module => $operations) {
             foreach ($operations as $operation) {
-                $expected = $operation === 'read' && !in_array($module, ['logs', 'mail', 'forms'], true);
+                $expected = $operation === 'read' && in_array($module, ['files', 'notes', 'deck', 'contacts', 'tasks', 'calendar', 'people', 'talk'], true);
                 $this->assertSame($expected, $this->policy->granted('alice', $module, $operation), "$module.$operation");
                 $this->assertSame($expected, GrantPolicy::defaultGranted($module, $operation), "$module.$operation");
             }

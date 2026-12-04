@@ -487,6 +487,27 @@
         "PeopleModule",
         "LogsModule",
         "MailModule",
-        "FormsModule"
+        "FormsModule",
+        "CustomerCheckModule",
+        "ProjectCheckModule",
+        "ContractCheckModule",
+        "InventoryCheckModule",
+        "BudgetCheckModule",
+        "MaintenanceCheckModule",
+        "WorkTimeCheckModule",
+        "TicketCheckModule",
+        "DefectCheckModule",
+        "ExpenseCheckModule",
+        "DutyCheckModule",
+        "NachweisCheckModule",
+        "BookingCheckModule",
+        "KanzleiCheckModule",
+        "HealthCheckModule",
+        "SurveyCheckModule",
+        "AudioCheckModule",
+        "HomeCheckModule",
+        "TourCheckModule",
+        "SnackCheckModule",
+        "CareCheckModule"
     ]
 }

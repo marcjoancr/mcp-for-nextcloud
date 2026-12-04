@@ -9,8 +9,10 @@ namespace OCA\Mcp\Modules\Tasks\Execution;
 
 use OCA\Mcp\Platform\Dav\CalDav\CalDavWriter as CalendarDav;
 use OCA\Mcp\Platform\Dav\CalDav\ObjectStore as CalendarStore;
+use OCA\Mcp\Platform\Dav\Collections\Collection as Calendar;
 use RuntimeException;
 use OCA\Mcp\Modules\Tasks\Content\TaskDocument;
+use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
 final class TaskWriter
 {
     public function __construct(
@@ -47,5 +49,27 @@ final class TaskWriter
         }
         $written = $this->store->object($calendar->id, $uri) ?? throw new RuntimeException('Task read back failed');
         return $this->output->item($userId, $this->data->parse($written['data'])) + ['etag' => $written['etag'], 'calendar' => $calendar->path];
+    }
+
+    /** Read-only reconciliation for an idempotent, stable-UID task creation. */
+    public function recoverStable(Calendar $calendar, string $uid, array $expected, string $userId): ?array
+    {
+        $uri = $uid . '.ics';
+        $written = $this->store->object($calendar->id, $uri);
+        if ($written === null) {
+            return null;
+        }
+        $parsed = $this->data->parse($written['data']);
+        $item = $this->data->item($parsed);
+        foreach (['uid', 'summary', 'description', 'due', 'categories'] as $field) {
+            $wanted = match ($field) {
+                'uid' => $uid,
+                default => $expected[$field] ?? null,
+            };
+            if (($item[$field] ?? null) !== $wanted) {
+                throw new ToolFailure(ToolFailure::CONFLICT);
+            }
+        }
+        return $this->output->item($userId, $parsed) + ['etag' => $written['etag'], 'calendar' => $calendar->path];
     }
 }

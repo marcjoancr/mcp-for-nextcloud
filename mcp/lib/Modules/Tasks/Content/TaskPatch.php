@@ -22,12 +22,12 @@ final class TaskPatch
     )
     {
     }
-    public function create(array $arguments, DateTimeImmutable $now): VCalendar
+    public function create(array $arguments, DateTimeImmutable $now, ?string $uid = null): VCalendar
     {
         $calendar = new VCalendar(
             [
                 'VTODO' => [
-                    'UID' => bin2hex(random_bytes(16)),
+                    'UID' => $uid ?? bin2hex(random_bytes(16)),
                     'SUMMARY' => $arguments['summary'],
                     'STATUS' => 'NEEDS-ACTION',
                 ],

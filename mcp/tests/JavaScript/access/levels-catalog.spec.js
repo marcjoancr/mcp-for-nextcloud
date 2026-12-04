@@ -46,6 +46,7 @@ test('the documented mapping: each level adds its tier to the one below', () => 
 		calendar: { read: ['read'], edit: ['read', 'create', 'edit', 'move'], full: modules.calendar },
 		contacts: { read: ['read'], edit: ['read', 'create', 'edit'], full: modules.contacts },
 		talk: { read: ['read'], edit: ['read', 'reply', 'attach', 'quote'], full: modules.talk },
+		projectcheck: { read: ['read'], edit: ['read', 'create', 'edit'], full: ['read', 'create', 'edit', 'link_customer'] },
 	}
 	for (const [module, byLevel] of Object.entries(expect)) {
 		assert.deepEqual(plain(Levels.operationsFor(module, modules[module], 'none')), [], module + ' none')
@@ -54,6 +55,7 @@ test('the documented mapping: each level adds its tier to the one below', () => 
 		}
 	}
 	assert.throws(() => Levels.operationsFor('logs', modules.logs, 'edit'), /Unknown level/)
+	assert.equal(Levels.levelOf('projectcheck', modules.projectcheck, { read: false, create: false, edit: false, link_customer: true }), 'custom')
 })
 
 test('a level read back from its own operations is that level, for every module', () => {

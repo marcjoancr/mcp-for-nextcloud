@@ -222,6 +222,12 @@ cmd_start_nextcloud() {
             set -- "$@" -e SQLITE_DATABASE=nextcloud
             ;;
     esac
+    if [ "$MCP_IT_NC" = 35 ]; then
+        # Avoid Apache worker crashes with the pinned image's tracing JIT during the native suite.
+        printf 'opcache.jit=disable\nopcache.jit_buffer_size=0\n' > "$WORK/disable-jit.ini"
+        chmod 0644 "$WORK/disable-jit.ini"
+        set -- "$@" -v "$WORK/disable-jit.ini:/usr/local/etc/php/conf.d/zz-mcp-it-disable-jit.ini:ro"
+    fi
     if [ "${MCP_IT_REDIS_LOCKING:-0}" = 1 ]; then
         docker run -d --label "mcp.integration.run=$MCP_IT_RUN_ID" --name "${MCP_IT_REDIS_NAME:?}" --network "$NET" \
             redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe >/dev/null

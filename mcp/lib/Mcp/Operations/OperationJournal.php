@@ -36,7 +36,15 @@ final class OperationJournal {
         return $plan + ['operation_id' => $id, 'operation_expires_at' => $expires];
     }
 
-    public function execute(string $tool, string $uid, array $args, \Closure $effect, ?\Closure $authorizeReplay = null): array {
+    /** A resource target serializes confirmed effects on the same actor-owned resource across connections. */
+    public function execute(
+        string $tool,
+        string $uid,
+        array $args,
+        \Closure $effect,
+        ?\Closure $authorizeReplay = null,
+        ?string $resourceTarget = null,
+    ): array {
         $id = $args['operation_id'] ?? '';
         if (!is_string($id) || !preg_match('/^([0-9a-f]{32}\.([0-9]{1,12}))\.([0-9a-f]{64})$/D', $id, $parts)) {
             throw new \InvalidArgumentException('Repeat the operation_id from the approved plan.');
@@ -50,7 +58,7 @@ final class OperationJournal {
         $old = $this->store->get($scope, $id);
         if ($old !== null) return $this->replay($uid, $old, $authorizeReplay);
         if ((int)$parts[2] < $this->clock->getTime()) throw new \InvalidArgumentException('Operation plan expired; preview again.');
-        $target = $tool==='mail_reconcile_operation' ? 'reconcile:'.($args['target_operation_id']??'') : ($tool==='mail_create_tag' ? 'mail-tags' : (isset($args['account_id']) ? 'account:' . (int)$args['account_id'] : (isset($args['draft_id']) ? 'draft:' . $args['draft_id'] : (isset($args['path']) ? 'file:' . $args['path'] : null))));
+        $target = $resourceTarget ?? ($tool==='mail_reconcile_operation' ? 'reconcile:'.($args['target_operation_id']??'') : ($tool==='mail_create_tag' ? 'mail-tags' : (isset($args['account_id']) ? 'account:' . (int)$args['account_id'] : (isset($args['draft_id']) ? 'draft:' . $args['draft_id'] : (isset($args['path']) ? 'file:' . $args['path'] : null)))));
         $row = ['scope_key' => $scope, 'actor_uid' => $uid, 'operation_id' => $id, 'tool_name' => $tool, 'effect_digest' => $fingerprint,
             'target_key' => $target === null ? null : hash('sha256', $uid . "\0" . $target),
             'state' => 'running', 'resource_refs' => ['actor_incarnation'=>$actor] + (isset($args['account_id']) ? ['account_id'=>(int)$args['account_id']] : []), 'created_at' => $this->clock->getTime(), 'updated_at' => $this->clock->getTime()];

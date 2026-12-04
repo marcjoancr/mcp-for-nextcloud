@@ -13,7 +13,7 @@ use OCA\Mcp\L10n\Translator;
 /**
  * Validates tool arguments against the small JSON Schema subset the tools declare, applying defaults.
  *
- * The subset covers scalars (null, string, integer, boolean) plus, since the batch tools arrived, objects and
+ * The subset covers scalars (null, string, integer, number, boolean) plus, since the batch tools arrived, objects and
  * arrays of objects. Nesting is validated with the same rules as the root, so a nested object cannot smuggle in
  * an unknown key or skip its required fields, and errors name the exact path that failed instead of a vague "the
  * arguments were wrong". What is still deliberately absent is the rest of JSON Schema: no oneOf, no $ref, no
@@ -164,11 +164,19 @@ final class ArgumentValidator {
                 && mb_strlen($value) >= ($rule['minLength'] ?? 0)
                 && (!isset($rule['maxLength']) || mb_strlen($value) <= $rule['maxLength']),
             'integer' => is_int($value)
-                && (!isset($rule['minimum']) || $value >= $rule['minimum'])
-                && (!isset($rule['maximum']) || $value <= $rule['maximum']),
+                && self::withinNumericBounds($value, $rule),
+            'number' => (is_int($value) || (is_float($value) && is_finite($value)))
+                && self::withinNumericBounds($value, $rule),
             'boolean' => is_bool($value),
             default => false,
         };
+    }
+
+    private static function withinNumericBounds(int|float $value, array $rule): bool {
+        return (!isset($rule['minimum']) || $value >= $rule['minimum'])
+            && (!isset($rule['maximum']) || $value <= $rule['maximum'])
+            && (!isset($rule['exclusiveMinimum']) || $value > $rule['exclusiveMinimum'])
+            && (!isset($rule['exclusiveMaximum']) || $value < $rule['exclusiveMaximum']);
     }
 
     /**
@@ -180,11 +188,13 @@ final class ArgumentValidator {
         $type = $rule['type'] ?? [];
         $types = is_array($type) ? $type : [$type];
         $parts = [Translator::t('expected %s', [implode(' or ', $types)])];
-        foreach (['minimum', 'maximum', 'minLength', 'maxLength', 'minItems', 'maxItems'] as $bound) {
+        foreach (['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minLength', 'maxLength', 'minItems', 'maxItems'] as $bound) {
             if (isset($rule[$bound])) {
                 $parts[] = match ($bound) {
                     'minimum' => Translator::t('minimum %s', [$rule[$bound]]),
                     'maximum' => Translator::t('maximum %s', [$rule[$bound]]),
+                    'exclusiveMinimum' => Translator::t('greater than %s', [$rule[$bound]]),
+                    'exclusiveMaximum' => Translator::t('less than %s', [$rule[$bound]]),
                     'minLength' => Translator::t('minimum length %s', [$rule[$bound]]),
                     'maxLength' => Translator::t('maximum length %s', [$rule[$bound]]),
                     'minItems' => Translator::t('minimum items %s', [$rule[$bound]]),

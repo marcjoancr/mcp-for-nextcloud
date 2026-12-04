@@ -176,7 +176,27 @@ final class OperationsMapper implements OperationStore, \OCA\Mcp\Modules\Forms\E
             ->andWhere($q->expr()->notLike('tool_name',$q->createNamedParameter('forms_%')))->setMaxResults(100)->executeQuery();
         try{$rows=$r->fetchAll();}finally{$r->closeCursor();}
         foreach($rows as $row){
-            $refs=array_intersect_key($this->decode($row)['resource_refs'],array_flip(['actor_incarnation','authorization','sieve_id','snooze_id','wake_revision','delivery_id','draft_id','file_id','tag_id','alias_id','signature_mode','account_id','source_tool','source_tools','native_state','source','user_expires_at','protocols','authentication_observation','reconciled_operation_id','mutation']));
+            $refs=array_intersect_key($this->decode($row)['resource_refs'],array_flip([
+                'actor_incarnation', 'authorization', 'sieve_id', 'snooze_id', 'wake_revision', 'delivery_id',
+                'draft_id', 'file_id', 'tag_id', 'alias_id', 'signature_mode', 'account_id', 'source_tool',
+                'source_tools', 'native_state', 'source', 'user_expires_at', 'protocols',
+                'authentication_observation', 'reconciled_operation_id', 'mutation', 'customercheck_company_id',
+                'customercheck_contact_id', 'customercheck_deal_id', 'customercheck_activity_id',
+                'projectcheck_project_id', 'projectcheck_time_entry_id', 'contractcheck_contract_id', 'contractcheck_review_task_uid',
+                'inventorycheck_item_id', 'inventorycheck_location_id', 'inventorycheck_movement_id',
+                'budgetcheck_workspace_id', 'budgetcheck_category_id', 'budgetcheck_budget_id',
+                'expensecheck_claim_id', 'maintenancecheck_work_order_id', 'audiocheck_playlist_id',
+                'snackcheck_consumption_id', 'ticketcheck_ticket_id', 'ticketcheck_comment_id',
+                'worktimecheck_entry_id', 'customercheck_projectcheck_customer_id', 'surveycheck_survey_id',
+                'audiocheck_file_id', 'bookingcheck_offering_id',
+                'contractcheck_file_id', 'inventorycheck_out_movement_id', 'inventorycheck_in_movement_id',
+                'inventorycheck_destination_project_id', 'inventorycheck_destination_maintenance_id',
+                'nachweischeck_time_entry_id', 'nachweischeck_project_id', 'nachweischeck_receipt_id',
+                'budgetcheck_transaction_id', 'dutycheck_assignment_id',
+                'defectcheck_form_id', 'defectcheck_submission_key', 'healthcheck_expires_at',
+                'bookingcheck_waitlist_entry_id', 'carecheck_task_catalog_id', 'kanzleicheck_request_id',
+                'worktimecheck_absence_id', 'tourcheck_site_id', 'tourcheck_incident_id', 'client_incident_id',
+            ]));
             if(isset($refs['mutation']))$refs['mutation']=array_intersect_key($refs['mutation'],array_flip(['phase','remote','cache']));
             $u=$this->db->getQueryBuilder();
             $u->update(self::TABLE)->set('state',$u->createNamedParameter($row['state']==='awaiting_user'?'expired':$row['state']))->set('actor_uid',$u->createNamedParameter(''))

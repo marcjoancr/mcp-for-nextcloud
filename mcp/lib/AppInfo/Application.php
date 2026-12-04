@@ -14,6 +14,7 @@ use OCA\Mcp\Mcp\Resources\ResourceRegistry;
 use OCA\Mcp\Platform\Time\UserTimezone;
 use OCA\Mcp\Access\Visibility\VisibilityGuard;
 use OCA\Mcp\Modules\Calendar\CalendarModule;
+use OCA\Mcp\Modules\Check\CheckModuleCatalog;
 use OCA\Mcp\Modules\Deck\DeckModule;
 use OCA\Mcp\Modules\Deck\CommentAccess;
 use OCA\Mcp\Modules\Deck\CommentAudience;
@@ -66,6 +67,7 @@ class Application extends App implements IBootstrap {
         \OCA\Mcp\Modules\Logs\LogsModule::class,
         \OCA\Mcp\Modules\Mail\MailModule::class,
         \OCA\Mcp\Modules\Forms\FormsModule::class,
+        ...CheckModuleCatalog::MODULES,
     ];
 
     public function __construct() {
@@ -684,6 +686,7 @@ class Application extends App implements IBootstrap {
         $context->registerService(\OCA\Mcp\Mcp\Tools\Execution\ToolExecutor::class, static fn (ContainerInterface $c) => new \OCA\Mcp\Mcp\Tools\Execution\ToolExecutor(
             $c->get(\OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability::class), $c->get(LoggerInterface::class),
         ));
+        CheckRegistration::register($context);
         $context->registerService(ToolRegistry::class, static fn (ContainerInterface $c): ToolRegistry => new ToolRegistry(
             array_map(static fn (string $class) => $c->get($class), self::MODULES),
             $c->get(\OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability::class),
