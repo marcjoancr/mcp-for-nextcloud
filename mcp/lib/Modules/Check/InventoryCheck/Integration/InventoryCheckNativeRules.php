@@ -15,10 +15,19 @@ class InventoryCheckNativeRules {
     private const SCALE = 'OCA\\InventoryCheck\\Service\\QtyScale';
     private const CODES = 'OCA\\InventoryCheck\\Service\\CodeRules';
     private const REASONS = 'OCA\\InventoryCheck\\Service\\ReasonCodes';
+    /** Pinned to FlangeService::KEY_PROJECT_ENABLED / KEY_MAINT_ENABLED in InventoryCheck 1.6.0. */
+    private const FLANGE_KEYS = ['project' => 'project_flange_enabled', 'maintenance' => 'maint_flange_enabled'];
 
     public function __construct(private IConfig $config) {}
 
     public function currentScale(): int { return (int)$this->call(self::SCALE, 'current', [$this->config]); }
+
+    public function assertCrossReferenceEnabled(string $destinationKind): void {
+        $key = self::FLANGE_KEYS[$destinationKind] ?? throw new \LogicException('Unsupported InventoryCheck flange destination.');
+        if ($this->config->getAppValue(InventoryCheckNativeServices::APP, $key, '0') !== '1') {
+            throw new \OCA\Mcp\Mcp\Tools\Results\ToolFailure(\OCA\Mcp\Mcp\Tools\Results\ToolFailure::FORBIDDEN);
+        }
+    }
     public function toStorage(mixed $display): int { return (int)$this->call(self::SCALE, 'toStorage', [$this->config, $display]); }
     public function toDisplay(int $storage): int|string { return $this->call(self::SCALE, 'toDisplay', [$this->config, $storage]); }
     public function formatItem(array $item): array { return $this->call(self::SCALE, 'formatItem', [$item, $this->config]); }

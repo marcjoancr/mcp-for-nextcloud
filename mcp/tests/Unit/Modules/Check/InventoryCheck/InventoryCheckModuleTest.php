@@ -17,10 +17,14 @@ use OCA\Mcp\Mcp\Operations\OperationJournal;
 use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
 use OCA\Mcp\Modules\Check\InventoryCheck\Access\InventoryCheckAccess;
 use OCA\Mcp\Modules\Check\InventoryCheck\Integration\InventoryCheckNativeServices;
+use OCA\Mcp\Modules\Check\InventoryCheck\Integration\InventoryCheckDestinationAccess;
 use OCA\Mcp\Modules\Check\InventoryCheck\InventoryCheckModule;
 use OCA\Mcp\Modules\Check\InventoryCheck\InventoryCheckToolCatalog;
 use OCA\Mcp\Modules\Check\InventoryCheck\Reading\InventoryCheckReader;
 use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckAdjustments;
+use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckTransfers;
+use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckMovements;
+use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckLinkedIssues;
 use OCA\Mcp\Modules\Check\InventoryCheck\Integration\InventoryCheckNativeRules;
 use OCA\Mcp\Mcp\Confirmation\PlanChanged;
 use OCA\Mcp\Migration\Version002700Date20261107000000;
@@ -51,6 +55,10 @@ final class InventoryCheckModuleTest extends TestCase {
             'inventorycheck_list_items',
             'inventorycheck_list_balances',
             'inventorycheck_adjust_stock',
+            'inventorycheck_transfer_stock',
+            'inventorycheck_post_stock_movement',
+            'inventorycheck_issue_to_project',
+            'inventorycheck_issue_to_maintenance',
         ], array_keys($definitions));
         foreach (array_slice($definitions, 0, 3) as $definition) {
             self::assertTrue($definition['annotations']['readOnlyHint']);
@@ -106,7 +114,12 @@ final class InventoryCheckModuleTest extends TestCase {
         ];
 
         $plan = $module->call('inventorycheck_adjust_stock', $arguments, 'alice')['structuredContent'];
-        $this->assertEveryWriteToolHasAReadablePlan($module, ['inventorycheck_adjust_stock' => $plan]);
+        $otherPlan = $module->call('inventorycheck_transfer_stock', [
+            'itemId' => 6, 'fromLocationId' => 4, 'toLocationId' => 5, 'quantity' => 1,
+        ], 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, $this->readablePlans($module, [
+            'inventorycheck_adjust_stock' => $plan,
+        ]));
         self::assertTrue($plan['requiresConfirmation']);
         self::assertSame('+1.25', $plan['change']['delta']);
         self::assertSame(3, $plan['change']['quantityScale']);
@@ -137,11 +150,89 @@ final class InventoryCheckModuleTest extends TestCase {
         $module->call('inventorycheck_adjust_stock', $confirmed, 'alice');
     }
 
+    public function testTransferRequiresConfirmationAndUsesNativeAtomicTwoLocationMovement(): void {
+        [$module, $native] = $this->writeFixture();
+        $arguments = ['itemId' => 6, 'fromLocationId' => 4, 'toLocationId' => 5, 'quantity' => 1.25, 'reason' => 'Job 14'];
+        $plan = $module->call('inventorycheck_transfer_stock', $arguments, 'alice')['structuredContent'];
+        $otherPlan = $module->call('inventorycheck_adjust_stock', ['itemId' => 6, 'locationId' => 4, 'delta' => 1], 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, $this->readablePlans($module, [
+            'inventorycheck_transfer_stock' => $plan,
+        ]));
+        self::assertSame('1.25', $plan['transfer']['quantity']);
+        self::assertSame(0, $native->transferCalls);
+        $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+        $result = $module->call('inventorycheck_transfer_stock', $confirmed, 'alice')['structuredContent'];
+        self::assertSame('succeeded', $result['operation']['state']);
+        self::assertSame(1250, $native->transferArguments['qty']);
+        self::assertSame(['item_id' => 6, 'from_location_id' => 4, 'to_location_id' => 5, 'out_movement_id' => 20, 'in_movement_id' => 21], $result['operation']['resource_refs']);
+        self::assertSame(1, $native->transferCalls);
+        $native->allowed = false;
+        $this->expectException(ToolFailure::class);
+        $module->call('inventorycheck_transfer_stock', $confirmed, 'alice');
+    }
+
     public function testNonOfficeUserCannotPreviewAnAdjustment(): void {
         [$module] = $this->writeFixture(office: false);
 
         $this->expectException(ToolFailure::class);
         $module->call('inventorycheck_adjust_stock', ['itemId' => 6, 'locationId' => 4, 'delta' => 1], 'alice');
+    }
+
+    public function testIssueToProjectUsesAuthorizedIdAndFixedNativeReference(): void {
+        [$module, $native] = $this->writeFixture();
+        $arguments = ['itemId' => 6, 'locationId' => 4, 'destinationId' => 73, 'quantity' => 2, 'reason' => 'Project material'];
+        $plan = $module->call('inventorycheck_issue_to_project', $arguments, 'alice')['structuredContent'];
+        self::assertSame('Project 73', $plan['issue']['destinationLabel']);
+        self::assertSame(0, $native->issueRefCalls);
+        $result = $module->call('inventorycheck_issue_to_project', $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame('project', $native->issueRefArguments['refType']);
+        self::assertSame(73, $native->issueRefArguments['refId']);
+        self::assertSame(false, $native->issueRefArguments['notifyLowStock']);
+        self::assertSame(['item_id' => 6, 'location_id' => 4, 'movement_id' => 42, 'destination_project_id' => 73], $result['operation']['resource_refs']);
+    }
+
+    public function testCrossIssueFailsClosedWhenNativeFlangeFeatureIsDisabledAtConfirmation(): void {
+        [$module, $native, $configData] = $this->writeFixture();
+        $arguments = ['itemId' => 6, 'locationId' => 4, 'destinationId' => 73, 'quantity' => 1];
+        $plan = $module->call('inventorycheck_issue_to_project', $arguments, 'alice')['structuredContent'];
+        $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+        $configData->app['inventorycheck']['project_flange_enabled'] = '0';
+        try {
+            $module->call('inventorycheck_issue_to_project', $confirmed, 'alice');
+            self::fail('A disabled native flange must block writes.');
+        } catch (ToolFailure) {
+            self::assertSame(0, $native->issueRefCalls);
+        }
+    }
+
+    public function testCrossIssueFailsClosedOnReplayAfterNativeFlangeIsDisabled(): void {
+        [$module, $native, $configData] = $this->writeFixture();
+        $arguments = ['itemId' => 6, 'locationId' => 4, 'destinationId' => 73, 'quantity' => 1];
+        $plan = $module->call('inventorycheck_issue_to_project', $arguments, 'alice')['structuredContent'];
+        $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+        $module->call('inventorycheck_issue_to_project', $confirmed, 'alice');
+        self::assertSame(1, $native->issueRefCalls);
+        $configData->app['inventorycheck']['project_flange_enabled'] = '0';
+        $this->expectException(ToolFailure::class);
+        $module->call('inventorycheck_issue_to_project', $confirmed, 'alice');
+    }
+
+    public function testReceiveUsesNativeLedgerAndExactStorageQuantity(): void {
+        [$module, $native] = $this->writeFixture();
+        $arguments = ['direction' => 'receive', 'itemId' => 6, 'locationId' => 4, 'quantity' => 1.25, 'reason' => 'Restock'];
+        $plan = $module->call('inventorycheck_post_stock_movement', $arguments, 'alice')['structuredContent'];
+        self::assertSame('1.25', $plan['movement']['quantity']);
+        self::assertSame(0, $native->receiveCalls);
+        $result = $module->call('inventorycheck_post_stock_movement', $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame('succeeded', $result['operation']['state']);
+        self::assertSame(1250, $native->receiveArguments['qty']);
+        self::assertFalse($native->receiveArguments['notifyLowStock']);
+        self::assertSame(['item_id' => 6, 'location_id' => 4, 'movement_id' => 31], $result['operation']['resource_refs']);
+        self::assertSame(1, $native->notifications);
     }
 
     public function testNativeAdjustmentFailureDoesNotTriggerLowStockNotification(): void {
@@ -186,6 +277,20 @@ final class InventoryCheckModuleTest extends TestCase {
         }
     }
 
+    private function readablePlans(InventoryCheckModule $module, array $plans): array {
+        $arguments = [
+            'inventorycheck_adjust_stock' => ['itemId' => 6, 'locationId' => 4, 'delta' => 1],
+            'inventorycheck_transfer_stock' => ['itemId' => 6, 'fromLocationId' => 4, 'toLocationId' => 5, 'quantity' => 1],
+            'inventorycheck_post_stock_movement' => ['direction' => 'receive', 'itemId' => 6, 'locationId' => 4, 'quantity' => 1],
+            'inventorycheck_issue_to_project' => ['itemId' => 6, 'locationId' => 4, 'destinationId' => 73, 'quantity' => 1],
+            'inventorycheck_issue_to_maintenance' => ['itemId' => 6, 'locationId' => 4, 'destinationId' => 83, 'quantity' => 1],
+        ];
+        foreach ($arguments as $name => $input) {
+            if (!isset($plans[$name])) { $plans[$name] = $module->call($name, $input, 'alice')['structuredContent']; }
+        }
+        return $plans;
+    }
+
     /** @return array{InventoryCheckModule, InventoryCheckFakeServices} */
     private function fixture(string $version = '1.6.0', bool $allowed = true): array {
         $apps = $this->createStub(IAppManager::class);
@@ -200,6 +305,8 @@ final class InventoryCheckModuleTest extends TestCase {
         $services = new InventoryCheckNativeServices(static fn (string $class): object => $native->service($class));
         $access = new InventoryCheckAccess($apps, $users, $services);
         $configData = new InMemoryConfig();
+        $configData->app['inventorycheck']['project_flange_enabled'] = '1';
+        $configData->app['inventorycheck']['maint_flange_enabled'] = '1';
         $config = $configData->mock($this);
         $rules = new InventoryCheckFakeRules($config);
         $reader = new InventoryCheckReader($access, $services, $rules);
@@ -211,11 +318,20 @@ final class InventoryCheckModuleTest extends TestCase {
         $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
         $writes = new CheckLocalWrite($states, $journal, $db, static fn (array $tool, string $uid): bool => true);
         $adjustments = new InventoryCheckAdjustments($access, $services, $rules);
+        $transfers = new InventoryCheckTransfers($access, $services, $rules);
+        $movements = new InventoryCheckMovements($access, $services, $rules);
+        $destinations = new InventoryCheckDestinationAccess(static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'Project ' . $id], static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'WO-' . $id]);
+        $linkedIssues = new InventoryCheckLinkedIssues($access, $services, $rules, $destinations);
         $factories = [];
         foreach (InventoryCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = $tool === \OCA\Mcp\Modules\Check\InventoryCheck\Tools\AdjustStock::class
-                ? static fn (): Tool => new $tool($writes, $adjustments, $services)
-                : static fn (): Tool => new $tool($reader);
+            $factories[$tool::definition()->name] = match ($tool) {
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\AdjustStock::class => static fn (): Tool => new $tool($writes, $adjustments, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\TransferStock::class => static fn (): Tool => new $tool($writes, $transfers, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\PostStockMovement::class => static fn (): Tool => new $tool($writes, $movements, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToProject::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToMaintenance::class => static fn (): Tool => new $tool($writes, $linkedIssues, $services),
+                default => static fn (): Tool => new $tool($reader),
+            };
         }
         return [new InventoryCheckModule($factories, $access), $native];
     }
@@ -234,6 +350,8 @@ final class InventoryCheckModuleTest extends TestCase {
         $services = new InventoryCheckNativeServices(static fn (string $class): object => $native->service($class));
         $access = new InventoryCheckAccess($apps, $users, $services);
         $configData = new InMemoryConfig();
+        $configData->app['inventorycheck']['project_flange_enabled'] = '1';
+        $configData->app['inventorycheck']['maint_flange_enabled'] = '1';
         $config = $configData->mock($this);
         $rules = new InventoryCheckFakeRules($config, $scale, $reasonCodeRequired);
         $reader = new InventoryCheckReader($access, $services, $rules);
@@ -246,13 +364,22 @@ final class InventoryCheckModuleTest extends TestCase {
         $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
         $writes = new CheckLocalWrite($states, $journal, $db, static fn (array $tool, string $uid): bool => true);
         $adjustments = new InventoryCheckAdjustments($access, $services, $rules);
+        $transfers = new InventoryCheckTransfers($access, $services, $rules);
+        $movements = new InventoryCheckMovements($access, $services, $rules);
+        $destinations = new InventoryCheckDestinationAccess(static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'Project ' . $id], static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'WO-' . $id]);
+        $linkedIssues = new InventoryCheckLinkedIssues($access, $services, $rules, $destinations);
         $factories = [];
         foreach (InventoryCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = $tool === \OCA\Mcp\Modules\Check\InventoryCheck\Tools\AdjustStock::class
-                ? static fn (): Tool => new $tool($writes, $adjustments, $services)
-                : static fn (): Tool => new $tool($reader);
+            $factories[$tool::definition()->name] = match ($tool) {
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\AdjustStock::class => static fn (): Tool => new $tool($writes, $adjustments, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\TransferStock::class => static fn (): Tool => new $tool($writes, $transfers, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\PostStockMovement::class => static fn (): Tool => new $tool($writes, $movements, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToProject::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToMaintenance::class => static fn (): Tool => new $tool($writes, $linkedIssues, $services),
+                default => static fn (): Tool => new $tool($reader),
+            };
         }
-        return [new InventoryCheckModule($factories, $access), $native];
+        return [new InventoryCheckModule($factories, $access), $native, $configData];
     }
 }
 
@@ -260,6 +387,12 @@ final class InventoryCheckFakeServices {
     public array $calls = [];
     public int $adjustCalls = 0;
     public int $notifications = 0;
+    public int $transferCalls = 0;
+    public int $receiveCalls = 0;
+    public int $issueRefCalls = 0;
+    public array $receiveArguments = [];
+    public array $issueRefArguments = [];
+    public array $transferArguments = [];
     public array $adjustArguments = [];
     public bool $failAdjustment = false;
 
@@ -324,6 +457,21 @@ final class InventoryCheckFakeServices {
                 }
                 public function notifyLowStockAfterChange(int $itemId): void {
                     ++$this->owner->notifications;
+                }
+                public function transfer(string $actorUid, int $itemId, int $fromLocationId, int $toLocationId, int $qty, ?string $reason, ?string $lotCode = null, ?string $locationCode = null, ?string $toLocationCode = null): array {
+                    ++$this->owner->transferCalls;
+                    $this->owner->transferArguments = compact('actorUid', 'itemId', 'fromLocationId', 'toLocationId', 'qty', 'reason', 'lotCode');
+                    return ['movements' => [['id' => 20], ['id' => 21]], 'balances' => []];
+                }
+                public function receive(string $actorUid, int $itemId, int $locationId, int $qty, ?string $reason, ?string $lotCode = null, bool $notifyLowStock = true): array {
+                    ++$this->owner->receiveCalls;
+                    $this->owner->receiveArguments = compact('actorUid', 'itemId', 'locationId', 'qty', 'reason', 'lotCode', 'notifyLowStock');
+                    return ['movements' => [['id' => 31]], 'balances' => []];
+                }
+                public function issueWithRef(string $actorUid, int $itemId, int $locationId, int $qty, ?string $reason, string $refType, int $refId, bool $notifyLowStock = true): array {
+                    ++$this->owner->issueRefCalls;
+                    $this->owner->issueRefArguments = compact('actorUid', 'itemId', 'locationId', 'qty', 'reason', 'refType', 'refId', 'notifyLowStock');
+                    return ['movements' => [['id' => 42]], 'balances' => []];
                 }
             },
             default => throw new \LogicException('Unexpected native service: ' . $class),

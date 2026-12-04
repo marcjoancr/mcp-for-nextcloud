@@ -18,7 +18,7 @@ final class ContractCheckResult {
     public static function contract(array $record): array {
         return array_intersect_key($record, array_flip([
             'id', 'refNo', 'title', 'type', 'partnerId', 'partnerName', 'scope', 'status', 'startDate', 'endDate',
-            'termKind', 'noticeValue', 'noticeUnit', 'noticeAnchor', 'revision', 'deadline',
+            'termKind', 'noticeValue', 'noticeUnit', 'noticeAnchor', 'revision', 'deadline', 'costs',
         ]));
     }
 }

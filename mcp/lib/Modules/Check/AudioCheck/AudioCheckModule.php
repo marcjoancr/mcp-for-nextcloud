@@ -74,7 +74,12 @@ final class AudioCheckModule implements ToolModule, RestrictedModule, PreviewsWr
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'audiocheck_create_own_playlist' ? AudioCheckPlanRenderer::playlist($plan) : null;
+        return match ($tool) {
+            'audiocheck_create_own_playlist' => AudioCheckPlanRenderer::playlist($plan),
+            'audiocheck_rename_own_playlist' => AudioCheckPlanRenderer::rename($plan),
+            'audiocheck_add_playlist_track' => AudioCheckPlanRenderer::track($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

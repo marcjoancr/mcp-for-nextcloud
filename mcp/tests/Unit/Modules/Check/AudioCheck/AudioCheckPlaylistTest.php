@@ -7,7 +7,15 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Tests\Unit\Modules\Check\AudioCheck;
 
+use OCA\Mcp\Access\ResourceScope\FilesAccessGuard;
 use OCA\Mcp\Db\OperationsMapper;
+use OCA\Mcp\Modules\Check\AudioCheck\Access\AudioCheckFiles;
+use OCA\Mcp\Modules\Check\AudioCheck\Reading\AudioCheckLibraryReader;
+use OCA\Mcp\Modules\Check\AudioCheck\Tools\AddPlaylistTrack;
+use OCA\Mcp\Modules\Check\AudioCheck\Tools\RenameOwnPlaylist;
+use OCA\Mcp\Modules\Check\AudioCheck\Tools\SearchLibrary;
+use OCA\Mcp\Modules\Check\AudioCheck\Writing\AudioCheckPlaylistChanges;
+use OCP\Files\File;
 use OCA\Mcp\Mcp\Confirmation\PlanState;
 use OCA\Mcp\Mcp\Operations\OperationJournal;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
@@ -40,7 +48,6 @@ final class AudioCheckPlaylistTest extends TestCase {
         $tool = 'audiocheck_create_own_playlist';
         $arguments = ['name' => ' My playlist '];
         $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
-        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
         self::assertSame(['name' => 'My playlist', 'ownerUid' => 'alice'], $plan['after']);
         self::assertSame([], $service->playlists);
 
@@ -58,6 +65,47 @@ final class AudioCheckPlaylistTest extends TestCase {
         $service->appEnabled = false;
         $this->expectExceptionMessage(ToolFailure::FORBIDDEN);
         $module->call($tool, $confirmed, 'alice');
+    }
+
+    public function testLibrarySearchAndPlaylistEditsRevalidateTheFile(): void {
+        $service = new PlaylistNativeFixture();
+        $module = $this->build($service);
+        $service->createPlaylist('alice', 'Old name');
+        $create = $module->call('audiocheck_create_own_playlist', ['name' => 'Another list'], 'alice')['structuredContent'];
+        $renameArgs = ['playlistId' => 17, 'name' => ' New name '];
+        $rename = $module->call('audiocheck_rename_own_playlist', $renameArgs, 'alice')['structuredContent'];
+        $trackArgs = ['playlistId' => 17, 'fileId' => 51];
+        $track = $module->call('audiocheck_add_playlist_track', $trackArgs, 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, [
+            'audiocheck_create_own_playlist' => $create,
+            'audiocheck_rename_own_playlist' => $rename,
+            'audiocheck_add_playlist_track' => $track,
+        ]);
+        $results = $module->call('audiocheck_search_library', ['query' => 'song'], 'alice')['structuredContent'];
+        self::assertSame([51], array_column($results['items'], 'fileId'));
+        self::assertArrayNotHasKey('total', $results);
+        self::assertArrayNotHasKey('relPath', $results['items'][0]);
+
+        $renameConfirmation = $renameArgs + [
+            'confirm' => true, 'plan_state' => $rename['plan_state'], 'operation_id' => $rename['operation_id'],
+        ];
+        self::assertSame('New name', $module->call('audiocheck_rename_own_playlist', $renameConfirmation, 'alice')['structuredContent']['playlist']['name']);
+
+        // The rename changes the playlist named in the signed preview. Refresh before approving the track.
+        $track = $module->call('audiocheck_add_playlist_track', $trackArgs, 'alice')['structuredContent'];
+        $trackConfirmation = $trackArgs + [
+            'confirm' => true, 'plan_state' => $track['plan_state'], 'operation_id' => $track['operation_id'],
+        ];
+        self::assertSame([], $service->playlists[0]['row']['items']);
+        $added = $module->call('audiocheck_add_playlist_track', $trackConfirmation, 'alice')['structuredContent'];
+        self::assertSame(['playlist_id' => 17, 'file_id' => 51], $added['operation']['resource_refs']);
+        self::assertTrue($module->call('audiocheck_add_playlist_track', $trackConfirmation, 'alice')['structuredContent']['operation']['replayed']);
+        self::assertCount(1, $service->playlists[0]['row']['items']);
+
+        $service->fileReadable = false;
+        self::assertSame([], $module->call('audiocheck_search_library', ['query' => 'song'], 'alice')['structuredContent']['items']);
+        $this->expectExceptionMessage(ToolFailure::NOT_FOUND);
+        $module->call('audiocheck_add_playlist_track', $trackConfirmation, 'alice');
     }
 
     public function testListsOneStablePageAndDeniesAccessBeforeQuerying(): void {
@@ -113,9 +161,21 @@ final class AudioCheckPlaylistTest extends TestCase {
         $writer = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
         $reader = new AudioCheckPlaylistReader($access, $db);
         $writerCapability = new AudioCheckPlaylistWriter($access, $native);
+        $scope = $this->createStub(FilesAccessGuard::class);
+        $scope->method('isVisible')->willReturn(true);
+        $service->file = $this->createStub(File::class);
+        $service->file->method('getId')->willReturn(51);
+        $service->file->method('getName')->willReturn('Song.ogg');
+        $service->file->method('getEtag')->willReturn('current');
+        $files = new AudioCheckFiles($native, $scope);
+        $changes = new AudioCheckPlaylistChanges($access, $native, $files, $db);
+        $library = new AudioCheckLibraryReader($access, $native, $files);
         $factories = [
             'audiocheck_list_own_playlists' => static fn () => new ListOwnPlaylists($reader),
             'audiocheck_create_own_playlist' => static fn () => new CreateOwnPlaylist($writer, $writerCapability),
+            'audiocheck_search_library' => static fn () => new SearchLibrary($library),
+            'audiocheck_rename_own_playlist' => static fn () => new RenameOwnPlaylist($writer, $changes),
+            'audiocheck_add_playlist_track' => static fn () => new AddPlaylistTrack($writer, $changes),
         ];
         return new AudioCheckModule($factories, $access);
     }
@@ -124,6 +184,8 @@ final class AudioCheckPlaylistTest extends TestCase {
 final class PlaylistNativeFixture {
     public SqliteDatabase $database;
     public bool $appEnabled = true;
+    public bool $fileReadable = true;
+    public File $file;
     public array $playlists = [];
 
     public function canUseApp(string $uid): bool {
@@ -139,6 +201,34 @@ final class PlaylistNativeFixture {
 
     public function listPlaylists(string $uid): array {
         return array_values(array_column(array_filter($this->playlists, static fn (array $p): bool => $p['owner'] === $uid), 'row'));
+    }
+
+    public function resolveReadableFile(string $uid, int $fileId): File {
+        if (!$this->fileReadable || $uid !== 'alice' || $fileId !== 51) {
+            throw new \RuntimeException('Unavailable synthetic file');
+        }
+        return $this->file;
+    }
+
+    public function listTracks(string $uid, ?string $kind, ?string $query, string $sort, int $page, int $limit): array {
+        return ['items' => [
+            ['fileId' => 51, 'title' => 'Song', 'durationMs' => 2000, 'relPath' => 'private.ogg'],
+            ['fileId' => 52, 'title' => 'Unavailable track'],
+        ], 'total' => 2];
+    }
+
+    public function updatePlaylist(string $uid, int $id, array $data): array {
+        $this->getPlaylist($uid, $id);
+        $this->playlists[0]['row']['name'] = $data['name'];
+        $this->database->dbal->update('ac_playlists', ['name' => $data['name']], ['id' => $id]);
+        return $this->playlists[0]['row'];
+    }
+
+    public function addItem(string $uid, int $id, int $fileId): array {
+        $this->getPlaylist($uid, $id);
+        $this->resolveReadableFile($uid, $fileId);
+        $this->playlists[0]['row']['items'][] = ['fileId' => $fileId, 'unavailable' => false];
+        return $this->playlists[0]['row'];
     }
 
     public function getPlaylist(string $uid, int $id): array {

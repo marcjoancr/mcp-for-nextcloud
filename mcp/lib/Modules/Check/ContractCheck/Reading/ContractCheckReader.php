@@ -48,4 +48,32 @@ final class ContractCheckReader {
         }
         return ['contract' => ContractCheckResult::contract($this->native->deadlines()->serialize($contract, $uid, false))];
     }
+
+    public function prepareReviewTask(int $id, string $calendar, string $uid): array {
+        $data = $this->read($id, $uid)['contract'];
+        $calendar = trim($calendar);
+        if ($calendar === '' || strlen($calendar) > 1024) {
+            throw new \InvalidArgumentException('Choose a writable task calendar path.');
+        }
+        $deadline = $data['deadline']['cancelBy'] ?? null;
+        $title = 'Review contract: ' . $data['title'];
+        $description = sprintf(
+            'Review ContractCheck contract #%d (revision %d). Reference: %s. Re-read the contract before acting.',
+            $data['id'], $data['revision'], $data['refNo'] ?? 'no reference'
+        );
+        $payload = [
+            'calendar' => $calendar,
+            'summary' => mb_substr($title, 0, 1024),
+            'description' => $description,
+            'categories' => ['contract-review'],
+        ];
+        if (is_string($deadline) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $deadline) === 1) {
+            $payload['due'] = $deadline;
+        }
+        return [
+            'contract' => ['id' => $data['id'], 'revision' => $data['revision'], 'deadline' => $deadline],
+            'tasksCreateTaskArguments' => $payload,
+            'nextStep' => 'Review this payload, then call tasks_create_task with it; Tasks will request its own confirmation before writing.',
+        ];
+    }
 }

@@ -24,6 +24,13 @@ final class WorkTimeCheckNativeServices {
         return ($this->resolve)('OCA\\ArbeitszeitCheck\\Service\\PermissionService');
     }
 
+    public function ownAbsencesBetween(string $uid, string $from, string $to): array {
+        $service = ($this->resolve)('OCA\\ArbeitszeitCheck\\Service\\AbsenceService');
+        return $service->getAbsencesByUser($uid, [
+            'date_range' => ['start' => new \DateTime($from), 'end' => new \DateTime($to)],
+        ]);
+    }
+
     public function timeEntryMapper(): object {
         return ($this->resolve)('OCA\\ArbeitszeitCheck\\Db\\TimeEntryMapper');
     }

@@ -22,6 +22,10 @@ final class SurveyCheckNativeServices {
 		return ($this->resolve)('OCA\\SurveyCheck\\Service\\RoleService');
 	}
 
+	public function sanitizer(): object {
+		return ($this->resolve)('OCA\\SurveyCheck\\Service\\SanitizeService');
+	}
+
 	public function surveys(): object {
 		return ($this->resolve)('OCA\\SurveyCheck\\Service\\SurveyService');
 	}

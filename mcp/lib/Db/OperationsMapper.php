@@ -182,12 +182,17 @@ final class OperationsMapper implements OperationStore, \OCA\Mcp\Modules\Forms\E
                 'source_tools', 'native_state', 'source', 'user_expires_at', 'protocols',
                 'authentication_observation', 'reconciled_operation_id', 'mutation', 'customercheck_company_id',
                 'customercheck_contact_id', 'customercheck_deal_id', 'customercheck_activity_id',
-                'projectcheck_project_id', 'projectcheck_time_entry_id', 'contractcheck_contract_id',
+                'projectcheck_project_id', 'projectcheck_time_entry_id', 'contractcheck_contract_id', 'contractcheck_review_task_uid',
                 'inventorycheck_item_id', 'inventorycheck_location_id', 'inventorycheck_movement_id',
                 'budgetcheck_workspace_id', 'budgetcheck_category_id', 'budgetcheck_budget_id',
                 'expensecheck_claim_id', 'maintenancecheck_work_order_id', 'audiocheck_playlist_id',
                 'snackcheck_consumption_id', 'ticketcheck_ticket_id', 'ticketcheck_comment_id',
-                'worktimecheck_entry_id', 'customercheck_projectcheck_customer_id',
+                'worktimecheck_entry_id', 'customercheck_projectcheck_customer_id', 'surveycheck_survey_id',
+                'audiocheck_file_id', 'bookingcheck_offering_id',
+                'contractcheck_file_id', 'inventorycheck_out_movement_id', 'inventorycheck_in_movement_id',
+                'inventorycheck_destination_project_id', 'inventorycheck_destination_maintenance_id',
+                'nachweischeck_time_entry_id', 'nachweischeck_project_id', 'nachweischeck_receipt_id',
+                'budgetcheck_transaction_id', 'dutycheck_assignment_id',
             ]));
             if(isset($refs['mutation']))$refs['mutation']=array_intersect_key($refs['mutation'],array_flip(['phase','remote','cache']));
             $u=$this->db->getQueryBuilder();

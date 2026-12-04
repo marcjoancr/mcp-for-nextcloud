@@ -70,7 +70,12 @@ final class BudgetCheckModule implements ToolModule, PreviewsWrites, RendersPlan
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'budgetcheck_create_monthly_target' ? (new BudgetCheckPlanRenderer())->render($plan) : null;
+        return match ($tool) {
+            'budgetcheck_create_monthly_target' => (new BudgetCheckPlanRenderer())->render($plan),
+            'budgetcheck_create_transaction' => (new BudgetCheckPlanRenderer())->transaction($plan),
+            'budgetcheck_update_transaction' => (new BudgetCheckPlanRenderer())->transactionUpdate($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

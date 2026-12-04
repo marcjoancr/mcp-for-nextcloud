@@ -10,11 +10,12 @@ namespace OCA\Mcp\Modules\Check\CareCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\CareCheck\Tools\ReadCoverageSummary;
+use OCA\Mcp\Modules\Check\CareCheck\Tools\PrepareOperationalTask;
 
 final class CareCheckToolCatalog {
 	/** @return list<class-string<Tool>> */
 	public static function classes(): array {
-		return [ReadCoverageSummary::class];
+		return [ReadCoverageSummary::class, PrepareOperationalTask::class];
 	}
 
 	/** @return array<string, array<string, mixed>> */

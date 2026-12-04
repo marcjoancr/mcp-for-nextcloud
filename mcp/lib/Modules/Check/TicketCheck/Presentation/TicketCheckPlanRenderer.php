@@ -11,6 +11,37 @@ namespace OCA\Mcp\Modules\Check\TicketCheck\Presentation;
 use OCA\Mcp\Mcp\Confirmation\PlanText;
 
 final class TicketCheckPlanRenderer {
+    public static function createCustomerSupportTicket(array $plan): ?string {
+        $target = $plan['target'] ?? [];
+        $ticket = $plan['ticket'] ?? [];
+        if (!isset($target['companyName'], $target['ticketCustomerName'], $ticket['title'], $ticket['description'])
+            || !is_string($target['companyName']) || !is_string($target['ticketCustomerName'])
+            || !is_string($ticket['title']) || !is_string($ticket['description'])) {
+            return null;
+        }
+        return implode("\n\n", [
+            'Create a TicketCheck support ticket for CustomerCheck company ' . PlanText::quoted($target['companyName']),
+            'TicketCheck customer · ' . PlanText::quoted($target['ticketCustomerName']),
+            'Ticket · ' . PlanText::quoted($ticket['title']) . ' (' . PlanText::inline($ticket['priority']) . ')',
+            'Description · ' . PlanText::quoted($ticket['description']),
+            'Customer notification · disabled.',
+        ]);
+    }
+
+    public static function createTicket(array $plan): ?string {
+        $ticket = $plan['ticket'] ?? [];
+        if (!isset($ticket['title'], $ticket['description'], $ticket['priority'])
+            || !is_string($ticket['title']) || !is_string($ticket['description']) || !is_string($ticket['priority'])) {
+            return null;
+        }
+        return implode("\n\n", [
+            'Create a TicketCheck ticket · ' . PlanText::quoted($ticket['title']),
+            'Priority · ' . PlanText::inline($ticket['priority']),
+            'Description · ' . PlanText::quoted($ticket['description']),
+            'Customer notification · disabled.',
+        ]);
+    }
+
     public static function internalNote(array $plan): ?string {
         $target = $plan['target'] ?? [];
         $note = $plan['note'] ?? [];

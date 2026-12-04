@@ -65,7 +65,24 @@ final class ContractCheckModuleTest extends TestCase {
         $tool = 'contractcheck_create_contract_draft';
         $arguments = ['title' => 'Renewal', 'endDate' => '2027-01-15', 'noticeValue' => 2, 'noticeUnit' => 'months'];
         $plan = $module->preview($tool, $arguments, 'alice');
-        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        $this->assertEveryWriteToolHasAReadablePlan($module, [
+            $tool => $plan,
+            'contractcheck_update_contract' => [
+                'target' => ['id' => 17, 'title' => 'Renewal', 'revision' => 3],
+                'before' => ['title' => 'Renewal', 'refNo' => null, 'endDate' => '2027-01-15', 'notes' => null],
+                'after' => ['title' => 'Renewed', 'refNo' => null, 'endDate' => '2027-01-15', 'notes' => null],
+            ],
+            'contractcheck_link_document' => [
+                'target' => ['contractId' => 17, 'title' => 'Renewal'],
+                'after' => ['fileId' => 24, 'name' => 'signed.pdf', 'kind' => 'contract'],
+            ],
+            'contractcheck_create_review_task' => [
+                'contract' => ['id' => 17, 'revision' => 3],
+                'task' => ['summary' => 'Review contract: Renewal'],
+                'calendar' => ['path' => '/remote.php/dav/calendars/alice/work/'],
+                'shared' => [],
+            ],
+        ]);
         self::assertSame('restricted', $plan['after']['scope']);
         self::assertSame('alice', $plan['after']['ownerUid']);
         self::assertSame([], $service->creates);

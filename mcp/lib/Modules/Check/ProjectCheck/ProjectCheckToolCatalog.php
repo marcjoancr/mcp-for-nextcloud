@@ -12,6 +12,8 @@ use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateOwnTimeEntry;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListOwnTimeEntries;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProject;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\SearchProjects;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateProject;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ChangeProjectStatus;
 
 final class ProjectCheckToolCatalog {
     /** @return list<class-string> */
@@ -21,6 +23,8 @@ final class ProjectCheckToolCatalog {
             ReadProject::class,
             ListOwnTimeEntries::class,
             CreateOwnTimeEntry::class,
+            CreateProject::class,
+            ChangeProjectStatus::class,
         ];
     }
 

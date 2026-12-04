@@ -52,6 +52,11 @@ final class DutyCheckAccess {
         }
     }
 
+    public function assertPlanningAccess(string $uid): void {
+        $this->assertReadAccess($uid);
+        $this->native->accessControl()->requirePlannerOrAdmin($uid);
+    }
+
     private function isCurrentSessionUser(IUser $user, string $uid): bool {
         $sessionUser = $this->session->getUser();
         return $sessionUser !== null

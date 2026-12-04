@@ -9,11 +9,13 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\WorkTimeCheck;
 
 use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\ListOwnTimeEntries;
+use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\ListOwnAbsences;
+use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\CompareOwnDutyAbsences;
 use OCA\Mcp\Modules\Check\WorkTimeCheck\Tools\RequestOwnManualEntry;
 
 final class WorkTimeCheckToolCatalog {
     public static function classes(): array {
-        return [ListOwnTimeEntries::class, RequestOwnManualEntry::class];
+        return [ListOwnTimeEntries::class, ListOwnAbsences::class, CompareOwnDutyAbsences::class, RequestOwnManualEntry::class];
     }
 
     public static function definitions(): array {

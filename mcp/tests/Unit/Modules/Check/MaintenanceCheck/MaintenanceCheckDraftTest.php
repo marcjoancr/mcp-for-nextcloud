@@ -18,7 +18,11 @@ use OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckModule;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\MaintenanceCheckToolCatalog;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Integration\MaintenanceCheckNativeServices;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\CreateWorkOrderDraft;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\SetChecklistResult;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrderChecklist;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Reading\MaintenanceCheckReader;
 use OCA\Mcp\Modules\Check\MaintenanceCheck\Writing\MaintenanceCheckDrafts;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Writing\MaintenanceCheckChecklist;
 use OCA\Mcp\OAuth\ConnectionContext;
 use OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
 use OCA\Mcp\Tests\Support\OperationActors;
@@ -39,7 +43,15 @@ final class MaintenanceCheckDraftTest extends TestCase {
         $tool = 'maintenancecheck_create_work_order_draft';
         $arguments = ['customerId' => 3, 'title' => ' Pump repair '];
         $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
-        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        $checklistPlan = $module->call('maintenancecheck_set_checklist_result', [
+            'workOrderId' => 17, 'itemCode' => 'inspect', 'result' => 'ok',
+        ], 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, [
+            $tool => $plan,
+            'maintenancecheck_set_checklist_result' => $checklistPlan,
+        ]);
+        $checklistRead = $module->call('maintenancecheck_list_work_order_checklist', ['workOrderId' => 17], 'alice')['structuredContent'];
+        self::assertSame(['code' => 'inspect', 'label' => 'Inspect unit', 'result' => null, 'note' => null, 'visible' => true], $checklistRead['items'][0]);
         self::assertSame('Example customer', $plan['after']['customerName']);
         self::assertSame('draft', $plan['after']['status']);
         self::assertSame([], $service->creates);
@@ -54,6 +66,15 @@ final class MaintenanceCheckDraftTest extends TestCase {
         $retry = $module->call($tool, $confirmed, 'alice')['structuredContent'];
         self::assertTrue($retry['operation']['replayed']);
         self::assertCount(1, $service->creates);
+
+        $checklistArgs = ['workOrderId' => 17, 'itemCode' => 'inspect', 'result' => 'ok', 'note' => 'Seal intact'];
+        $checklistPlan = $module->call('maintenancecheck_set_checklist_result', $checklistArgs, 'alice')['structuredContent'];
+        $checklistResult = $module->call('maintenancecheck_set_checklist_result', $checklistArgs + [
+            'confirm' => true, 'plan_state' => $checklistPlan['plan_state'], 'operation_id' => $checklistPlan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame('ok', $checklistResult['result']);
+        self::assertSame(['work_order_id' => 17], $checklistResult['operation']['resource_refs']);
+        self::assertSame(['alice', 17, 'inspect', ['result' => 'ok', 'note' => 'Seal intact']], $service->checklistCalls[0]);
 
         $service->office = false;
         $this->expectExceptionMessage(ToolFailure::FORBIDDEN);
@@ -78,8 +99,11 @@ final class MaintenanceCheckDraftTest extends TestCase {
         $states = new PlanState((new InMemoryConfig())->mock($this));
         $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
         $writer = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
+        $reader = new MaintenanceCheckReader($access, $native);
         $factories = array_fill_keys(array_keys(MaintenanceCheckToolCatalog::definitions()), static fn () => throw new \LogicException('Read factory unused'));
         $factories['maintenancecheck_create_work_order_draft'] = static fn () => new CreateWorkOrderDraft($writer, new MaintenanceCheckDrafts($access, $native));
+        $factories['maintenancecheck_set_checklist_result'] = static fn () => new SetChecklistResult($writer, new MaintenanceCheckChecklist($access, $native));
+        $factories['maintenancecheck_list_work_order_checklist'] = static fn () => new ReadWorkOrderChecklist($reader);
         return new MaintenanceCheckModule($factories, $access);
     }
 }
@@ -87,6 +111,7 @@ final class MaintenanceCheckDraftTest extends TestCase {
 final class WorkOrderDraftFixture {
     public bool $office = true;
     public array $creates = [];
+    public array $checklistCalls = [];
 
     public function canUseApp(string $uid): bool {
         return $uid === 'alice';
@@ -100,6 +125,10 @@ final class WorkOrderDraftFixture {
         return $this;
     }
 
+    public function assertCanExecute(string $uid, object $workOrder): void {
+        if ($uid !== 'alice' || $workOrder !== $this) { throw new \RuntimeException('Expected native executor ACL check.'); }
+    }
+
     public function getName(): string {
         return 'Example customer';
     }
@@ -111,5 +140,14 @@ final class WorkOrderDraftFixture {
 
     public function get(int $id, string $uid): array {
         return ['id' => $id, 'number' => 'WO-2026-00017', 'status' => 'draft', 'customerId' => 3, 'description' => 'Excluded'];
+    }
+
+    public function detail(int $id): array {
+        return ['items' => [['code' => 'inspect', 'label' => 'Inspect unit', 'result' => null, 'note' => null, 'visible' => true]], 'assessment' => ['allowed' => false]];
+    }
+
+    public function setResult(string $uid, int $workOrderId, string $itemCode, array $body): array {
+        $this->checklistCalls[] = [$uid, $workOrderId, $itemCode, $body];
+        return ['items' => [['code' => $itemCode, 'result' => $body['result']]], 'assessment' => ['allowed' => false], 'clearedItemCodes' => []];
     }
 }

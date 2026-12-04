@@ -24,13 +24,13 @@ final class TaskCreator
     )
     {
     }
-    private function prepare(array $arguments, string $userId): array
+    private function prepare(array $arguments, string $userId, ?string $stableUid = null): array
     {
         $calendar = $this->access->resolveWritable($userId, $arguments['calendar'], 'VTODO');
         $row = null;
         $before = null;
         $now = $this->time->now();
-        $after = $this->patch->create($arguments, $now);
+        $after = $this->patch->create($arguments, $now, $stableUid);
         $plan = $this->plans->build(
             'tasks_create_task',
             $calendar,
@@ -62,5 +62,38 @@ final class TaskCreator
                 $this->writer->save($prepared, $userId), $prepared['calendar'], $arguments,
             ));
         });
+    }
+
+    /** Confirmed internal integration entrypoint; ordinary tasks_create_task keeps its random-UID contract. */
+    public function executeStable(array $arguments, string $userId, string $uid): array
+    {
+        $calendar = $this->access->resolveWritable($userId, $arguments['calendar'], 'VTODO');
+        return $this->parent->guarded($calendar, $arguments, function () use ($arguments, $userId, $uid): array {
+            $prepared = $this->parent->plan($this->prepare($arguments, $userId, $uid), $arguments, $userId, false);
+            $this->plans->assertAcknowledged($prepared['plan'], $arguments);
+            return self::stableResult($this->parent->afterWrite(
+                $this->writer->save($prepared, $userId), $prepared['calendar'], $arguments,
+            ));
+        });
+    }
+
+    /** Reconcile an earlier confirmed stable-UID creation without issuing another DAV write. */
+    public function recoverStable(array $arguments, string $userId, string $uid): ?array
+    {
+        $calendar = $this->access->resolveWritable($userId, $arguments['calendar'], 'VTODO');
+        $result = $this->writer->recoverStable($calendar, $uid, $arguments, $userId);
+        return $result === null ? null : self::stableResult($result);
+    }
+
+    /** Run the same shared-calendar acknowledgment check used by the public Tasks writer. */
+    public function assertAcknowledged(array $plan, array $arguments): void
+    {
+        $this->plans->assertAcknowledged($plan, $arguments);
+    }
+
+    /** Keep this cross-module receipt to the stable task identity and user-facing essentials. */
+    private static function stableResult(array $result): array
+    {
+        return array_intersect_key($result, array_flip(['uid', 'summary', 'due', 'etag', 'calendar']));
     }
 }

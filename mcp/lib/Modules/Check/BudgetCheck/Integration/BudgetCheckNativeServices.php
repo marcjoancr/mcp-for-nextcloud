@@ -41,6 +41,10 @@ final class BudgetCheckNativeServices {
         return ($this->resolve)('OCA\\BudgetCheck\\Service\\SnapshotService');
     }
 
+    public function analytics(): object {
+        return ($this->resolve)('OCA\\BudgetCheck\\Service\\AnalyticsService');
+    }
+
     public function categories(): object {
         return ($this->resolve)('OCA\\BudgetCheck\\Service\\CategoryService');
     }

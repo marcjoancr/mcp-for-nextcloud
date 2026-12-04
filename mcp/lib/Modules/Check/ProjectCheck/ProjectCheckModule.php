@@ -66,7 +66,13 @@ final class ProjectCheckModule implements ToolModule, PreviewsWrites, RendersPla
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'projectcheck_create_own_time_entry' ? (new ProjectCheckPlanRenderer())->render($plan) : null;
+        $renderer = new ProjectCheckPlanRenderer();
+        return match ($tool) {
+            'projectcheck_create_own_time_entry' => $renderer->render($plan),
+            'projectcheck_create_project' => $renderer->renderProject($plan),
+            'projectcheck_change_project_status' => $renderer->renderStatus($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

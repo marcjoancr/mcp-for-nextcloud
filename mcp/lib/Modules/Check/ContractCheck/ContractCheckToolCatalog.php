@@ -13,10 +13,15 @@ use OCA\Mcp\Mcp\Tools\WriteTool;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\ListContracts;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\ReadContract;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\CreateContractDraft;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\PrepareContractReviewTask;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\CreateReviewTask;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\UpdateContract;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\LinkContractDocument;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ListContractDocuments;
 
 final class ContractCheckToolCatalog {
     /** @return list<class-string<Tool>> */
-    public static function classes(): array { return [ListContracts::class, ReadContract::class, CreateContractDraft::class]; }
+    public static function classes(): array { return [ListContracts::class, ReadContract::class, ListContractDocuments::class, CreateContractDraft::class, PrepareContractReviewTask::class, CreateReviewTask::class, UpdateContract::class, LinkContractDocument::class]; }
     /** @return array<string,array<string,mixed>> */
     public static function definitions(): array {
         $result = [];

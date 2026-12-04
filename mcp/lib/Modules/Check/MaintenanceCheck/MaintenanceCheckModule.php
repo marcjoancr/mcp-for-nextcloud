@@ -78,7 +78,11 @@ final class MaintenanceCheckModule implements ToolModule, RestrictedModule, Prev
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'maintenancecheck_create_work_order_draft' ? MaintenanceCheckPlanRenderer::draft($plan) : null;
+        return match ($tool) {
+            'maintenancecheck_create_work_order_draft' => MaintenanceCheckPlanRenderer::draft($plan),
+            'maintenancecheck_set_checklist_result' => MaintenanceCheckPlanRenderer::checklist($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

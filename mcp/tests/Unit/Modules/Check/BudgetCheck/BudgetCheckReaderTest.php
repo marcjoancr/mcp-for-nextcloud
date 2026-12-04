@@ -44,6 +44,83 @@ final class BudgetCheckReaderTest extends TestCase {
         $this->reader(new \stdClass())->listTransactions(['workspaceId' => 4, 'from' => '2024-01-01', 'to' => '2026-01-01'], 'account');
     }
 
+    public function testForecastDelegatesToNativeWorkspaceAndSelectsFinancialSummaryFields(): void {
+        $service = new class {
+            public array $calls = [];
+            public function monthForecast(int $workspaceId, string $uid): array {
+                $this->calls[] = [$workspaceId, $uid];
+                return [
+                    'yearMonth' => '2026-12', 'elapsedDays' => 4, 'daysInMonth' => 31,
+                    'mtd' => ['income' => ['minor' => 1], 'expense' => ['minor' => 2], 'specialExpense' => ['minor' => 3]],
+                    'scheduledRemainder' => ['expense' => ['minor' => 4], 'income' => ['minor' => 5]],
+                    'projected' => ['expense' => ['minor' => 6], 'income' => ['minor' => 7], 'netResult' => ['minor' => 1]],
+                    'budget' => ['plannedTotal' => ['minor' => 8], 'actualTotal' => ['minor' => 2], 'projectedConsumptionRatio' => 0.75],
+                    'method' => 'native-linear-plus-scheduled', 'dataSufficient' => true,
+                    'transactions' => ['secret'],
+                ];
+            }
+        };
+        $reader = $this->reader($service);
+        $native = new BudgetCheckNativeServices(static function (string $name) use ($service): object {
+            if (str_ends_with($name, '\\AccessControlService')) {
+                return new class { public function canUseApp(string $uid): bool { return $uid === 'account'; } };
+            }
+            if (str_ends_with($name, '\\AnalyticsService')) { return $service; }
+            return new \stdClass();
+        });
+        $reader = new BudgetCheckReader($this->access($native), $native);
+        $result = $reader->readForecast(['workspaceId' => 4], 'account');
+        self::assertSame([[4, 'account']], $service->calls);
+        self::assertSame(31, $result['daysInMonth']);
+        self::assertArrayNotHasKey('transactions', $result);
+    }
+
+    public function testProjectSummaryUsesOnlyAuthorizedBudgetWorkspaceId(): void {
+        $service = new class {
+            public array $calls = [];
+            public function projectPeriod(int $workspaceId, string $uid, ?string $month): array {
+                $this->calls[] = [$workspaceId, $uid, $month];
+                return [
+                    'workspace' => ['id' => 14, 'name' => 'Budget workspace', 'type' => 'project', 'role' => 'manager', 'currencyCode' => 'EUR', 'projectStartDate' => '2026-01-01', 'projectEndDate' => '2026-12-31', 'projectTotalCapMinor' => 10000, 'private' => 'secret'],
+                    'yearMonth' => '2026-05', 'window' => ['from' => '2026-05-01', 'to' => '2026-05-31'],
+                    'monthLedger' => ['transactionCount' => 2, 'hasIncomeOrExpense' => true],
+                    'totals' => ['expense' => ['minor' => 200], 'income' => ['minor' => 300], 'netResult' => ['minor' => 100]],
+                    'allTime' => ['expense' => ['minor' => 500], 'income' => ['minor' => 800], 'cap' => ['minor' => 10000], 'remainingHeadroom' => ['minor' => 9500]],
+                    'warnings' => [], 'specials' => [['title' => 'unrequested']],
+                ];
+            }
+        };
+        $reader = $this->reader($service);
+        $result = $reader->readProjectSummary(['workspaceId' => 14, 'yearMonth' => '2026-05'], 'account');
+        self::assertSame([[14, 'account', '2026-05']], $service->calls);
+        self::assertSame('project', $result['workspace']['type']);
+        self::assertArrayNotHasKey('private', $result['workspace']);
+        self::assertArrayNotHasKey('specials', $result);
+    }
+
+    public function testOperationalSummaryResolvesBothExplicitIdsForTheSameActor(): void {
+        $reader = $this->reader(new class {
+            public function projectPeriod(int $id, string $uid, ?string $month): array {
+                TestCase::assertSame([14, 'account', '2026-05'], [$id, $uid, $month]);
+                return ['workspace' => ['id' => $id, 'name' => 'Budget ledger', 'currencyCode' => 'USD'],
+                    'yearMonth' => $month, 'window' => null, 'monthLedger' => [], 'totals' => ['expense' => ['minor' => 42]],
+                    'allTime' => [], 'warnings' => []];
+            }
+        });
+        $tool = new \OCA\Mcp\Modules\Check\BudgetCheck\Tools\ReadProjectOperations($reader,
+            static function (string $uid, int $id): array {
+                self::assertSame(['account', 99], [$uid, $id]);
+                return ['project' => ['id' => $id, 'name' => 'Project', 'status' => 'active'], 'budget' => ['used_hours' => 5]];
+            });
+        self::assertSame(['projectcheck' => ['read']], $tool::definition()->toArray()['grantAllOf']);
+        $result = $tool->execute(['workspaceId' => 14, 'projectId' => 99, 'yearMonth' => '2026-05'],
+            new \OCA\Mcp\Mcp\Tools\ToolContext('account'))['structuredContent'];
+        self::assertSame(99, $result['projectcheck']['project']['id']);
+        self::assertSame(14, $result['budgetcheck']['workspace']['id']);
+        self::assertSame(5, $result['projectcheck']['budget']['used_hours']);
+        self::assertSame(42, $result['budgetcheck']['totals']['expense']['minor']);
+    }
+
     public function testIncompatibleVersionDoesNotResolveNativeServices(): void {
         $this->expectExceptionMessage(ToolFailure::FORBIDDEN);
         $this->reader(new \stdClass(), '1.6.2')->listWorkspaces([], 'account');
@@ -70,5 +147,17 @@ final class BudgetCheckReaderTest extends TestCase {
             return $service;
         });
         return new BudgetCheckReader(new BudgetCheckAccess($apps, $users, $native), $native);
+    }
+
+    private function access(BudgetCheckNativeServices $native): BudgetCheckAccess {
+        $apps = $this->createStub(IAppManager::class);
+        $apps->method('isEnabledForUser')->willReturn(true);
+        $apps->method('isInstalled')->willReturn(true);
+        $apps->method('getAppVersion')->willReturn('1.6.1');
+        $user = $this->createStub(IUser::class);
+        $user->method('isEnabled')->willReturn(true);
+        $users = $this->createStub(IUserManager::class);
+        $users->method('get')->willReturn($user);
+        return new BudgetCheckAccess($apps, $users, $native);
     }
 }

@@ -41,6 +41,13 @@ final class SurveyCheckAccess {
 		}
 	}
 
+	public function assertAuthorAccess(string $uid): void {
+		$this->assertAppAccess($uid);
+		if (!$this->native->roles()->canAuthor($uid)) {
+			throw new ToolFailure(ToolFailure::FORBIDDEN);
+		}
+	}
+
 	public function ownerSurvey(string $uid, int $surveyId): object {
 		$this->assertAppAccess($uid);
 		if ($surveyId < 1) {

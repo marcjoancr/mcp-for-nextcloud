@@ -37,4 +37,8 @@ final class InventoryCheckNativeServices {
     public function movements(): object {
         return ($this->resolve)('OCA\\InventoryCheck\\Service\\MovementService');
     }
+
+    public function qtyScale(): object {
+        return ($this->resolve)('OCA\\InventoryCheck\\Service\\QtyScale');
+    }
 }

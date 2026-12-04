@@ -56,6 +56,14 @@ final class TicketCheckAccess {
         }
     }
 
+    public function assertCreateAccess(string $uid): void {
+        $this->assertReadAccess($uid);
+        $permissions = $this->native->permissions();
+        if ($permissions->isGuest() || (!$permissions->isAgent() && !$permissions->isHelpdeskAdmin())) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+    }
+
     public function internalNoteTarget(string $uid, int $ticketId): object {
         $this->assertInternalNoteAccess($uid);
         try {
@@ -64,6 +72,19 @@ final class TicketCheckAccess {
             throw new ToolFailure(ToolFailure::NOT_FOUND);
         }
         $this->assertTicketInternalNoteAccess($uid, $ticket);
+        return $ticket;
+    }
+
+    public function activityTarget(string $uid, int $ticketId): object {
+        $this->assertReadAccess($uid);
+        try {
+            $ticket = $this->native->ticketService()->getActiveTicket($ticketId);
+        } catch (\Throwable) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        if (!$this->native->permissions()->canViewTicketWithProjectAccess($ticket)) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
         return $ticket;
     }
 

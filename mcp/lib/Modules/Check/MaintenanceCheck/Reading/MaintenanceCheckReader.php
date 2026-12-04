@@ -71,6 +71,32 @@ final class MaintenanceCheckReader {
         ]);
     }
 
+    public function listPhotos(array $arguments, string $uid): array {
+        $this->access->assertAppAccess($uid);
+        $id = $arguments['workOrderId'];
+        return MaintenanceCheckErrors::run(function () use ($id, $uid): array {
+            $photos = $this->native->evidence()->listPhotos($id, $uid);
+            return ['workOrderId' => $id, 'items' => array_map(static fn (array $photo): array =>
+                array_intersect_key($photo, array_fill_keys(['id', 'name', 'mime', 'sizeBytes', 'createdAt'], true)), $photos)];
+        });
+    }
+
+    public function readChecklist(array $arguments, string $uid): array {
+        $this->access->assertAppAccess($uid);
+        $id = (int)$arguments['workOrderId'];
+        return MaintenanceCheckErrors::run(function () use ($id, $uid): array {
+            // WoChecklistService::detail has no ACL of its own; apply the same native executor policy as result writes.
+            $workOrder = $this->native->workOrderMapper()->findById($id);
+            $this->native->workOrderAccess()->assertCanExecute($uid, $workOrder);
+            $detail = $this->native->checklist()->detail($id);
+            $items = array_map(static fn (array $item): array => array_intersect_key(
+                $item,
+                array_fill_keys(['code', 'label', 'required', 'visible', 'result', 'note'], true),
+            ), $detail['items'] ?? []);
+            return ['workOrderId' => $id, 'items' => $items, 'assessment' => $detail['assessment'] ?? []];
+        });
+    }
+
     private static function summary(array $workOrder): array {
         return array_intersect_key($workOrder, array_fill_keys(self::SUMMARY_FIELDS, true));
     }

@@ -14,7 +14,7 @@ use OCA\Mcp\Modules\Check\BudgetCheck\Integration\BudgetCheckNativeServices;
 
 final class BudgetCheckReader {
     private const WORKSPACE_FIELDS = ['id', 'name', 'type', 'role', 'currencyCode', 'currencyDecimals', 'isActive', 'isClosed'];
-    private const TRANSACTION_FIELDS = ['id', 'categoryId', 'bookingDate', 'direction', 'amount', 'title', 'isPlanned', 'bookingStatusId'];
+    private const TRANSACTION_FIELDS = ['id', 'categoryId', 'bookingDate', 'direction', 'amount', 'title', 'version', 'isPlanned', 'bookingStatusId'];
 
     public function __construct(
         private BudgetCheckAccess $access,
@@ -91,6 +91,62 @@ final class BudgetCheckReader {
             'isClosed' => $summary['isClosed'],
             'totals' => self::select($summary['totals'], ['income', 'expense', 'netResult']),
             'budget' => self::select($summary['budget'], ['plannedTotal', 'actualTotal', 'remaining']),
+        ];
+    }
+
+    public function readForecast(array $arguments, string $uid): array {
+        $this->access->requireAppAccess($uid);
+        $workspaceId = (int)$arguments['workspaceId'];
+        try {
+            // Native AnalyticsService enforces household type and workspace ACL.
+            $forecast = $this->native->analytics()->monthForecast($workspaceId, $uid);
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\WorkspaceTypeMismatchException')) {
+                throw new \InvalidArgumentException('Monthly forecasts require a household workspace.');
+            }
+            throw $failure;
+        }
+        return [
+            'workspaceId' => $workspaceId,
+            'yearMonth' => $forecast['yearMonth'],
+            'elapsedDays' => $forecast['elapsedDays'],
+            'daysInMonth' => $forecast['daysInMonth'],
+            'mtd' => $forecast['mtd'],
+            'scheduledRemainder' => $forecast['scheduledRemainder'],
+            'projected' => $forecast['projected'],
+            'budget' => $forecast['budget'],
+            'method' => $forecast['method'],
+            'dataSufficient' => $forecast['dataSufficient'],
+        ];
+    }
+
+    public function readProjectSummary(array $arguments, string $uid): array {
+        $this->access->requireAppAccess($uid);
+        $workspaceId = (int)$arguments['workspaceId'];
+        $month = isset($arguments['yearMonth']) ? self::date((string)$arguments['yearMonth'] . '-01')->format('Y-m') : null;
+        try {
+            // This summarizes only a BudgetCheck project workspace. There is no native ProjectCheck link ID.
+            $summary = $this->native->summaries()->projectPeriod($workspaceId, $uid, $month);
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\WorkspaceTypeMismatchException')) {
+                throw new \InvalidArgumentException('Project summaries require a project workspace.');
+            }
+            throw $failure;
+        }
+        return [
+            'workspace' => self::select($summary['workspace'], ['id', 'name', 'type', 'role', 'currencyCode', 'projectStartDate', 'projectEndDate', 'projectTotalCapMinor']),
+            'yearMonth' => $summary['yearMonth'],
+            'window' => $summary['window'],
+            'monthLedger' => $summary['monthLedger'],
+            'totals' => $summary['totals'],
+            'allTime' => $summary['allTime'],
+            'warnings' => $summary['warnings'],
         ];
     }
 

@@ -18,6 +18,18 @@ final class ContractCheckDefinitions {
         return CheckToolDefinition::build('contractcheck', $name, $operation, $description, $properties, $required);
     }
 
+    public static function buildWithTasksGrant(string $name, string $description, array $properties, array $required): ToolDefinition {
+        return CheckToolDefinition::build('contractcheck', $name, 'read', $description, $properties, $required,
+            ['tasks' => ['create']], 'tasks');
+    }
+
+    public static function buildWithFilesGrant(string $name, string $description, array $properties, array $required): ToolDefinition {
+        $definition = self::build($name, 'read', $description, $properties, $required);
+        return new ToolDefinition($definition->name, $definition->module, $definition->operation,
+            $definition->description, $definition->inputSchema, $definition->app,
+            grantAllOf: ['files' => ['read']]);
+    }
+
     public static function listProperties(): array {
         return [
             'search' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],

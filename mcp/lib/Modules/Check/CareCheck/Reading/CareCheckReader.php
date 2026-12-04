@@ -14,6 +14,21 @@ use OCA\Mcp\Modules\Check\CareCheck\Access\CareCheckAccess;
 use OCA\Mcp\Modules\Check\CareCheck\Integration\CareCheckNativeServices;
 
 final class CareCheckReader {
+	public function prepareTask(array $args, string $uid): array {
+		$actor = $this->access->assertReadAccess($uid);
+		try {
+			$this->native->acl()->assertStaff($actor);
+		} catch (\Throwable) {
+			throw new \OCA\Mcp\Mcp\Tools\Results\ToolFailure(\OCA\Mcp\Mcp\Tools\Results\ToolFailure::FORBIDDEN);
+		}
+		$code = $args['code'];
+		$label = trim($args['label']);
+		if (preg_match('/^[A-Za-z0-9_.-]{1,48}$/D', $code) !== 1 || $label === '' || mb_strlen($label) > 190) {
+			throw new \InvalidArgumentException('Use a valid task code and a non-empty task label.');
+		}
+		return ['draft' => ['code' => $code, 'label' => $label]];
+	}
+
 	public function __construct(
 		private CareCheckAccess $access,
 		private CareCheckNativeServices $native,

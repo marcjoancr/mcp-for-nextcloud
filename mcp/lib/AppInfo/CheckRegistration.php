@@ -95,6 +95,19 @@ final class CheckRegistration {
             ));
         $context->registerService(ContractCheck\Integration\ContractCheckNativeServices::class,
             static fn (ContainerInterface $c) => new ContractCheck\Integration\ContractCheckNativeServices($c->get(...)));
+        $context->registerService(ContractCheck\Writing\ContractCheckReviewTaskWriter::class,
+            static fn (ContainerInterface $c) => new ContractCheck\Writing\ContractCheckReviewTaskWriter(
+                $c->get(ContractCheck\Access\ContractCheckAccess::class),
+                $c->get(ContractCheck\Reading\ContractCheckReader::class),
+                $c->get(\OCA\Mcp\Modules\Tasks\Creation\TaskCreator::class),
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
+        $context->registerService(ContractCheck\Tools\CreateReviewTask::class,
+            static fn (ContainerInterface $c) => new ContractCheck\Tools\CreateReviewTask(
+                $c->get(ContractCheck\Writing\ContractCheckReviewTaskWriter::class),
+            ));
         $context->registerService(ContractCheck\ContractCheckModule::class,
             static fn (ContainerInterface $c) => new ContractCheck\ContractCheckModule(
                 self::factories($c, ContractCheck\ContractCheckToolCatalog::classes()),
@@ -103,6 +116,18 @@ final class CheckRegistration {
             ));
         $context->registerService(InventoryCheck\Integration\InventoryCheckNativeServices::class,
             static fn (ContainerInterface $c) => new InventoryCheck\Integration\InventoryCheckNativeServices($c->get(...)));
+        $context->registerService(InventoryCheck\Integration\InventoryCheckDestinationAccess::class,
+            static fn (ContainerInterface $c) => new InventoryCheck\Integration\InventoryCheckDestinationAccess(
+                static function (string $uid, int $id) use ($c): array {
+                    $project = $c->get(ProjectCheck\Access\ProjectCheckAccess::class)->project($uid, $id);
+                    return ['id' => (int)$project->getId(), 'label' => (string)$project->getName()];
+                },
+                static function (string $uid, int $id) use ($c): array {
+                    $workOrder = $c->get(MaintenanceCheck\Reading\MaintenanceCheckReader::class)
+                        ->readWorkOrder(['workOrderId' => $id], $uid)['workOrder'];
+                    return ['id' => (int)$workOrder['id'], 'label' => (string)$workOrder['number']];
+                },
+            ));
         $context->registerService(InventoryCheck\InventoryCheckModule::class,
             static fn (ContainerInterface $c) => new InventoryCheck\InventoryCheckModule(
                 self::factories($c, InventoryCheck\InventoryCheckToolCatalog::classes()),
@@ -116,6 +141,11 @@ final class CheckRegistration {
                 $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
                 $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
                 $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Tools\ReadProjectOperations::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Tools\ReadProjectOperations(
+                $c->get(BudgetCheck\Reading\BudgetCheckReader::class),
+                static fn (string $uid, int $id): array => $c->get(ProjectCheck\Reading\ProjectCheckReader::class)->readProject(['projectId' => $id], $uid),
             ));
         $context->registerService(BudgetCheck\BudgetCheckModule::class,
             static fn (ContainerInterface $c) => new BudgetCheck\BudgetCheckModule(

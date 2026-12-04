@@ -85,6 +85,40 @@ final class NachweisCheckReader {
 		});
 	}
 
+	public function readReadiness(int $projectId, string $uid): array {
+		$this->access->assertProjectRead($uid, $projectId);
+		return NachweisCheckErrors::run(function () use ($projectId): array {
+			$project = $this->native->projects()->getOrFail($projectId);
+			$result = $this->native->readiness()->checklist($project);
+			return ['projectId' => $projectId, 'ready' => (bool)$result['ready'], 'checks' => array_map(
+				static fn (array $check): array => array_intersect_key($check, array_fill_keys(['id', 'severity', 'count'], true)),
+				$result['checks'],
+			)];
+		});
+	}
+
+	public function listFinancingPositions(array $arguments, string $uid): array {
+		$id = $arguments['projectId'];
+		$limit = self::pageLimit($arguments['limit'] ?? self::DEFAULT_LIMIT);
+		$offset = self::pageOffset($arguments['offset'] ?? 0);
+		$this->access->assertProjectRead($uid, $id);
+		return NachweisCheckErrors::run(function () use ($id, $limit, $offset): array {
+			$service = $this->native->finplans();
+			$plan = $service->activeFor($id);
+			$positions = $plan === null ? [] : $service->positions($plan);
+			return [
+				'projectId' => $id,
+				'financingPlanId' => $plan === null ? null : (int)$plan->getId(),
+				'positions' => array_map(static fn (object $position): array => [
+					'id' => (int)$position->getId(), 'code' => (string)$position->getCode(), 'title' => (string)$position->getTitle(),
+				], array_slice($positions, $offset, $limit)),
+				'offset' => $offset,
+				'limit' => $limit,
+				'hasMore' => count($positions) > $offset + $limit,
+			];
+		});
+	}
+
 	private static function pageLimit(mixed $limit): int {
 		return max(1, min(self::MAX_LIMIT, is_int($limit) ? $limit : self::DEFAULT_LIMIT));
 	}

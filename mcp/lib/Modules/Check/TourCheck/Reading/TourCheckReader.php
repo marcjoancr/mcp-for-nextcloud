@@ -14,6 +14,27 @@ use OCA\Mcp\Modules\Check\TourCheck\Integration\TourCheckErrors;
 use OCA\Mcp\Modules\Check\TourCheck\Integration\TourCheckNativeServices;
 
 final class TourCheckReader {
+    public function prepareIncident(array $args, string $uid): array {
+        $this->access->assertAppAccess($uid);
+        return TourCheckErrors::run(function () use ($args): array {
+            $site = $args['siteId'];
+            $this->native->sites()->getVisible($site);
+            $draft = ['site_id' => $site];
+            if (isset($args['roundId'])) {
+                $round = $this->native->rounds()->getVisible($args['roundId']);
+                if ((int)$round->getSiteId() !== $site) {
+                    throw new \OCA\Mcp\Mcp\Tools\Results\ToolFailure(\OCA\Mcp\Mcp\Tools\Results\ToolFailure::NOT_FOUND);
+                }
+                $draft['round_id'] = (int)$round->getId();
+            }
+            $note = trim($args['note']);
+            if ($note === '') {
+                throw new \InvalidArgumentException('Enter an incident note.');
+            }
+            return ['draft' => $draft + ['category' => $args['category'], 'severity' => $args['severity'], 'note' => $note]];
+        });
+    }
+
     public function __construct(
         private TourCheckAccess $access,
         private TourCheckNativeServices $native,

@@ -10,13 +10,17 @@ namespace OCA\Mcp\Modules\Check\NachweisCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\NachweisCheck\Tools\ListDeadlines;
+use OCA\Mcp\Modules\Check\NachweisCheck\Tools\RecordOwnTime;
 use OCA\Mcp\Modules\Check\NachweisCheck\Tools\ListWorkPackages;
+use OCA\Mcp\Modules\Check\NachweisCheck\Tools\ListFinancingPositions;
 use OCA\Mcp\Modules\Check\NachweisCheck\Tools\ReadProject;
+use OCA\Mcp\Modules\Check\NachweisCheck\Tools\ReadDossierReadiness;
+use OCA\Mcp\Modules\Check\NachweisCheck\Tools\RecordReceipt;
 
 final class NachweisCheckToolCatalog {
 	/** @return list<class-string<Tool>> */
 	public static function classes(): array {
-		return [ReadProject::class, ListWorkPackages::class, ListDeadlines::class];
+		return [ReadProject::class, ListWorkPackages::class, ListDeadlines::class, ReadDossierReadiness::class, ListFinancingPositions::class, RecordOwnTime::class, RecordReceipt::class];
 	}
 
 	/** @return array<string, array<string, mixed>> */

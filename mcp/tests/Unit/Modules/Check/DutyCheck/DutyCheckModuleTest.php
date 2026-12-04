@@ -10,6 +10,18 @@ namespace OCA\Mcp\Tests\Unit\Modules\Check\DutyCheck;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPublication;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
 use OCA\Mcp\Mcp\Tools\Tool;
+use OCA\Mcp\Db\OperationsMapper;
+use OCA\Mcp\Mcp\Confirmation\PlanState;
+use OCA\Mcp\Mcp\Operations\OperationJournal;
+use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
+use OCA\Mcp\Modules\Check\DutyCheck\Tools\CreateShiftDraft;
+use OCA\Mcp\Modules\Check\DutyCheck\Writing\DutyCheckShiftDrafts;
+use OCA\Mcp\Migration\Version002700Date20261107000000;
+use OCA\Mcp\OAuth\ConnectionContext;
+use OCA\Mcp\Tests\Support\OperationActors;
+use OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
+use OCA\Mcp\Tests\Unit\InMemoryConfig;
+use OCA\Mcp\Tests\Unit\SqliteDatabase;
 use OCA\Mcp\Modules\Check\DutyCheck\Access\DutyCheckAccess;
 use OCA\Mcp\Modules\Check\DutyCheck\DutyCheckModule;
 use OCA\Mcp\Modules\Check\DutyCheck\DutyCheckToolCatalog;
@@ -20,19 +32,26 @@ use OCP\IUser;
 use OCP\IUserManager;
 use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
+use OCP\AppFramework\Utility\ITimeFactory;
 
 final class DutyCheckModuleTest extends TestCase {
-    public function testItPublishesOnlyTheBoundedOwnPublishedRosterRead(): void {
+    use AssertsReadablePlans;
+
+    public function testItPublishesBoundedOwnRosterReadAndConfirmedDraftWrite(): void {
         [$module] = $this->fixture();
         $definitions = [];
         foreach ($module->definitions() as $definition) {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['dutycheck_list_own_shifts'], array_keys($definitions));
+        self::assertSame(['dutycheck_list_own_shifts', 'dutycheck_list_draft_targets', 'dutycheck_create_shift_draft'], array_keys($definitions));
         self::assertTrue($definitions['dutycheck_list_own_shifts']['annotations']['readOnlyHint']);
         self::assertSame(['from', 'to'], $definitions['dutycheck_list_own_shifts']['inputSchema']['required']);
         self::assertFalse($definitions['dutycheck_list_own_shifts']['inputSchema']['additionalProperties']);
+        self::assertSame('create', $definitions['dutycheck_create_shift_draft']['operation']);
+        self::assertSame(['periodId', 'employeeId', 'locationId', 'dutyDate', 'startTime', 'endTime'],
+            $definitions['dutycheck_create_shift_draft']['inputSchema']['required']);
+        self::assertTrue($definitions['dutycheck_list_draft_targets']['annotations']['readOnlyHint']);
     }
 
     public function testItReadsOnlyPublishedOwnShiftsAndReturnsWhitelistedFields(): void {
@@ -58,6 +77,58 @@ final class DutyCheckModuleTest extends TestCase {
         self::assertArrayNotHasKey('note', $result['items'][0]);
         self::assertArrayNotHasKey('employeeId', $result['items'][0]);
         self::assertArrayNotHasKey('acknowledgedBy', $result['items'][0]);
+    }
+
+    public function testConfirmedShiftDraftUsesOpenRosterAndReplaysReceipt(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'dutycheck_create_shift_draft';
+        $arguments = [
+            'periodId' => 4,
+            'employeeId' => 11,
+            'locationId' => 3,
+            'dutyDate' => '2026-12-10',
+            'startTime' => '09:00',
+            'endTime' => '17:00',
+            'breakMinutes' => 30,
+            'note' => 'Opening shift',
+        ];
+        $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        self::assertStringContainsString('no publication is performed', $module->renderPlan($tool, $plan));
+        self::assertSame([], $native->calls['createAssignment'] ?? []);
+
+        $confirmed = $arguments + [
+            'confirm' => true,
+            'plan_state' => $plan['plan_state'],
+            'operation_id' => $plan['operation_id'],
+        ];
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertSame(71, $result['assignment']['id']);
+        self::assertSame('draft', $result['assignment']['status']);
+        self::assertSame([
+            [
+                'periodId' => 4, 'employeeId' => 11, 'locationId' => 3,
+                'dutyDate' => '2026-12-10', 'startTime' => '09:00', 'endTime' => '17:00',
+                'breakMinutes' => 30, 'note' => 'Opening shift',
+            ],
+            'alice', false, false, true, false, false,
+        ], $native->calls['createAssignment'][0]);
+
+        $retry = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertTrue($retry['operation']['replayed']);
+        self::assertCount(1, $native->calls['createAssignment']);
+        self::assertSame(['assignment_id' => 71], $retry['operation']['resource_refs']);
+        $native->plannedLocation = false;
+        $this->expectExceptionMessage(ToolFailure::NOT_FOUND);
+        $module->call($tool, $confirmed, 'alice');
+    }
+
+    public function testDraftTargetsExposeOnlyPlannerVisibleOpenAndActiveChoices(): void {
+        [$module] = $this->fixture();
+        $result = $module->call('dutycheck_list_draft_targets', ['limit' => 10], 'alice')['structuredContent'];
+        self::assertSame([['id' => 4, 'startDate' => '2026-12-01', 'endDate' => '2026-12-31']], $result['periods']['items']);
+        self::assertSame([['id' => 11, 'name' => 'Alice']], $result['employees']['items']);
+        self::assertSame([['id' => 3, 'name' => 'Office', 'timezone' => 'Europe/Berlin']], $result['locations']['items']);
     }
 
     public function testItRejectsRangesLongerThanNinetyDays(): void {
@@ -138,9 +209,18 @@ final class DutyCheckModuleTest extends TestCase {
         });
         $access = new DutyCheckAccess($apps, $users, $session, $services);
         $reader = new DutyCheckReader($access, $services);
+        $db = (new SqliteDatabase($this, [new Version002700Date20261107000000()]))->connection();
+        $states = new PlanState((new InMemoryConfig())->mock($this));
+        $clock = $this->createStub(ITimeFactory::class);
+        $clock->method('getTime')->willReturn(1000);
+        $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
+        $writes = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
+        $drafts = new DutyCheckShiftDrafts($access, $services);
         $factories = [];
         foreach (DutyCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = static fn (): Tool => new $tool($reader);
+            $factories[$tool::definition()->name] = $tool::definition()->operation === 'read'
+                ? static fn (): Tool => new $tool($reader)
+                : static fn (): Tool => new CreateShiftDraft($writes, $drafts);
         }
 
         return [new DutyCheckModule($factories, $access), $native];
@@ -148,6 +228,7 @@ final class DutyCheckModuleTest extends TestCase {
 }
 
 final class DutyCheckFakeServices {
+    public bool $plannedLocation = true;
     /** @var array<string, list<array<int, mixed>>> */
     public array $calls = [];
 
@@ -162,6 +243,16 @@ final class DutyCheckFakeServices {
                     if (!$this->owner->allowed || $uid !== 'alice') {
                         throw new \RuntimeException('employee access denied');
                     }
+                }
+                public function requirePlannerOrAdmin(string $uid): void {
+                    if ($uid !== 'alice') { throw new \RuntimeException('planner access denied'); }
+                }
+            },
+            'OCA\\DutyCheck\\Service\\PlannerLocationScopeService' => new class($this) {
+                public function __construct(private DutyCheckFakeServices $owner) {}
+                public function locationIdsFor(string $uid): array { return [3]; }
+                public function assertCanPlanLocationOr(string $uid, int $id, string $code): void {
+                    if ($uid !== 'alice' || $id !== 3 || !$this->owner->plannedLocation) { throw new \InvalidArgumentException($code); }
                 }
             },
             'OCA\\DutyCheck\\Service\\RosterService' => new class($this) {
@@ -181,6 +272,30 @@ final class DutyCheckFakeServices {
                         'acknowledgedBy' => 'alice',
                         'kind' => 'shift',
                     ]];
+                }
+                public function assertPeriodCompanyAccess(string $uid, int $periodId, string $notFoundCode): void {
+                    if ($uid !== 'alice' || $periodId !== 4) { throw new \RuntimeException('period access denied'); }
+                }
+                public function listPeriods(?string $actorUserId = null): array {
+                    return [['id' => 4, 'startDate' => '2026-12-01', 'endDate' => '2026-12-31', 'status' => 'open']];
+                }
+                public function listEmployeeCatalog(?string $actorUserId = null): array {
+                    return [['id' => 11, 'displayName' => 'Alice', 'active' => true], ['id' => 12, 'displayName' => 'Inactive', 'active' => false]];
+                }
+                public function listLocationCatalog(?string $actorUserId = null): array {
+                    return [['id' => 3, 'name' => 'Office', 'timezone' => 'Europe/Berlin', 'active' => true],
+                        ['id' => 4, 'name' => 'Closed', 'timezone' => 'UTC', 'active' => false]];
+                }
+                public function peekAssignment(int $id, string $uid): array {
+                    TestCase::assertSame([71, 'alice'], [$id, $uid]);
+                    return ['periodId' => 4, 'locationId' => 3];
+                }
+                public function createAssignment(array $payload, string $actor, bool $allowPublishedMarketplace = false,
+                    bool $hydrateRoster = true, bool $refreshConflicts = true, bool $useTransaction = true,
+                    bool $trustedMarketplaceApply = false): array {
+                    $this->owner->calls['createAssignment'][] = [$payload, $actor, $allowPublishedMarketplace,
+                        $hydrateRoster, $refreshConflicts, $useTransaction, $trustedMarketplaceApply];
+                    return ['createdAssignmentId' => 71];
                 }
             },
             default => throw new \LogicException('Unexpected native service: ' . $class),

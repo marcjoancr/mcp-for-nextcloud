@@ -25,4 +25,8 @@ final class TourCheckNativeServices {
     public function rounds(): object {
         return ($this->resolve)('OCA\\TourCheck\\Service\\RoundService');
     }
+
+    public function sites(): object {
+        return ($this->resolve)('OCA\\TourCheck\\Service\\SiteService');
+    }
 }

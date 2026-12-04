@@ -9,15 +9,21 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\BookingCheck;
 
 use Closure;
+use OCA\Mcp\Mcp\Confirmation\PreviewsWrites;
+use OCA\Mcp\Mcp\Confirmation\RendersPlans;
+use OCA\Mcp\Mcp\Confirmation\WriteGate;
 use OCA\Mcp\Mcp\Tools\RestrictedModule;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolModule;
+use OCA\Mcp\Mcp\Tools\WriteTool;
 use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Modules\Check\BookingCheck\Access\BookingCheckAccess;
+use OCA\Mcp\Modules\Check\BookingCheck\Presentation\BookingCheckPlanRenderer;
+use OCA\Mcp\Modules\Check\BookingCheck\Presentation\BookingCheckResult;
 use Psr\Log\LoggerInterface;
 
-final class BookingCheckModule implements ToolModule, RestrictedModule {
+final class BookingCheckModule implements ToolModule, RestrictedModule, PreviewsWrites, RendersPlans {
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
@@ -52,6 +58,26 @@ final class BookingCheckModule implements ToolModule, RestrictedModule {
     }
 
     public function call(string $name, array $arguments, string $userId): array {
+        $tool = $this->resolve($name);
+        if ($tool instanceof WriteTool && !WriteGate::confirmed($arguments)) {
+            return BookingCheckResult::structured(WriteGate::plan($this, $tool::definition()->toArray(), $arguments, $userId));
+        }
+        return $tool->execute($arguments, new ToolContext($userId));
+    }
+
+    public function preview(string $name, array $arguments, string $userId): array {
+        $tool = $this->resolve($name);
+        if (!$tool instanceof WriteTool) {
+            throw new \LogicException('A BookingCheck read has no confirmation plan.');
+        }
+        return $tool->preview($arguments, new ToolContext($userId));
+    }
+
+    public function renderPlan(string $tool, array $plan): ?string {
+        return $tool === 'bookingcheck_create_offering_draft' ? BookingCheckPlanRenderer::draft($plan) : null;
+    }
+
+    private function resolve(string $name): Tool {
         if (!isset($this->factories[$name])) {
             throw new UnknownToolException();
         }
@@ -59,10 +85,9 @@ final class BookingCheckModule implements ToolModule, RestrictedModule {
         if (!$tool instanceof Tool || $tool::definition()->name !== $name) {
             throw new \LogicException('Factory returned a different BookingCheck tool.');
         }
-        if ($tool::definition()->operation !== 'read') {
-            throw new \LogicException('BookingCheck only exposes read tools.');
+        if (WriteGate::isWrite($tool::definition()->toArray()) && !$tool instanceof WriteTool) {
+            throw new \LogicException('Writes must implement WriteTool.');
         }
-
-        return $tool->execute($arguments, new ToolContext($userId));
+        return $tool;
     }
 }

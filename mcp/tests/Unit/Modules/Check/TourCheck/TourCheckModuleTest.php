@@ -21,6 +21,17 @@ use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
 
 final class TourCheckModuleTest extends TestCase {
+    public function testPreparesIncidentOnlyForRoundAtTheVisibleSite(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'tourcheck_prepare_incident';
+        $arguments = ['siteId' => 4, 'roundId' => 12, 'category' => 'maintenance', 'severity' => 'low', 'note' => ' Broken light '];
+        $result = $module->call($tool, $arguments, 'alice')['structuredContent'];
+        self::assertSame(['site_id' => 4, 'round_id' => 12, 'category' => 'maintenance', 'severity' => 'low', 'note' => 'Broken light'], $result['draft']);
+        self::assertSame(['assertAppAccess', ['getSiteVisible', 4], ['getVisible', 12]], $native->calls);
+        $this->expectExceptionMessage(ToolFailure::NOT_FOUND);
+        $module->call($tool, array_replace($arguments, ['siteId' => 5]), 'alice');
+    }
+
     public function testRoundSummaryUsesNativeAppAndSiteAclBeforeReadingRoundFields(): void {
         [$module, $native] = $this->fixture();
 
@@ -61,7 +72,7 @@ final class TourCheckModuleTest extends TestCase {
 
     public function testToolIsAppQualifiedAndDefaultDenied(): void {
         [$module] = $this->fixture();
-        self::assertSame(['tourcheck_read_round_summary'], array_column($module->definitions(), 'name'));
+        self::assertSame(['tourcheck_read_round_summary', 'tourcheck_prepare_incident'], array_column($module->definitions(), 'name'));
         $definition = $module->definitions()[0];
         self::assertSame('tourcheck', $definition['module']);
         self::assertSame('tourcheck', $definition['app']);
@@ -126,6 +137,13 @@ final class TourCheckTestServices {
         return match ($class) {
             'OCA\\TourCheck\\Service\\AccessControlService' => $this->access,
             'OCA\\TourCheck\\Service\\RoundService' => $this->rounds,
+            'OCA\\TourCheck\\Service\\SiteService' => new class($this) {
+                public function __construct(private TourCheckTestServices $owner) {}
+                public function getVisible(int $siteId): object {
+                    $this->owner->calls[] = ['getSiteVisible', $siteId];
+                    return new \stdClass();
+                }
+            },
             default => throw new \LogicException('Unexpected TourCheck service: ' . $class),
         };
     }

@@ -71,7 +71,13 @@ final class InventoryCheckModule implements ToolModule, PreviewsWrites, RendersP
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'inventorycheck_adjust_stock' ? InventoryCheckPlanRenderer::adjustment($plan) : null;
+        return match ($tool) {
+            'inventorycheck_adjust_stock' => InventoryCheckPlanRenderer::adjustment($plan),
+            'inventorycheck_transfer_stock' => InventoryCheckPlanRenderer::transfer($plan),
+            'inventorycheck_post_stock_movement' => InventoryCheckPlanRenderer::movement($plan),
+            'inventorycheck_issue_to_project', 'inventorycheck_issue_to_maintenance' => InventoryCheckPlanRenderer::linkedIssue($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

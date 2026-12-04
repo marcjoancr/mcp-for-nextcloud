@@ -20,6 +20,8 @@ final class CheckToolDefinition {
         string $description,
         array $properties,
         array $required,
+        array $grantAllOf = [],
+        ?string $additionalApp = null,
     ): ToolDefinition {
         if ($operation !== 'read') {
             $properties[PlanState::ARGUMENT] = PlanState::property();
@@ -29,6 +31,6 @@ final class CheckToolDefinition {
         if ($required !== []) {
             $schema['required'] = $required;
         }
-        return new ToolDefinition($name, $app, $operation, $description, $schema, $app);
+        return new ToolDefinition($name, $app, $operation, $description, $schema, $additionalApp ?? $app, grantAllOf: $grantAllOf);
     }
 }

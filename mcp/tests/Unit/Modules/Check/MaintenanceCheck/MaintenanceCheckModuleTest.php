@@ -23,19 +23,21 @@ use OCP\IUserManager;
 use PHPUnit\Framework\TestCase;
 
 final class MaintenanceCheckModuleTest extends TestCase {
-    public function testItPublishesBoundedReadsAndOneDraft(): void {
+    public function testItPublishesBoundedReadsAndConfirmedWrites(): void {
         [$module] = $this->fixture();
         $definitions = [];
         foreach ($module->definitions() as $definition) {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['maintenancecheck_list_work_orders', 'maintenancecheck_read_work_order', 'maintenancecheck_create_work_order_draft'], array_keys($definitions));
+        self::assertSame(['maintenancecheck_list_work_orders', 'maintenancecheck_read_work_order', 'maintenancecheck_list_work_order_checklist', 'maintenancecheck_list_work_order_photos', 'maintenancecheck_create_work_order_draft', 'maintenancecheck_set_checklist_result'], array_keys($definitions));
         self::assertSame(100, $definitions['maintenancecheck_list_work_orders']['inputSchema']['properties']['limit']['maximum']);
-        foreach (array_slice($definitions, 0, 2) as $definition) {
+        foreach (array_slice($definitions, 0, 3) as $definition) {
             self::assertTrue($definition['annotations']['readOnlyHint']);
             self::assertTrue($definition['annotations']['idempotentHint']);
         }
+        self::assertFalse($definitions['maintenancecheck_set_checklist_result']['annotations']['readOnlyHint']);
+        self::assertArrayHasKey('confirm', $definitions['maintenancecheck_set_checklist_result']['inputSchema']['properties']);
     }
 
     public function testListBoundsNativeQueryAndOmitsPrivateFields(): void {
@@ -70,6 +72,25 @@ final class MaintenanceCheckModuleTest extends TestCase {
         self::assertArrayNotHasKey('photos', $result['workOrder']);
     }
 
+    public function testChecklistReadUsesNativeExecutorGateAndReturnsOnlyChecklistFields(): void {
+        [$module, $native] = $this->fixture();
+        $result = $module->call('maintenancecheck_list_work_order_checklist', ['workOrderId' => 7], 'alice')['structuredContent'];
+        self::assertSame(['alice', 7], $native->calls['checklistRead']);
+        self::assertSame(['code' => 'inspect', 'label' => 'Inspect unit', 'required' => true, 'visible' => true, 'result' => null, 'note' => null], $result['items'][0]);
+        self::assertArrayNotHasKey('private', $result['items'][0]);
+    }
+
+    public function testPhotoMetadataUsesNativeExecutionScopeAndOmitsStorageDetails(): void {
+        [$module, $native] = $this->fixture();
+        $result = $module->call('maintenancecheck_list_work_order_photos', ['workOrderId' => 7], 'alice')['structuredContent'];
+        self::assertSame([7, 'alice'], $native->calls['photos']);
+        self::assertSame(['workOrderId' => 7, 'items' => [[
+            'id' => 19, 'name' => 'inspection.jpg', 'mime' => 'image/jpeg', 'sizeBytes' => 420, 'createdAt' => 123,
+        ]]], $result);
+        $this->expectExceptionMessage(ToolFailure::FORBIDDEN);
+        $module->call('maintenancecheck_list_work_order_photos', ['workOrderId' => 7], 'other');
+    }
+
     public function testUnsupportedVersionAndNativeUserDenialHideAndBlockModule(): void {
         [$unsupported] = $this->fixture('1.3.6');
         self::assertFalse($unsupported->permits('alice'));
@@ -98,7 +119,9 @@ final class MaintenanceCheckModuleTest extends TestCase {
         $reader = new MaintenanceCheckReader($access, $services);
         $factories = array_fill_keys(array_keys(MaintenanceCheckToolCatalog::definitions()), static fn (): Tool => throw new \LogicException('Draft factory unused'));
         $factories['maintenancecheck_list_work_orders'] = static fn (): Tool => new ListWorkOrders($reader);
+        $factories['maintenancecheck_list_work_order_photos'] = static fn (): Tool => new \OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ListWorkOrderPhotos($reader);
         $factories['maintenancecheck_read_work_order'] = static fn (): Tool => new ReadWorkOrder($reader);
+        $factories['maintenancecheck_list_work_order_checklist'] = static fn (): Tool => new \OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrderChecklist($reader);
         return [new MaintenanceCheckModule($factories, $access), $native];
     }
 }
@@ -113,6 +136,17 @@ final class MaintenanceCheckFakeServices {
             'OCA\\MaintenanceCheck\\Service\\AccessControlService' => new class($this) {
                 public function __construct(private MaintenanceCheckFakeServices $owner) {}
                 public function canUseApp(string $uid): bool { return $this->owner->allowed; }
+            },
+            'OCA\\MaintenanceCheck\\Service\\WoEvidenceService' => new class($this) {
+                public function __construct(private MaintenanceCheckFakeServices $owner) {}
+                public function listPhotos(int $id, string $uid): array {
+                    $this->owner->calls['photos'] = [$id, $uid];
+                    if ($uid !== 'alice') {
+                        throw new ToolFailure(ToolFailure::FORBIDDEN);
+                    }
+                    return [['id' => 19, 'workOrderId' => $id, 'name' => 'inspection.jpg', 'mime' => 'image/jpeg',
+                        'sizeBytes' => 420, 'createdAt' => 123, 'fileName' => 'opaque.jpg', 'createdBy' => 'alice']];
+                }
             },
             'OCA\\MaintenanceCheck\\Service\\WorkOrderService' => new class($this) {
                 public function __construct(private MaintenanceCheckFakeServices $owner) {}
@@ -135,6 +169,19 @@ final class MaintenanceCheckFakeServices {
                         'description' => 'Detailed customer notes', 'symptom' => 'Leaks', 'accessNotes' => 'Use rear door',
                         'signature' => ['name' => 'Customer'], 'photos' => [['fileId' => 99]], 'inspectorNote' => 'Private note',
                     ];
+                }
+            },
+            'OCA\\MaintenanceCheck\\Db\\WorkOrderMapper' => new class($this) {
+                public function __construct(private MaintenanceCheckFakeServices $owner) {}
+                public function findById(int $id): object { return (object)['id' => $id]; }
+            },
+            'OCA\\MaintenanceCheck\\Service\\WorkOrderAccessPolicy' => new class($this) {
+                public function __construct(private MaintenanceCheckFakeServices $owner) {}
+                public function assertCanExecute(string $uid, object $workOrder): void { $this->owner->calls['checklistRead'] = [$uid, $workOrder->id]; }
+            },
+            'OCA\\MaintenanceCheck\\Service\\WoChecklistService' => new class {
+                public function detail(int $id): array {
+                    return ['items' => [['code' => 'inspect', 'label' => 'Inspect unit', 'required' => true, 'visible' => true, 'result' => null, 'note' => null, 'private' => 'excluded']], 'assessment' => ['allowed' => false]];
                 }
             },
             default => throw new \LogicException('Unexpected native service: ' . $class),

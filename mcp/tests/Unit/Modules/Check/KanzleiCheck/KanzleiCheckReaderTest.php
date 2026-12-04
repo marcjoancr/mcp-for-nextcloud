@@ -17,6 +17,17 @@ use OCP\IUserManager;
 use PHPUnit\Framework\TestCase;
 
 final class KanzleiCheckReaderTest extends TestCase {
+    public function testPreparesOnlyARequestForTheAssignedOrganisation(): void {
+        $service = new KanzleiReadNativeFixture();
+        $reader = $this->build($service);
+        $args = ['organisationId' => 17, 'title' => ' Records ', 'items' => [['label' => 'Bank statement', 'kind' => 'upload']]];
+        $proposal = $reader->prepareRequest($args, 'alice');
+        self::assertSame(['orgId' => 17, 'title' => 'Records', 'items' => $args['items']], $proposal['draft']);
+        self::assertSame([], $service->queries);
+        $this->expectExceptionMessage(ToolFailure::NOT_FOUND);
+        $reader->prepareRequest(array_replace($args, ['organisationId' => 18]), 'alice');
+    }
+
     public function testListsOnlyStatusFieldsForAnAssignedOrganisation(): void {
         $service = new KanzleiReadNativeFixture();
         $reader = $this->build($service);
@@ -76,6 +87,10 @@ final class KanzleiReadNativeFixture {
 
     public function orgsForUser(string $uid): array {
         return $uid === 'alice' ? [17] : [];
+    }
+
+    public function find(int $id): ?object {
+        return $id === 17 ? $this : null;
     }
 
     public function findByOrg(int $id, string $state, int $limit): array {

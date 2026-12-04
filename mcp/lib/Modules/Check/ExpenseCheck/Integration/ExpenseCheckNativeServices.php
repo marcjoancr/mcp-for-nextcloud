@@ -29,4 +29,5 @@ final class ExpenseCheckNativeServices {
     public function claims(): object {
         return ($this->resolve)('OCA\\ExpenseCheck\\Db\\ClaimMapper');
     }
+
 }

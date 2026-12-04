@@ -11,6 +11,24 @@ namespace OCA\Mcp\Modules\Check\MaintenanceCheck\Presentation;
 use OCA\Mcp\Mcp\Confirmation\PlanText;
 
 final class MaintenanceCheckPlanRenderer {
+    public static function checklist(array $plan): ?string {
+        $before = $plan['before'] ?? [];
+        $after = $plan['after'] ?? [];
+        if (!isset($before['workOrderId'], $before['itemCode'], $before['label'], $after['result'])) { return null; }
+        $lines = [
+            'Record checklist result for ' . PlanText::quoted((string)$before['label'])
+                . ' (' . PlanText::quoted((string)$before['itemCode']) . ') on work order #' . PlanText::inline((string)$before['number']),
+            'Current result · ' . PlanText::inline((string)($before['result'] ?? 'not recorded')),
+            'New result · ' . PlanText::inline((string)$after['result']),
+        ];
+        if (($after['note'] ?? null) !== null && $after['note'] !== '') { $lines[] = 'Note · ' . PlanText::quoted((string)$after['note']); }
+        $operation = $plan['operation_id'] ?? '';
+        if (is_string($operation) && preg_match('/^[a-f0-9]{32}\\.[0-9]{1,12}\\.[a-f0-9]{64}$/D', $operation) === 1) {
+            $lines[] = 'When confirming, repeat operation_id ' . PlanText::code($operation) . '.';
+        }
+        return implode("\n\n", $lines);
+    }
+
     public static function draft(array $plan): ?string {
         $after = $plan['after'] ?? [];
         if (!isset($after['title'], $after['customerName'], $after['customerId'])) {

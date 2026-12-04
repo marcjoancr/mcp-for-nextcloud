@@ -22,6 +22,14 @@ final class AudioCheckNativeServices {
         return ($this->resolve)('OCA\\AudioCheck\\Service\\AccessControlService');
     }
 
+    public function fileAccess(): object {
+        return ($this->resolve)('OCA\\AudioCheck\\Service\\FileAccessService');
+    }
+
+    public function library(): object {
+        return ($this->resolve)('OCA\\AudioCheck\\Service\\LibraryService');
+    }
+
     public function playlists(): object {
         return ($this->resolve)('OCA\\AudioCheck\\Service\\PlaylistService');
     }

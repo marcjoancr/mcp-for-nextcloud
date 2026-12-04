@@ -7,21 +7,56 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Tests\Unit\Modules\Check\SurveyCheck;
 
+use OCA\Mcp\Db\OperationsMapper;
+use OCA\Mcp\Mcp\Confirmation\PlanState;
+use OCA\Mcp\Mcp\Operations\OperationJournal;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPublication;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
-use OCA\Mcp\Mcp\Tools\Tool;
+use OCA\Mcp\Migration\Version002700Date20261107000000;
+use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
+use OCA\Mcp\Modules\Check\SurveyCheck\Tools\CreateSurveyDraft;
+use OCA\Mcp\Modules\Check\SurveyCheck\Writing\SurveyCheckDrafts;
+use OCA\Mcp\OAuth\ConnectionContext;
+use OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
+use OCA\Mcp\Tests\Support\OperationActors;
+use OCA\Mcp\Tests\Unit\InMemoryConfig;
+use OCA\Mcp\Tests\Unit\SqliteDatabase;
+use OCP\AppFramework\Utility\ITimeFactory;
 use OCA\Mcp\Modules\Check\SurveyCheck\Access\SurveyCheckAccess;
 use OCA\Mcp\Modules\Check\SurveyCheck\Integration\SurveyCheckNativeServices;
 use OCA\Mcp\Modules\Check\SurveyCheck\Privacy\SurveyCheckAggregatePolicy;
 use OCA\Mcp\Modules\Check\SurveyCheck\Reading\SurveyCheckReader;
 use OCA\Mcp\Modules\Check\SurveyCheck\SurveyCheckModule;
-use OCA\Mcp\Modules\Check\SurveyCheck\SurveyCheckToolCatalog;
 use OCP\App\IAppManager;
 use OCP\IUser;
 use OCP\IUserManager;
 use PHPUnit\Framework\TestCase;
 
 final class SurveyCheckModuleTest extends TestCase {
+    use AssertsReadablePlans;
+
+    public function testAuthorCreatesOnePrivateDraftAfterConfirmation(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'surveycheck_create_survey_draft';
+        $arguments = ['title' => ' Annual survey ', 'description' => ' Feedback '];
+        $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        self::assertSame('Annual survey', $plan['after']['title']);
+        self::assertSame([], $native->drafts);
+        $confirmed = $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ];
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertSame(['id' => 80, 'title' => 'Annual survey', 'status' => 'draft'], $result['survey']);
+        self::assertSame(['survey_id' => 80], $result['operation']['resource_refs']);
+        self::assertTrue($module->call($tool, $confirmed, 'alice')['structuredContent']['operation']['replayed']);
+        self::assertCount(1, $native->drafts);
+
+        $native->author = false;
+        $this->expectExceptionMessage(ToolFailure::FORBIDDEN);
+        $module->call($tool, $confirmed, 'alice');
+    }
+
     public function testPublishesOneOwnerOnlyAggregatedResultsReadWithoutSliceInputs(): void {
         [$module] = $this->fixture();
         $definitions = [];
@@ -29,7 +64,7 @@ final class SurveyCheckModuleTest extends TestCase {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['surveycheck_read_aggregated_results'], array_keys($definitions));
+        self::assertSame(['surveycheck_read_aggregated_results', 'surveycheck_create_survey_draft'], array_keys($definitions));
         $definition = $definitions['surveycheck_read_aggregated_results'];
         self::assertSame('surveycheck', $definition['module']);
         self::assertSame('surveycheck', $definition['app']);
@@ -227,10 +262,17 @@ final class SurveyCheckModuleTest extends TestCase {
         $services = new SurveyCheckNativeServices(static fn (string $class): object => $native->service($class));
         $access = new SurveyCheckAccess($apps, $users, $services);
         $reader = new SurveyCheckReader($access, $services, new SurveyCheckAggregatePolicy());
-        $factories = [];
-        foreach (SurveyCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = static fn (): Tool => new $tool($reader);
-        }
+        $clock = $this->createStub(ITimeFactory::class);
+        $clock->method('getTime')->willReturn(1000);
+        $states = new PlanState((new InMemoryConfig())->mock($this));
+        $db = (new SqliteDatabase($this, [new Version002700Date20261107000000()]))->connection();
+        $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
+        $writer = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
+        $drafts = new SurveyCheckDrafts($access, $services);
+        $factories = [
+            'surveycheck_read_aggregated_results' => static fn () => new \OCA\Mcp\Modules\Check\SurveyCheck\Tools\ReadAggregatedResults($reader),
+            'surveycheck_create_survey_draft' => static fn () => new CreateSurveyDraft($writer, $drafts),
+        ];
 
         return [new SurveyCheckModule($factories, $access), $native];
     }
@@ -238,6 +280,8 @@ final class SurveyCheckModuleTest extends TestCase {
 
 final class SurveyCheckFakeServices {
     public array $calls = [];
+    public array $drafts = [];
+    public bool $author = true;
     public int $resultCalls = 0;
     public array $results = [
         'under_floor' => false,
@@ -269,6 +313,7 @@ final class SurveyCheckFakeServices {
             'OCA\\SurveyCheck\\Service\\RoleService' => new class($this) {
                 public function __construct(private SurveyCheckFakeServices $owner) {}
                 public function mayEnter(string $uid): bool { return $this->owner->appDoor && $uid === 'alice'; }
+                public function canAuthor(string $uid): bool { return $this->owner->author && $uid === 'alice'; }
             },
             'OCA\\SurveyCheck\\Service\\SurveyService' => new class($this) {
                 public function __construct(private SurveyCheckFakeServices $owner) {}
@@ -277,8 +322,16 @@ final class SurveyCheckFakeServices {
                     if (!$this->owner->owner || $minLevel !== 'owner' || $uid !== 'alice') {
                         throw new \RuntimeException('not found');
                     }
-                    return new SurveyCheckFakeSurvey($id, $this->owner->surveyStatus);
+                    return $this->owner->drafts[$id] ?? new SurveyCheckFakeSurvey($id, $this->owner->surveyStatus);
                 }
+                public function create(string $uid, string $title, ?string $description): object {
+                    $id = 80 + count($this->owner->drafts);
+                    return $this->owner->drafts[$id] = new SurveyCheckFakeSurvey($id, 'draft', $uid, $title, $description);
+                }
+            },
+            'OCA\\SurveyCheck\\Service\\SanitizeService' => new class {
+                public function title(string $value): string { return trim($value); }
+                public function plainText(string $value, int $max): string { return mb_substr(trim($value), 0, $max); }
             },
             'OCA\\SurveyCheck\\Db\\QuestionMapper' => new class {
                 public function listForSurvey(int $surveyId): array {
@@ -298,7 +351,12 @@ final class SurveyCheckFakeServices {
 }
 
 final class SurveyCheckFakeSurvey {
-    public function __construct(private int $id, private string $status) {}
+    public function __construct(private int $id, private string $status, private string $uid = 'alice', private string $title = '', private ?string $description = null) {}
+    public function getOwnerUid(): string { return $this->uid; }
+    public function getTitle(): string { return $this->title; }
+    public function getDescription(): ?string { return $this->description; }
+    public function getResultsVisibility(): string { return 'owner'; }
+    public function getTier(): string { return 'confidential'; }
     public function getId(): int { return $this->id; }
     public function getStatus(): string { return $this->status; }
 }

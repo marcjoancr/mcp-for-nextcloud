@@ -29,4 +29,20 @@ final class MaintenanceCheckNativeServices {
     public function workOrders(): object {
         return ($this->resolve)('OCA\\MaintenanceCheck\\Service\\WorkOrderService');
     }
+
+    public function evidence(): object {
+        return ($this->resolve)('OCA\\MaintenanceCheck\\Service\\WoEvidenceService');
+    }
+
+    public function checklist(): object {
+        return ($this->resolve)('OCA\\MaintenanceCheck\\Service\\WoChecklistService');
+    }
+
+    public function workOrderAccess(): object {
+        return ($this->resolve)('OCA\\MaintenanceCheck\\Service\\WorkOrderAccessPolicy');
+    }
+
+    public function workOrderMapper(): object {
+        return ($this->resolve)('OCA\\MaintenanceCheck\\Db\\WorkOrderMapper');
+    }
 }

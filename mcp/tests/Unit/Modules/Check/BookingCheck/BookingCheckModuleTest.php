@@ -10,10 +10,8 @@ namespace OCA\Mcp\Tests\Unit\Modules\Check\BookingCheck;
 use DateTimeImmutable;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPublication;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
-use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\BookingCheck\Access\BookingCheckAccess;
 use OCA\Mcp\Modules\Check\BookingCheck\BookingCheckModule;
-use OCA\Mcp\Modules\Check\BookingCheck\BookingCheckToolCatalog;
 use OCA\Mcp\Modules\Check\BookingCheck\Integration\BookingCheckNativeServices;
 use OCA\Mcp\Modules\Check\BookingCheck\Reading\BookingCheckReader;
 use OCP\App\IAppManager;
@@ -23,6 +21,48 @@ use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
 
 final class BookingCheckModuleTest extends TestCase {
+    use \OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
+
+    public function testCreatesOneUnlistedOfferingDraftWithoutBookingOrPublishing(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'bookingcheck_create_offering_draft';
+        $arguments = ['title' => ' Open day ', 'type' => 'event', 'priceCents' => 1750, 'currency' => 'EUR', 'vatBasisPoints' => 1000];
+        $plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
+        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        self::assertSame([], $native->drafts);
+        $confirmed = $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ];
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertSame(62, $result['offering']['id']);
+        self::assertSame('draft', $result['offering']['status']);
+        self::assertSame(0, $native->drafts[62]->fields['listInDirectory']);
+        self::assertSame(1750, $native->drafts[62]->fields['priceCents']);
+        self::assertSame([[62, 'alice', 'draft']], $native->calls['audit']);
+        self::assertTrue($module->call($tool, $confirmed, 'alice')['structuredContent']['operation']['replayed']);
+        self::assertCount(1, $native->drafts);
+
+        $native->allowed = false;
+        $this->expectExceptionMessage(ToolFailure::FORBIDDEN);
+        $module->call($tool, $confirmed, 'alice');
+    }
+
+    public function testWaitlistPagesOnlyTheAuthorizedTargetAndReturnsOperationalFields(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'bookingcheck_list_waitlist';
+        $args = ['targetType' => 'event', 'targetId' => 50, 'limit' => 1];
+        $page = $module->call($tool, $args, 'alice')['structuredContent'];
+        self::assertSame([['id' => 1, 'state' => 'waiting', 'offerExpiresAt' => null]], $page['items']);
+        self::assertSame(1, $page['nextOffset']);
+        $next = $module->call($tool, $args + ['offset' => 1], 'alice')['structuredContent'];
+        self::assertSame([['id' => 4, 'state' => 'offered', 'offerExpiresAt' => '2026-12-10T09:00:00+00:00']], $next['items']);
+        self::assertNull($next['nextOffset']);
+
+        $native->admin = false;
+        $this->expectExceptionMessage(ToolFailure::FORBIDDEN);
+        $module->call($tool, $args, 'alice');
+    }
+
     public function testItPublishesOnlyTheBoundedUpcomingEventCapacityRead(): void {
         [$module] = $this->fixture();
         $definitions = [];
@@ -30,7 +70,7 @@ final class BookingCheckModuleTest extends TestCase {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['bookingcheck_list_upcoming_events'], array_keys($definitions));
+        self::assertSame(['bookingcheck_list_upcoming_events', 'bookingcheck_create_offering_draft', 'bookingcheck_list_waitlist'], array_keys($definitions));
         $definition = $definitions['bookingcheck_list_upcoming_events'];
         self::assertTrue($definition['annotations']['readOnlyHint']);
         self::assertFalse($definition['annotations']['destructiveHint']);
@@ -144,21 +184,40 @@ final class BookingCheckModuleTest extends TestCase {
                 throw new \RuntimeException('Optional BookingCheck app is absent.');
             }
             return $native->service($class);
-        });
+        }, static fn (array $fields): object => new BookingCheckFakeOffering($fields));
         $access = new BookingCheckAccess($apps, $users, $session, $services);
         $reader = new BookingCheckReader($access, $services);
-        $factories = [];
-        foreach (BookingCheckToolCatalog::classes() as $tool) {
-            $factories[$tool::definition()->name] = static fn (): Tool => new $tool($reader);
+        $clock = $this->createStub(\OCP\AppFramework\Utility\ITimeFactory::class);
+        $clock->method('getTime')->willReturn(1000);
+        $states = new \OCA\Mcp\Mcp\Confirmation\PlanState((new \OCA\Mcp\Tests\Unit\InMemoryConfig())->mock($this));
+        $sqlite = new \OCA\Mcp\Tests\Unit\SqliteDatabase($this, [new \OCA\Mcp\Migration\Version002700Date20261107000000()]);
+        $sqlite->dbal->executeStatement('CREATE TABLE bc_waitlist (id INTEGER, target_type TEXT, target_id INTEGER, state TEXT, offer_expires_at TEXT, email TEXT, claim_token_hash TEXT)');
+        foreach ([[1, 'event', 50], [2, 'series', 50], [3, 'event', 51], [4, 'event', 50]] as [$id, $type, $target]) {
+            $sqlite->dbal->insert('bc_waitlist', ['id' => $id, 'target_type' => $type, 'target_id' => $target,
+                'state' => $id === 4 ? 'offered' : 'waiting', 'offer_expires_at' => $id === 4 ? '2026-12-10 09:00:00' : null,
+                'email' => 'synthetic@example.test', 'claim_token_hash' => 'synthetic-secret']);
         }
+        $db = $sqlite->connection();
+        $journal = new \OCA\Mcp\Mcp\Operations\OperationJournal(new \OCA\Mcp\Db\OperationsMapper($db), $states, new \OCA\Mcp\OAuth\ConnectionContext(), $clock, new \OCA\Mcp\Tests\Support\OperationActors());
+        $writer = new \OCA\Mcp\Modules\Check\Execution\CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
+        $drafts = new \OCA\Mcp\Modules\Check\BookingCheck\Writing\BookingCheckOfferingDrafts($access, $services);
+        $waitlist = new \OCA\Mcp\Modules\Check\BookingCheck\Reading\BookingCheckWaitlistReader($access, $services, $db);
+        $factories = [
+            'bookingcheck_list_waitlist' => static fn () => new \OCA\Mcp\Modules\Check\BookingCheck\Tools\ListWaitlist($waitlist),
+            'bookingcheck_list_upcoming_events' => static fn () => new \OCA\Mcp\Modules\Check\BookingCheck\Tools\ListUpcomingEvents($reader),
+            'bookingcheck_create_offering_draft' => static fn () => new \OCA\Mcp\Modules\Check\BookingCheck\Tools\CreateOfferingDraft($writer, $drafts),
+        ];
 
         return [new BookingCheckModule($factories, $access), $native];
     }
 }
 
 final class BookingCheckFakeServices {
+    public bool $admin = true;
     /** @var array<string, list<array<int, mixed>>> */
     public array $calls = [];
+    /** @var array<int, BookingCheckFakeOffering> */
+    public array $drafts = [];
 
     public function __construct(
         public bool $allowed,
@@ -169,6 +228,7 @@ final class BookingCheckFakeServices {
         return match ($class) {
             'OCA\\BookingCheck\\Service\\AccessControlService' => new class($this) {
                 public function __construct(private BookingCheckFakeServices $owner) {}
+                public function canManageAppConfiguration(string $uid): bool { return $this->owner->admin && $uid === 'alice'; }
                 public function canUseApp(string $uid): bool {
                     return $this->owner->allowed && $uid === 'alice';
                 }
@@ -177,7 +237,16 @@ final class BookingCheckFakeServices {
                 public function __construct(private BookingCheckFakeServices $owner) {}
                 public function find(int $id): ?object {
                     $this->owner->calls['offering'][] = [$id];
-                    return $this->owner->offeringExists ? new \stdClass() : null;
+                    return $this->owner->drafts[$id] ?? ($this->owner->offeringExists ? new \stdClass() : null);
+                }
+                public function insert(BookingCheckFakeOffering $offering): BookingCheckFakeOffering {
+                    return $this->owner->drafts[$offering->getId()] = $offering;
+                }
+            },
+            'OCA\\BookingCheck\\Service\\AuditService' => new class($this) {
+                public function __construct(private BookingCheckFakeServices $owner) {}
+                public function log(?int $orderId, int $id, string $uid, string $action, ?string $before, string $after): void {
+                    $this->owner->calls['audit'][] = [$id, $uid, $after];
                 }
             },
             'OCA\\BookingCheck\\Db\\EventMapper' => new class($this) {
@@ -190,6 +259,12 @@ final class BookingCheckFakeServices {
                         new BookingCheckFakeEvent(52, $offeringId, '2026-12-12T09:00:00+00:00'),
                     ];
                 }
+            },
+            'OCA\\BookingCheck\\Service\\LicenseService' => new class {
+                public function hasFeature(string $feature): bool { return $feature === 'waitlist'; }
+            },
+            'OCA\\BookingCheck\\Service\\WaitlistService' => new class {
+                public function offeringForTarget(string $type, int $id): ?int { return $type === 'event' && $id === 50 ? 17 : null; }
             },
             'OCA\\BookingCheck\\Service\\ReservationService' => new class($this) {
                 public function __construct(private BookingCheckFakeServices $owner) {}
@@ -215,4 +290,11 @@ final class BookingCheckFakeEvent {
     public function getStartsAt(): DateTimeImmutable { return new DateTimeImmutable($this->startsAt); }
     public function getEndsAt(): DateTimeImmutable { return $this->getStartsAt()->modify('+1 hour'); }
     public function getCapacity(): int { return 20; }
+}
+
+final class BookingCheckFakeOffering {
+    public function __construct(public array $fields) {}
+    public function getId(): int { return 62; }
+    public function getStatus(): string { return $this->fields['status']; }
+    public function getCreatedBy(): string { return $this->fields['createdBy']; }
 }

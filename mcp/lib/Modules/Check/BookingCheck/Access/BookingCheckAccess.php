@@ -47,6 +47,13 @@ final class BookingCheckAccess {
         }
     }
 
+    public function assertWaitlistAccess(string $uid): void {
+        $this->assertReadAccess($uid);
+        if (!$this->native->accessControl()->canManageAppConfiguration($uid)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+    }
+
     private function isCurrentSessionUser(IUser $user, string $uid): bool {
         $sessionUser = $this->session->getUser();
         return $sessionUser !== null

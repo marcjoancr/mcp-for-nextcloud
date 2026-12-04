@@ -14,6 +14,7 @@ use OCA\Mcp\Modules\Check\ProjectCheck\Integration\ProjectCheckNativeServices;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
 use OCP\App\IAppManager;
 use OCP\IUserManager;
+use OCP\IUserSession;
 
 /** Checks ProjectCheck availability and applies its native resource permissions. */
 final class ProjectCheckAccess {
@@ -21,6 +22,7 @@ final class ProjectCheckAccess {
         private IAppManager $apps,
         private IUserManager $users,
         private ProjectCheckNativeServices $native,
+        private ?IUserSession $session = null,
     ) {}
 
     public function permits(string $uid): bool {
@@ -63,5 +65,30 @@ final class ProjectCheckAccess {
             throw new ToolFailure(ToolFailure::FORBIDDEN);
         }
         return $this->project($uid, $projectId);
+    }
+
+    public function requireProjectCreator(string $uid, int $customerId): object {
+        $this->assertAppAccess($uid);
+        $sessionUser = $this->session?->getUser();
+        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserCreateProject($uid)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+        if ($customerId < 1 || !$this->native->customers()->canUserViewCustomer($uid, $customerId)) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        $customer = $this->native->customers()->getCustomer($customerId);
+        if ($customer === null) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        return $customer;
+    }
+
+    public function requireStatusChanger(string $uid, int $projectId): object {
+        $project = $this->project($uid, $projectId);
+        $sessionUser = $this->session?->getUser();
+        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserChangeProjectStatus($uid, $projectId)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+        return $project;
     }
 }

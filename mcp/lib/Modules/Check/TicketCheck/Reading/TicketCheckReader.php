@@ -41,6 +41,27 @@ final class TicketCheckReader {
         ];
     }
 
+    public function listTicketActivity(array $arguments, string $uid): array {
+        $ticketId = $arguments['ticketId'] ?? null;
+        if (!is_int($ticketId) || $ticketId < 1) {
+            throw new \InvalidArgumentException('A positive TicketCheck ticket ID is required.');
+        }
+        $ticket = $this->access->activityTarget($uid, $ticketId);
+        $limit = $this->limit($arguments['limit'] ?? 20);
+        $offset = $this->offset($arguments['offset'] ?? 0);
+        // Explicitly exclude internal notes and deleted comments from the native service result.
+        $comments = $this->native->ticketService()->getComments((int)$ticket->getId(), false, false);
+        $hasMore = count($comments) > $offset + $limit;
+        return [
+            'ticketId' => (int)$ticket->getId(),
+            'items' => array_map(self::activity(...), array_slice($comments, $offset, $limit)),
+            'total' => count($comments),
+            'limit' => $limit,
+            'offset' => $offset,
+            'nextOffset' => $hasMore && $offset + $limit <= self::MAX_OFFSET ? $offset + $limit : null,
+        ];
+    }
+
     private function limit(mixed $limit): int {
         if (!is_int($limit) || $limit < 1) {
             throw new \InvalidArgumentException('The ticket list limit must be a positive integer.');
@@ -67,6 +88,20 @@ final class TicketCheckReader {
             'updatedAt' => $updatedAt instanceof \DateTimeInterface
                 ? $updatedAt->format(\DateTimeInterface::ATOM)
                 : null,
+        ];
+    }
+
+    /** @return array{id:int,author:string,content:string,contentTruncated:bool,createdAt:string|null} */
+    private static function activity(object $comment): array {
+        $createdAt = $comment->getCreatedAt();
+        $content = (string)$comment->getContent();
+        $truncated = strlen($content) > 4096;
+        return [
+            'id' => (int)$comment->getId(),
+            'author' => (string)$comment->getAuthorName(),
+            'content' => $truncated ? mb_strcut($content, 0, 4096, 'UTF-8') : $content,
+            'contentTruncated' => $truncated,
+            'createdAt' => $createdAt instanceof \DateTimeInterface ? $createdAt->format(\DateTimeInterface::ATOM) : null,
         ];
     }
 }

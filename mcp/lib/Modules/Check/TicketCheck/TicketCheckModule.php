@@ -74,7 +74,12 @@ final class TicketCheckModule implements ToolModule, RestrictedModule, PreviewsW
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'ticketcheck_add_internal_note' ? TicketCheckPlanRenderer::internalNote($plan) : null;
+        return match ($tool) {
+            'ticketcheck_add_internal_note' => TicketCheckPlanRenderer::internalNote($plan),
+            'ticketcheck_create_ticket' => TicketCheckPlanRenderer::createTicket($plan),
+            'ticketcheck_create_customer_support_ticket' => TicketCheckPlanRenderer::createCustomerSupportTicket($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

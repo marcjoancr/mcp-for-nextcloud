@@ -33,4 +33,8 @@ final class TicketCheckNativeServices {
     public function comments(): object {
         return ($this->resolve)('OCA\\Ticketcheck\\Db\\CommentMapper');
     }
+
+    public function helpdeskCustomers(): object {
+        return ($this->resolve)('OCA\\Ticketcheck\\Db\\HelpdeskCustomerMapper');
+    }
 }

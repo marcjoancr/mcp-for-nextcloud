@@ -13,11 +13,15 @@ use OCA\Mcp\Modules\Check\InventoryCheck\Tools\ListBalances;
 use OCA\Mcp\Modules\Check\InventoryCheck\Tools\ListItems;
 use OCA\Mcp\Modules\Check\InventoryCheck\Tools\ListLocations;
 use OCA\Mcp\Modules\Check\InventoryCheck\Tools\AdjustStock;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\TransferStock;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\PostStockMovement;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToProject;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToMaintenance;
 
 final class InventoryCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListLocations::class, ListItems::class, ListBalances::class, AdjustStock::class];
+        return [ListLocations::class, ListItems::class, ListBalances::class, AdjustStock::class, TransferStock::class, PostStockMovement::class, IssueToProject::class, IssueToMaintenance::class];
     }
 
     /** @return array<string, array<string, mixed>> */

@@ -10,11 +10,13 @@ namespace OCA\Mcp\Modules\Check\HomeCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\HomeCheck\Tools\ReadOwnLayoutSummary;
+use OCA\Mcp\Modules\Check\HomeCheck\Tools\ListOwnLayout;
+use OCA\Mcp\Modules\Check\HomeCheck\Tools\ReorderOwnLayout;
 
 final class HomeCheckToolCatalog {
 	/** @return list<class-string<Tool>> */
 	public static function classes(): array {
-		return [ReadOwnLayoutSummary::class];
+		return [ReadOwnLayoutSummary::class, ListOwnLayout::class, ReorderOwnLayout::class];
 	}
 
 	/** @return array<string, array<string, mixed>> */

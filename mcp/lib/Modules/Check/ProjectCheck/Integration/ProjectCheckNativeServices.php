@@ -26,6 +26,10 @@ final class ProjectCheckNativeServices {
         return ($this->resolve)('OCA\\ProjectCheck\\Service\\ProjectService');
     }
 
+    public function customers(): object {
+        return ($this->resolve)('OCA\\ProjectCheck\\Service\\CustomerService');
+    }
+
     public function budgets(): object {
         return ($this->resolve)('OCA\\ProjectCheck\\Service\\BudgetService');
     }

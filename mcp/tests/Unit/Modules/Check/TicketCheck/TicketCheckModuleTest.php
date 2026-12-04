@@ -23,14 +23,20 @@ use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
 
 final class TicketCheckModuleTest extends TestCase {
-    public function testItPublishesBoundedReadAndConfirmedInternalNoteTools(): void {
+    public function testItPublishesBoundedReadAndConfirmedWriteTools(): void {
         [$module] = $this->fixture();
         $definitions = [];
         foreach ($module->definitions() as $definition) {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['ticketcheck_list_tickets', 'ticketcheck_add_internal_note'], array_keys($definitions));
+        self::assertSame([
+            'ticketcheck_list_tickets',
+            'ticketcheck_list_ticket_activity',
+            'ticketcheck_add_internal_note',
+            'ticketcheck_create_ticket',
+            'ticketcheck_create_customer_support_ticket',
+        ], array_keys($definitions));
         self::assertTrue($definitions['ticketcheck_list_tickets']['annotations']['readOnlyHint']);
         self::assertFalse($definitions['ticketcheck_list_tickets']['annotations']['destructiveHint']);
         self::assertTrue($definitions['ticketcheck_list_tickets']['annotations']['idempotentHint']);
@@ -43,6 +49,19 @@ final class TicketCheckModuleTest extends TestCase {
         self::assertSame(['ticketId', 'content'], $note['inputSchema']['required']);
         self::assertArrayNotHasKey('is_internal', $note['inputSchema']['properties']);
         self::assertArrayNotHasKey('visibility', $note['inputSchema']['properties']);
+        $activity = $definitions['ticketcheck_list_ticket_activity'];
+        self::assertTrue($activity['annotations']['readOnlyHint']);
+        self::assertSame(['ticketId'], $activity['inputSchema']['required']);
+        $create = $definitions['ticketcheck_create_ticket'];
+        self::assertSame('create', $create['operation']);
+        self::assertSame(['title', 'description', 'priority'], $create['inputSchema']['required']);
+        self::assertArrayNotHasKey('notifyCustomer', $create['inputSchema']['properties']);
+        $cross = $definitions['ticketcheck_create_customer_support_ticket'];
+        self::assertSame('create', $cross['operation']);
+        self::assertSame(['workspaceId', 'companyId', 'title', 'description', 'priority'], $cross['inputSchema']['required']);
+        $crossDefinition = \OCA\Mcp\Modules\Check\TicketCheck\Tools\TicketCheckToolDefinition::createCustomerSupportTicket()->toArray();
+        self::assertSame(['customercheck' => ['read']], $crossDefinition['grantAllOf']);
+        self::assertSame('customercheck', $crossDefinition['app']);
     }
 
     public function testReadUsesExplicitActorAndReturnsOnlyApprovedFields(): void {

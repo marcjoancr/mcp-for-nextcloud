@@ -17,9 +17,16 @@ use OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckToolCatalog;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Integration\ExpenseCheckNativeServices;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Reading\ExpenseCheckReader;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ListOwnExpenses;
+use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ListOwnReceiptItems;
+use OCA\Mcp\Tests\Unit\SqliteDatabase;
 use OCP\App\IAppManager;
 use OCP\IUser;
 use OCP\IUserManager;
+use OCP\DB\ISchemaWrapper;
+use OCP\DB\Types;
+use OCP\Migration\IOutput;
+use OCP\Migration\SimpleMigrationStep;
+use Closure;
 use PHPUnit\Framework\TestCase;
 
 final class ExpenseCheckModuleTest extends TestCase {
@@ -30,7 +37,8 @@ final class ExpenseCheckModuleTest extends TestCase {
             $definitions[$definition['name']] = ToolPublication::present($definition);
         }
 
-        self::assertSame(['expensecheck_list_own_expenses', 'expensecheck_create_own_expense_draft'], array_keys($definitions));
+        self::assertSame(['expensecheck_list_own_expenses', 'expensecheck_list_own_receipt_items',
+            'expensecheck_create_own_expense_draft'], array_keys($definitions));
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['readOnlyHint']);
         self::assertFalse($definitions['expensecheck_list_own_expenses']['annotations']['destructiveHint']);
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['idempotentHint']);
@@ -38,6 +46,8 @@ final class ExpenseCheckModuleTest extends TestCase {
         self::assertSame(10000, $definitions['expensecheck_list_own_expenses']['inputSchema']['properties']['offset']['maximum']);
         self::assertArrayNotHasKey('status', $definitions['expensecheck_list_own_expenses']['inputSchema']['properties']);
         self::assertArrayNotHasKey('required', $definitions['expensecheck_list_own_expenses']['inputSchema']);
+        self::assertSame(['claimId', 'limit', 'offset'], array_keys($definitions['expensecheck_list_own_receipt_items']['inputSchema']['properties']));
+        self::assertTrue($definitions['expensecheck_list_own_receipt_items']['annotations']['readOnlyHint']);
     }
 
     public function testListIsRestrictedToTheActorAndReturnsMinimalExpenseFields(): void {
@@ -86,6 +96,53 @@ final class ExpenseCheckModuleTest extends TestCase {
         self::assertSame([], $native->calls['findFiltered'] ?? []);
     }
 
+    public function testInboxReadReturnsOnlyCurrentUsersBoundedReceiptMetadata(): void {
+        [$module, , $sqlite] = $this->fixture();
+        $sqlite->dbal->insert('exp_attachments', ['id' => 1, 'claim_id' => null, 'line_id' => null, 'inbox' => 1,
+            'file_id' => 8001, 'name' => 'receipt one.pdf', 'mime' => 'application/pdf', 'size' => 123,
+            'sha256' => str_repeat('a', 64), 'uploaded_by' => 'alice']);
+        $sqlite->dbal->insert('exp_attachments', ['id' => 2, 'claim_id' => null, 'line_id' => null, 'inbox' => 1,
+            'file_id' => 8002, 'name' => 'receipt two.jpg', 'mime' => 'image/jpeg', 'size' => 456,
+            'sha256' => str_repeat('b', 64), 'uploaded_by' => 'alice']);
+        $sqlite->dbal->insert('exp_attachments', ['id' => 3, 'claim_id' => null, 'line_id' => null, 'inbox' => 1,
+            'file_id' => 8003, 'name' => 'other user.pdf', 'mime' => 'application/pdf', 'size' => 789,
+            'sha256' => str_repeat('c', 64), 'uploaded_by' => 'bob']);
+
+        $result = $module->call('expensecheck_list_own_receipt_items', ['limit' => 1], 'alice')['structuredContent'];
+        self::assertSame([['id' => 2, 'name' => 'receipt two.jpg', 'size' => 456, 'mime' => 'image/jpeg', 'claimId' => null, 'lineId' => null]], $result['attachments']);
+        self::assertSame(1, $result['nextOffset']);
+        self::assertArrayNotHasKey('fileId', $result['attachments'][0]);
+        self::assertArrayNotHasKey('sha256', $result['attachments'][0]);
+        self::assertArrayNotHasKey('bytes', $result['attachments'][0]);
+    }
+
+    public function testClaimReceiptReadChecksOwnerAndReturnsOwnLinesOnly(): void {
+        [$module, , $sqlite] = $this->fixture();
+        $sqlite->dbal->insert('exp_attachments', ['id' => 10, 'claim_id' => 91, 'line_id' => 501, 'inbox' => 0,
+            'file_id' => 8001, 'name' => 'claim receipt.pdf', 'mime' => 'application/pdf', 'size' => 123,
+            'sha256' => str_repeat('a', 64), 'uploaded_by' => 'alice']);
+        $sqlite->dbal->insert('exp_attachments', ['id' => 11, 'claim_id' => 92, 'line_id' => 502, 'inbox' => 0,
+            'file_id' => 8002, 'name' => 'other claim.pdf', 'mime' => 'application/pdf', 'size' => 456,
+            'sha256' => str_repeat('b', 64), 'uploaded_by' => 'bob']);
+        $sqlite->dbal->insert('exp_claim_lines', ['id' => 501, 'claim_id' => 91, 'line_type' => 'receipt',
+            'occurred_on' => '2026-12-01', 'merchant' => 'Cafe', 'amount_minor' => 900, 'sort' => 1, 'reimbursable' => 1]);
+        $sqlite->dbal->insert('exp_claim_lines', ['id' => 502, 'claim_id' => 92, 'line_type' => 'receipt',
+            'occurred_on' => '2026-12-02', 'merchant' => 'Other', 'amount_minor' => 1200, 'sort' => 1, 'reimbursable' => 1]);
+
+        $result = $module->call('expensecheck_list_own_receipt_items', ['claimId' => 91], 'alice')['structuredContent'];
+        self::assertSame(91, $result['claimId']);
+        self::assertSame(10, $result['attachments'][0]['id']);
+        self::assertSame([['id' => 501, 'type' => 'receipt', 'date' => '2026-12-01', 'merchant' => 'Cafe',
+            'amountMinor' => 900, 'reimbursable' => true]], $result['lines']);
+
+        try {
+            $module->call('expensecheck_list_own_receipt_items', ['claimId' => 92], 'alice');
+            self::fail('A user must not read receipt data from another user’s claim.');
+        } catch (ToolFailure $failure) {
+            self::assertSame(ToolFailure::NOT_FOUND, $failure->getMessage());
+        }
+    }
+
     public function testUnsupportedAbsentOrDeniedAppIsHidden(): void {
         [$old] = $this->fixture(version: '1.0.4');
         self::assertFalse($old->permits('alice'));
@@ -95,7 +152,7 @@ final class ExpenseCheckModuleTest extends TestCase {
         self::assertFalse($denied->permits('alice'));
     }
 
-    /** @return array{ExpenseCheckModule, ExpenseCheckFakeServices} */
+    /** @return array{ExpenseCheckModule, ExpenseCheckFakeServices, SqliteDatabase} */
     private function fixture(
         string $version = '1.0.3',
         bool $nativeAvailable = true,
@@ -109,6 +166,8 @@ final class ExpenseCheckModuleTest extends TestCase {
         $user->method('getUID')->willReturn('alice');
         $users = $this->createStub(IUserManager::class);
         $users->method('get')->willReturn($user);
+        $sqlite = new SqliteDatabase($this, [new ExpenseReceiptTestSchema()]);
+        $db = $sqlite->connection();
         $native = new ExpenseCheckFakeServices('alice', $allowed);
         $services = new ExpenseCheckNativeServices(static function (string $class) use ($native, $nativeAvailable): object {
             if (!$nativeAvailable) {
@@ -117,12 +176,13 @@ final class ExpenseCheckModuleTest extends TestCase {
             return $native->service($class);
         });
         $access = new ExpenseCheckAccess($apps, $users, $services);
-        $reader = new ExpenseCheckReader($access, $services);
+        $reader = new ExpenseCheckReader($access, $services, $db);
         $factories = [];
         $factories = array_fill_keys(array_keys(ExpenseCheckToolCatalog::definitions()), static fn (): Tool => throw new \LogicException('Draft factory unused'));
         $factories['expensecheck_list_own_expenses'] = static fn (): Tool => new ListOwnExpenses($reader);
+        $factories['expensecheck_list_own_receipt_items'] = static fn (): Tool => new ListOwnReceiptItems($reader);
 
-        return [new ExpenseCheckModule($factories, $access), $native];
+        return [new ExpenseCheckModule($factories, $access), $native, $sqlite];
     }
 }
 
@@ -151,6 +211,9 @@ final class ExpenseCheckFakeServices {
                     }
                     return $rows;
                 }
+                public function findByIdRaw(int $id): ?ExpenseCheckFakeClaim {
+                    return in_array($id, [91, 92], true) ? new ExpenseCheckFakeClaim($id, $id === 91 ? 'alice' : 'bob') : null;
+                }
             },
             default => throw new \LogicException('Unexpected native service: ' . $class),
         };
@@ -158,7 +221,7 @@ final class ExpenseCheckFakeServices {
 }
 
 final class ExpenseCheckFakeClaim {
-    public function __construct(private int $id) {}
+    public function __construct(private int $id, private string $owner = 'alice') {}
     public function getId(): int { return $this->id; }
     public function getClaimNo(): string { return 'EX-' . str_pad((string)$this->id, 5, '0', STR_PAD_LEFT); }
     public function getStatus(): string { return 'submitted'; }
@@ -166,6 +229,39 @@ final class ExpenseCheckFakeClaim {
     public function getCurrency(): string { return 'EUR'; }
     public function getTotalMinor(): int { return 12345; }
     public function getTitle(): string { return 'Private claim title'; }
-    public function getUserId(): string { return 'alice'; }
+    public function getUserId(): string { return $this->owner; }
     public function getLines(): array { return [['merchant' => 'private']]; }
+}
+
+final class ExpenseReceiptTestSchema extends SimpleMigrationStep {
+    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper {
+        $schema = $schemaClosure();
+        if (!$schema->hasTable('exp_attachments')) {
+            $table = $schema->createTable('exp_attachments');
+            $table->addColumn('id', Types::BIGINT, ['notnull' => true]);
+            $table->addColumn('claim_id', Types::BIGINT, ['notnull' => false]);
+            $table->addColumn('line_id', Types::BIGINT, ['notnull' => false]);
+            $table->addColumn('inbox', Types::SMALLINT, ['notnull' => true]);
+            $table->addColumn('file_id', Types::BIGINT, ['notnull' => true]);
+            $table->addColumn('name', Types::STRING, ['length' => 191, 'notnull' => true]);
+            $table->addColumn('mime', Types::STRING, ['length' => 64, 'notnull' => true]);
+            $table->addColumn('size', Types::BIGINT, ['notnull' => true]);
+            $table->addColumn('sha256', Types::STRING, ['length' => 64, 'notnull' => true]);
+            $table->addColumn('uploaded_by', Types::STRING, ['length' => 64, 'notnull' => true]);
+            $table->setPrimaryKey(['id']);
+        }
+        if (!$schema->hasTable('exp_claim_lines')) {
+            $table = $schema->createTable('exp_claim_lines');
+            $table->addColumn('id', Types::BIGINT, ['notnull' => true]);
+            $table->addColumn('claim_id', Types::BIGINT, ['notnull' => true]);
+            $table->addColumn('line_type', Types::STRING, ['length' => 16, 'notnull' => true]);
+            $table->addColumn('occurred_on', Types::DATE, ['notnull' => true]);
+            $table->addColumn('merchant', Types::STRING, ['length' => 191, 'notnull' => false]);
+            $table->addColumn('amount_minor', Types::BIGINT, ['notnull' => true]);
+            $table->addColumn('sort', Types::SMALLINT, ['notnull' => true]);
+            $table->addColumn('reimbursable', Types::SMALLINT, ['notnull' => true]);
+            $table->setPrimaryKey(['id']);
+        }
+        return $schema;
+    }
 }

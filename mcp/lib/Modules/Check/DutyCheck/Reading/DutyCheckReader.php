@@ -38,6 +38,49 @@ final class DutyCheckReader {
         ];
     }
 
+    public function listDraftTargets(array $arguments, string $uid): array {
+        $this->access->assertPlanningAccess($uid);
+        $limit = $arguments['limit'] ?? 50;
+        $offset = $arguments['offset'] ?? 0;
+        if (!is_int($limit) || $limit < 1 || $limit > 100 || !is_int($offset) || $offset < 0 || $offset > 10000) {
+            throw new \InvalidArgumentException('Choose a bounded DutyCheck draft-target page.');
+        }
+        $periods = array_values(array_filter(
+            $this->native->roster()->listPeriods($uid),
+            static fn (array $period): bool => ($period['status'] ?? null) === 'open',
+        ));
+        $employees = array_values(array_filter(
+            $this->native->roster()->listEmployeeCatalog($uid),
+            static fn (array $employee): bool => ($employee['active'] ?? false) === true,
+        ));
+        $allowedLocations = $this->native->plannerLocations()->locationIdsFor($uid);
+        $locations = array_values(array_filter(
+            $this->native->roster()->listLocationCatalog($uid),
+            static fn (array $location): bool => ($location['active'] ?? false) === true
+                && ($allowedLocations === [] || in_array($location['id'], $allowedLocations, true)),
+        ));
+        return [
+            'periods' => self::page($periods, $offset, $limit, static fn (array $row): array => [
+                'id' => (int)$row['id'], 'startDate' => (string)$row['startDate'], 'endDate' => (string)$row['endDate'],
+            ]),
+            'employees' => self::page($employees, $offset, $limit, static fn (array $row): array => [
+                'id' => (int)$row['id'], 'name' => (string)$row['displayName'],
+            ]),
+            'locations' => self::page($locations, $offset, $limit, static fn (array $row): array => [
+                'id' => (int)$row['id'], 'name' => (string)$row['name'], 'timezone' => (string)$row['timezone'],
+            ]),
+            'limit' => $limit,
+            'offset' => $offset,
+        ];
+    }
+
+    private static function page(array $rows, int $offset, int $limit, callable $map): array {
+        $slice = array_slice($rows, $offset, $limit + 1);
+        $hasMore = count($slice) > $limit;
+        return ['items' => array_map($map, array_slice($slice, 0, $limit)),
+            'nextOffset' => $hasMore && $offset + $limit <= 10000 ? $offset + $limit : null];
+    }
+
     /** @return array{string, string} */
     private function range(array $arguments): array {
         $from = $this->date($arguments['from'] ?? null, 'from');

@@ -13,6 +13,34 @@ use OCA\Mcp\Modules\Check\KanzleiCheck\Integration\KanzleiCheckNativeServices;
 use OCA\Mcp\Modules\Check\KanzleiCheck\Presentation\KanzleiCheckResult;
 
 final class KanzleiCheckReader {
+    public function prepareRequest(array $args, string $uid): array {
+        $orgId = $args['organisationId'];
+        $this->access->assertOrganisationAccess($orgId, $uid);
+        if ($this->native->organisations()->find($orgId) === null) {
+            throw new \OCA\Mcp\Mcp\Tools\Results\ToolFailure(\OCA\Mcp\Mcp\Tools\Results\ToolFailure::NOT_FOUND);
+        }
+        $title = trim($args['title']);
+        if ($title === '') {
+            throw new \InvalidArgumentException('Use a title for the document request.');
+        }
+        $draft = ['orgId' => $orgId, 'title' => $title, 'items' => []];
+        foreach ($args['items'] as $item) {
+            $label = trim($item['label']);
+            if ($label === '') {
+                throw new \InvalidArgumentException('Use a label for every requested document.');
+            }
+            $draft['items'][] = ['label' => $label, 'kind' => $item['kind']];
+        }
+        if (isset($args['deadline'])) {
+            $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $args['deadline']);
+            if ($date === false || $date->format('Y-m-d') !== $args['deadline'] || $date < new \DateTimeImmutable('today')) {
+                throw new \InvalidArgumentException('Choose a valid document deadline from today onward.');
+            }
+            $draft['deadline'] = $date->format('Y-m-d');
+        }
+        return ['draft' => $draft];
+    }
+
     public function __construct(
         private KanzleiCheckAccess $access,
         private KanzleiCheckNativeServices $native,

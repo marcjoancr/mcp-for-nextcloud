@@ -20,6 +20,16 @@ use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
 
 final class CareCheckModuleTest extends TestCase {
+	public function testPreparesAnUnassignedOperationalTaskForNativeStaff(): void {
+		[$module, $native] = $this->fixture();
+		$tool = 'carecheck_prepare_operational_task';
+		$arguments = ['code' => 'supply-check', 'label' => ' Check supplies '];
+		$result = $module->call($tool, $arguments, 'alice')['structuredContent'];
+		self::assertSame(['code' => 'supply-check', 'label' => 'Check supplies'], $result['draft']);
+		self::assertContains(['staff', 'uid:alice'], $native->aclCalls);
+		self::assertSame([], $native->coverageCalls);
+	}
+
 	public function testReturnsOnlyAggregateCoverageForAuthenticatedDispatchActor(): void {
 		[$module, $native] = $this->fixture();
 
@@ -142,6 +152,9 @@ final class CareCheckTestServices {
 			public function actorRef(?string $deviceToken): string {
 				$this->owner->aclCalls[] = ['actor', $deviceToken];
 				return 'uid:alice';
+			}
+			public function assertStaff(string $actorRef): void {
+				$this->owner->aclCalls[] = ['staff', $actorRef];
 			}
 			public function assertDispatch(string $actorRef): void {
 				$this->owner->aclCalls[] = ['dispatch', $actorRef];

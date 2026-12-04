@@ -20,6 +20,9 @@ use OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckToolCatalog;
 use OCA\Mcp\Modules\Check\BudgetCheck\Integration\BudgetCheckNativeServices;
 use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CreateMonthlyTarget;
 use OCA\Mcp\Modules\Check\BudgetCheck\Writing\BudgetCheckTargets;
+use OCA\Mcp\Modules\Check\BudgetCheck\Writing\BudgetCheckTransactions;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CreateTransaction;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\UpdateTransaction;
 use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
 use OCA\Mcp\OAuth\ConnectionContext;
 use OCA\Mcp\Tests\Support\OperationActors;
@@ -41,7 +44,18 @@ final class BudgetCheckModuleTest extends TestCase {
         $arguments = ['workspaceId' => 4, 'categoryId' => 9, 'yearMonth' => '2026-12', 'plannedMinor' => 12345];
         $plan = $module->preview($tool, $arguments, 'alice');
 
-        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        $transactionPlan = $module->preview('budgetcheck_create_transaction', [
+            'workspaceId' => 4, 'categoryId' => 9, 'direction' => 'expense', 'bookingDate' => '2026-12-03',
+            'amountMinor' => 100, 'title' => 'Parts',
+        ], 'alice');
+        $updatePlan = $module->preview('budgetcheck_update_transaction', [
+            'workspaceId' => 4, 'transactionId' => 55, 'version' => 1, 'title' => 'Updated parts',
+        ], 'alice');
+        $this->assertEveryWriteToolHasAReadablePlan($module, [
+            $tool => $plan,
+            'budgetcheck_create_transaction' => $transactionPlan,
+            'budgetcheck_update_transaction' => $updatePlan,
+        ]);
         self::assertSame(0, $native->budgets->upserts);
         self::assertSame('Example household', $plan['target']['workspaceName']);
         self::assertSame('Household bills', $plan['target']['categoryName']);
@@ -141,6 +155,39 @@ final class BudgetCheckModuleTest extends TestCase {
         self::assertArrayNotHasKey('amount', $write['inputSchema']['properties']);
     }
 
+    public function testCreatesOneNativeTransactionAfterConfirmationAndReplay(): void {
+        [$module, $native] = $this->fixture();
+        $arguments = [
+            'workspaceId' => 4, 'categoryId' => 9, 'direction' => 'expense', 'bookingDate' => '2026-12-03',
+            'amountMinor' => 12500, 'title' => 'Repair parts', 'notes' => 'Pump service',
+        ];
+        $plan = $module->call('budgetcheck_create_transaction', $arguments, 'alice')['structuredContent'];
+        self::assertSame(12500, $plan['after']['amountMinor']);
+        self::assertSame([], $native->transactionCreates);
+        $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+        $result = $module->call('budgetcheck_create_transaction', $confirmed, 'alice')['structuredContent'];
+        self::assertSame('succeeded', $result['operation']['state']);
+        self::assertSame(['workspace_id' => 4, 'transaction_id' => 55], $result['operation']['resource_refs']);
+        self::assertCount(1, $native->transactionCreates);
+        self::assertSame(12500, $native->transactionCreates[0][2]['amountMinor']);
+        self::assertTrue($module->call('budgetcheck_create_transaction', $confirmed, 'alice')['structuredContent']['operation']['replayed']);
+        self::assertCount(1, $native->transactionCreates);
+    }
+
+    public function testTransactionCorrectionUsesTheLoadedVersionAndReceipt(): void {
+        [$module, $native] = $this->fixture();
+        $args = ['workspaceId' => 4, 'transactionId' => 55, 'version' => 1, 'amountMinor' => 15500];
+        $plan = $module->preview('budgetcheck_update_transaction', $args, 'alice');
+        self::assertSame(10000, $plan['before']['amountMinor']);
+        self::assertSame(15500, $plan['after']['amountMinor']);
+        $result = $module->call('budgetcheck_update_transaction', $args + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame('succeeded', $result['operation']['state']);
+        self::assertSame(['workspace_id' => 4, 'transaction_id' => 55], $result['operation']['resource_refs']);
+        self::assertSame(15500, $native->transactionUpdates[0][2]['amountMinor']);
+    }
+
     /** @return array{BudgetCheckModule, BudgetCheckTestServices, BudgetCheckTestLock} */
     private function fixture(bool $existingTarget = false, bool $closedMonth = false): array {
         $db = (new SqliteDatabase($this, [new Version002700Date20261107000000()]))->connection();
@@ -166,9 +213,12 @@ final class BudgetCheckModuleTest extends TestCase {
 
         $factories = [];
         foreach (BudgetCheckToolCatalog::classes() as $toolClass) {
-            $factories[$toolClass::definition()->name] = $toolClass === CreateMonthlyTarget::class
-                ? fn () => new CreateMonthlyTarget($writes, $targets)
-                : static fn () => throw new \LogicException('Read factory unused in this test.');
+            $factories[$toolClass::definition()->name] = match ($toolClass) {
+                CreateMonthlyTarget::class => fn () => new CreateMonthlyTarget($writes, $targets),
+                CreateTransaction::class => fn () => new CreateTransaction($writes, new BudgetCheckTransactions($access, $native)),
+                UpdateTransaction::class => fn () => new UpdateTransaction($writes, new BudgetCheckTransactions($access, $native)),
+                default => static fn () => throw new \LogicException('Read factory unused in this test.'),
+            };
         }
 
         return [new BudgetCheckModule($factories, $access), $nativeServices, $lock];
@@ -194,6 +244,8 @@ final class BudgetCheckTestServices {
         'groupKey' => null, 'isActive' => true,
     ];
     public object $budgets;
+    public array $transactionCreates = [];
+    public array $transactionUpdates = [];
     private object $snapshots;
     private object $access;
     public bool $existingTarget;
@@ -249,6 +301,31 @@ final class BudgetCheckTestServices {
                 }
             },
             'OCA\\BudgetCheck\\Service\\BudgetService' => $this->budgets,
+            'OCA\\BudgetCheck\\Service\\CategoryService' => new class($this) {
+                public function __construct(private BudgetCheckTestServices $owner) {}
+                public function loadForWorkspace(int $categoryId, int $workspaceId): ?array {
+                    return $categoryId === 9 && $workspaceId === 4 ? $this->owner->category : null;
+                }
+            },
+            'OCA\\BudgetCheck\\Service\\TransactionService' => new class($this) {
+                public function __construct(private BudgetCheckTestServices $owner) {}
+                public function validateCreatePayload(int $workspaceId, string $uid, array $payload, array $workspace, array $category, ?array $bookingStatus = null): void {}
+                public function create(int $workspaceId, string $uid, array $payload, array $workspace, array $category, ?array $bookingStatus = null): array {
+                    $this->owner->transactionCreates[] = [$workspaceId, $uid, $payload];
+                    return ['id' => 55, 'version' => 1, 'direction' => $payload['direction'], 'bookingDate' => $payload['bookingDate'], 'amount' => ['minor' => $payload['amountMinor']]];
+                }
+                public function loadForWorkspace(int $transactionId, int $workspaceId): ?array {
+                    return $transactionId === 55 && $workspaceId === 4 ? [
+                        'id' => 55, 'workspace_id' => 4, 'version' => 1, 'direction' => 'expense',
+                        'booking_date' => '2026-12-01', 'amount_minor' => 10000, 'title' => 'Parts', 'notes' => null,
+                        'deleted_at' => null, 'category_id' => 9,
+                    ] : null;
+                }
+                public function update(int $transactionId, string $uid, array $payload, array $workspace, ?array $category = null, ?array $bookingStatus = null): array {
+                    $this->owner->transactionUpdates[] = [$transactionId, $uid, $payload];
+                    return ['id' => $transactionId, 'version' => 2, 'direction' => 'expense', 'bookingDate' => '2026-12-01', 'amount' => ['minor' => $payload['amountMinor'] ?? 10000]];
+                }
+            },
             'OCA\\BudgetCheck\\Service\\SnapshotService' => $this->snapshots,
             default => throw new \LogicException('Unexpected BudgetCheck service: ' . $class),
         };

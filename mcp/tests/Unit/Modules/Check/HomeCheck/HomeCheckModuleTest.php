@@ -20,6 +20,31 @@ use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
 
 final class HomeCheckModuleTest extends TestCase {
+	use \OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
+
+	public function testReordersOnlyOwnExistingLayoutAfterConfirmation(): void {
+		[$module, $native] = $this->fixture();
+		$list = $module->call('homecheck_list_own_layout', [], 'alice')['structuredContent'];
+		self::assertSame(['files', 'fld_12345678'], array_column($list['items'], 'id'));
+		self::assertSame([], $native->writes);
+		$tool = 'homecheck_reorder_own_layout';
+		$arguments = ['tileIds' => ['fld_12345678', 'files']];
+		$plan = $module->call($tool, $arguments, 'alice')['structuredContent'];
+		$this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+		self::assertSame([], $native->writes);
+		$confirmed = $arguments + [
+			'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+		];
+		$result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+		self::assertSame(['fld_12345678', 'files'], array_column($result['layout']['items'], 'id'));
+		self::assertSame(['calendar'], $native->writes[0]['items'][0]['children']);
+		self::assertSame(['contacts'], $native->writes[0]['hidden']);
+		self::assertTrue($module->call($tool, $confirmed, 'alice')['structuredContent']['operation']['replayed']);
+		self::assertCount(1, $native->writes);
+		$this->expectException(\InvalidArgumentException::class);
+		$module->call($tool, ['tileIds' => ['files', 'files']], 'alice');
+	}
+
 	public function testReadsOnlyAuthenticatedUsersOwnNonMutatingLayoutSummary(): void {
 		[$module, $native] = $this->fixture();
 
@@ -46,7 +71,7 @@ final class HomeCheckModuleTest extends TestCase {
 	public function testCatalogHasOnlyPersonalReadAndIsDeniedByDefault(): void {
 		[$module] = $this->fixture();
 
-		self::assertSame(['homecheck_read_own_layout_summary'], array_column($module->definitions(), 'name'));
+		self::assertSame(['homecheck_read_own_layout_summary', 'homecheck_list_own_layout', 'homecheck_reorder_own_layout'], array_column($module->definitions(), 'name'));
 		$definition = $module->definitions()[0];
 		self::assertSame('homecheck', $definition['module']);
 		self::assertSame('homecheck', $definition['app']);
@@ -104,10 +129,19 @@ final class HomeCheckModuleTest extends TestCase {
 		$session->method('getUser')->willReturn($sessionUser);
 		$access = new HomeCheckAccess($apps, $users, $session);
 		$reader = new HomeCheckReader($access, $services);
-		$factories = [];
-		foreach (HomeCheckToolCatalog::classes() as $toolClass) {
-			$factories[$toolClass::definition()->name] = static fn () => new $toolClass($reader);
-		}
+		$layout = new \OCA\Mcp\Modules\Check\HomeCheck\Reading\HomeCheckStoredLayout($access, $services);
+		$changes = new \OCA\Mcp\Modules\Check\HomeCheck\Writing\HomeCheckLayoutOrder($layout, $access, $services);
+		$clock = $this->createStub(\OCP\AppFramework\Utility\ITimeFactory::class);
+		$clock->method('getTime')->willReturn(1000);
+		$states = new \OCA\Mcp\Mcp\Confirmation\PlanState((new \OCA\Mcp\Tests\Unit\InMemoryConfig())->mock($this));
+		$db = (new \OCA\Mcp\Tests\Unit\SqliteDatabase($this, [new \OCA\Mcp\Migration\Version002700Date20261107000000()]))->connection();
+		$journal = new \OCA\Mcp\Mcp\Operations\OperationJournal(new \OCA\Mcp\Db\OperationsMapper($db), $states, new \OCA\Mcp\OAuth\ConnectionContext(), $clock, new \OCA\Mcp\Tests\Support\OperationActors());
+		$writer = new \OCA\Mcp\Modules\Check\Execution\CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
+		$factories = [
+			'homecheck_read_own_layout_summary' => static fn () => new \OCA\Mcp\Modules\Check\HomeCheck\Tools\ReadOwnLayoutSummary($reader),
+			'homecheck_list_own_layout' => static fn () => new \OCA\Mcp\Modules\Check\HomeCheck\Tools\ListOwnLayout($layout),
+			'homecheck_reorder_own_layout' => static fn () => new \OCA\Mcp\Modules\Check\HomeCheck\Tools\ReorderOwnLayout($writer, $changes),
+		];
 
 		return [new HomeCheckModule($factories, $access), $native];
 	}
@@ -117,10 +151,33 @@ final class HomeCheckTestServices {
 	public array $resolvedClasses = [];
 	public array $uids = [];
 	private object $layout;
+	public array $writes = [];
+	public array $stored = [
+		'version' => 1,
+		'revision' => 3,
+		'items' => [
+			['type' => 'app', 'id' => 'files'],
+			['type' => 'folder', 'id' => 'fld_12345678', 'name' => 'Schedule', 'children' => ['calendar']],
+		],
+		'hidden' => ['contacts'],
+		'hiddenFolders' => [],
+	];
 
 	public function __construct() {
 		$this->layout = new class($this) {
 			public function __construct(private HomeCheckTestServices $owner) {}
+			public function liveEntries(): array {
+				return [['id' => 'files', 'name' => 'Files'], ['id' => 'calendar', 'name' => 'Calendar'], ['id' => 'contacts', 'name' => 'Contacts']];
+			}
+			public function saveForUser(string $uid, array $incoming): array {
+				if ($uid !== 'alice' || $incoming['revision'] !== $this->owner->stored['revision']) {
+					throw new \LogicException('Unbound request in fixture');
+				}
+				$incoming['revision']++;
+				$this->owner->writes[] = $incoming;
+				$this->owner->stored = $incoming;
+				return ['layout' => $incoming, 'apporderSynced' => true];
+			}
 			public function summarizeForUser(string $uid): array {
 				$this->owner->uids[] = $uid;
 				return [
@@ -138,6 +195,16 @@ final class HomeCheckTestServices {
 		$this->resolvedClasses[] = $class;
 		return match ($class) {
 			'OCA\\HomeCheck\\Service\\LayoutService' => $this->layout,
+			'OCA\\HomeCheck\\Service\\LayoutWriteGuard' => new class($this) {
+				public function __construct(private HomeCheckTestServices $owner) {}
+				public function readRaw(string $uid): string { return json_encode($this->owner->stored, JSON_THROW_ON_ERROR); }
+			},
+			'OCA\\HomeCheck\\Service\\LayoutValidator' => new class {
+				public function validate(array $input): array { return $input; }
+			},
+			'OCA\\HomeCheck\\Service\\LayoutMerger' => new class {
+				public function merge(array $layout, array $entries): array { return $layout; }
+			},
 			default => throw new \LogicException('Unexpected HomeCheck service: ' . $class),
 		};
 	}

@@ -20,8 +20,9 @@ use OCA\Mcp\Modules\Check\ProjectCheck\Integration\ProjectCheckNativeServices;
 use OCA\Mcp\Modules\Check\ProjectCheck\ProjectCheckModule;
 use OCA\Mcp\Modules\Check\ProjectCheck\ProjectCheckToolCatalog;
 use OCA\Mcp\Modules\Check\ProjectCheck\Reading\ProjectCheckReader;
-use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateOwnTimeEntry;
 use OCA\Mcp\Modules\Check\ProjectCheck\Writing\ProjectCheckTimeEntries;
+use OCA\Mcp\Modules\Check\ProjectCheck\Writing\ProjectCheckProjects;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateOwnTimeEntry;
 use OCA\Mcp\OAuth\ConnectionContext;
 use OCA\Mcp\Tests\Support\OperationActors;
 use OCA\Mcp\Tests\Unit\InMemoryConfig;
@@ -39,15 +40,19 @@ final class ProjectCheckModuleTest extends TestCase {
         [$module] = $this->fixture();
         $tool = 'projectcheck_create_own_time_entry';
         $plan = $module->preview($tool, ['projectId' => 17, 'date' => '2026-12-01', 'hours' => 2.5, 'description' => 'Review'], 'alice');
-        $this->assertEveryWriteToolHasAReadablePlan($module, [$tool => $plan]);
+        $this->assertEveryWriteToolHasAReadablePlan($module, [
+            $tool => $plan,
+            'projectcheck_create_project' => ['target' => ['customerId' => 7, 'customerName' => 'Acme'], 'after' => ['name' => 'Build', 'status' => 'Active']],
+            'projectcheck_change_project_status' => ['target' => ['id' => 17, 'name' => 'Build'], 'before' => ['status' => 'Active'], 'after' => ['status' => 'Completed']],
+        ]);
     }
     public function testTheModulePublishesFourAppQualifiedToolsAndDeniesReadsByDefault(): void {
         [$module] = $this->fixture();
         $definitions = $module->definitions();
 
-        self::assertCount(4, $definitions);
-        self::assertSame(['projectcheck', 'projectcheck', 'projectcheck', 'projectcheck'], array_column($definitions, 'module'));
-        self::assertSame(['projectcheck', 'projectcheck', 'projectcheck', 'projectcheck'], array_column($definitions, 'app'));
+        self::assertCount(6, $definitions);
+        self::assertSame(array_fill(0, 6, 'projectcheck'), array_column($definitions, 'module'));
+        self::assertSame(array_fill(0, 6, 'projectcheck'), array_column($definitions, 'app'));
         self::assertContains('query', ProjectCheckToolCatalog::definition('projectcheck_search_projects')['inputSchema']['required']);
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'read'));
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'create'));
@@ -170,9 +175,13 @@ final class ProjectCheckModuleTest extends TestCase {
 
         $factories = [];
         foreach (ProjectCheckToolCatalog::classes() as $toolClass) {
-            $factories[$toolClass::definition()->name] = is_a($toolClass, WriteTool::class, true)
-                ? static fn () => new $toolClass($localWrite, new ProjectCheckTimeEntries($access, $native))
-                : static fn () => new $toolClass($reader);
+            if ($toolClass === CreateOwnTimeEntry::class) {
+                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new ProjectCheckTimeEntries($access, $native));
+            } elseif (is_a($toolClass, WriteTool::class, true)) {
+                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new ProjectCheckProjects($access, $native, $db));
+            } else {
+                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($reader);
+            }
         }
 
         return [new ProjectCheckModule($factories, $access), $nativeFake];

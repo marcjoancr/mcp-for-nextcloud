@@ -10,11 +10,12 @@ namespace OCA\Mcp\Modules\Check\SurveyCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\SurveyCheck\Tools\ReadAggregatedResults;
+use OCA\Mcp\Modules\Check\SurveyCheck\Tools\CreateSurveyDraft;
 
 final class SurveyCheckToolCatalog {
 	/** @return list<class-string<Tool>> */
 	public static function classes(): array {
-		return [ReadAggregatedResults::class];
+		return [ReadAggregatedResults::class, CreateSurveyDraft::class];
 	}
 
 	public static function definitions(): array {

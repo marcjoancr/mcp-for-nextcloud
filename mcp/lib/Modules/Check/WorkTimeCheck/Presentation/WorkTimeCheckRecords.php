@@ -9,6 +9,17 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\WorkTimeCheck\Presentation;
 
 final class WorkTimeCheckRecords {
+    public static function ownAbsence(object $absence): array {
+        return [
+            'id' => (int)$absence->getId(),
+            'type' => (string)$absence->getType(),
+            'startDate' => $absence->getStartDate()->format('Y-m-d'),
+            'endDate' => $absence->getEndDate()->format('Y-m-d'),
+            'days' => $absence->getDays() !== null ? (float)$absence->getDays() : null,
+            'status' => (string)$absence->getStatus(),
+        ];
+    }
+
     public static function ownTimeEntry(object $entry): array {
         return [
             'id' => (int)$entry->getId(),

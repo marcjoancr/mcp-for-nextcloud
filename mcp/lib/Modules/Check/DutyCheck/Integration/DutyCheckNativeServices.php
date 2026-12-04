@@ -22,6 +22,10 @@ final class DutyCheckNativeServices {
         return ($this->resolve)('OCA\\DutyCheck\\Service\\AccessControlService');
     }
 
+    public function plannerLocations(): object {
+        return ($this->resolve)('OCA\\DutyCheck\\Service\\PlannerLocationScopeService');
+    }
+
     public function roster(): object {
         return ($this->resolve)('OCA\\DutyCheck\\Service\\RosterService');
     }

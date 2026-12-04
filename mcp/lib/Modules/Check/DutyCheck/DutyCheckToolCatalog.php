@@ -10,11 +10,13 @@ namespace OCA\Mcp\Modules\Check\DutyCheck;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\DutyCheck\Tools\ListOwnShifts;
+use OCA\Mcp\Modules\Check\DutyCheck\Tools\CreateShiftDraft;
+use OCA\Mcp\Modules\Check\DutyCheck\Tools\ListDraftTargets;
 
 final class DutyCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListOwnShifts::class];
+        return [ListOwnShifts::class, ListDraftTargets::class, CreateShiftDraft::class];
     }
 
     /** @return array<string, array<string, mixed>> */

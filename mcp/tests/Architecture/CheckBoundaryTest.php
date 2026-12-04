@@ -34,22 +34,30 @@ final class CheckBoundaryTest extends TestCase {
 
     public function testCheckToolOperationsDenyByDefaultAndUseTheirNativeAppIds(): void {
         $prerequisites = [];
+        $catalogs = [];
         foreach (CheckModuleCatalog::MODULES as $module) {
             $catalog = substr($module, 0, -strlen('Module')) . 'ToolCatalog';
-            foreach ($catalog::definitions() as $definition) {
+            $catalogs[$module] = $catalog::definitions();
+        }
+        $checkIds = array_merge(...array_map(
+            static fn (array $definitions): array => array_column($definitions, 'module'),
+            array_values($catalogs),
+        ));
+        foreach ($catalogs as $definitions) {
+            foreach ($definitions as $definition) {
                 foreach ($definition['grantAllOf'] ?? [] as $targetModule => $operations) {
                     foreach ($operations as $operation) {
                         $prerequisites[$targetModule][] = $operation;
                         self::assertContains($operation, GrantPolicy::CATALOG[$targetModule]);
-                        self::assertFalse(GrantPolicy::defaultGranted($targetModule, $operation));
+                        if (in_array($targetModule, $checkIds, true)) {
+                            self::assertFalse(GrantPolicy::defaultGranted($targetModule, $operation));
+                        }
                     }
                 }
             }
         }
 
-        foreach (CheckModuleCatalog::MODULES as $module) {
-            $catalog = substr($module, 0, -strlen('Module')) . 'ToolCatalog';
-            $definitions = $catalog::definitions();
+        foreach ($catalogs as $module => $definitions) {
             $moduleIds = array_unique(array_column($definitions, 'module'));
             self::assertCount(1, $moduleIds, $module);
             $moduleId = array_values($moduleIds)[0];

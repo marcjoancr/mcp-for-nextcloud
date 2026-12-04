@@ -12,6 +12,25 @@ use OCA\Mcp\L10n\Translator;
 use OCA\Mcp\Mcp\Confirmation\PlanText;
 
 final class ProjectCheckPlanRenderer {
+    public function renderProject(array $plan): ?string {
+        if (!isset($plan['target']['customerId'], $plan['target']['customerName'], $plan['after']['name'])) { return null; }
+        return implode("\n\n", [
+            Translator::t('Create project %s for customer %s (ID %s).', [
+                PlanText::quoted($plan['after']['name']), PlanText::quoted($plan['target']['customerName']),
+                PlanText::inline((string)$plan['target']['customerId']),
+            ]),
+            Translator::t('New project status · %s', [PlanText::inline((string)($plan['after']['status'] ?? 'Active'))]),
+        ]);
+    }
+
+    public function renderStatus(array $plan): ?string {
+        if (!isset($plan['target']['id'], $plan['target']['name'], $plan['before']['status'], $plan['after']['status'])) { return null; }
+        return implode("\n\n", [
+            Translator::t('Project %s (ID %s).', [PlanText::quoted($plan['target']['name']), PlanText::inline((string)$plan['target']['id'])]),
+            Translator::t('Change status from %s to %s.', [PlanText::inline((string)$plan['before']['status']), PlanText::inline((string)$plan['after']['status'])]),
+        ]);
+    }
+
     public function render(array $plan): ?string {
         if (!isset($plan['target']['projectId'], $plan['target']['projectName'], $plan['after']['date'], $plan['after']['hours'])) {
             return null;

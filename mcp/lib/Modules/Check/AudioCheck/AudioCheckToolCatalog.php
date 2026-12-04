@@ -11,11 +11,14 @@ namespace OCA\Mcp\Modules\Check\AudioCheck;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\AudioCheck\Tools\CreateOwnPlaylist;
 use OCA\Mcp\Modules\Check\AudioCheck\Tools\ListOwnPlaylists;
+use OCA\Mcp\Modules\Check\AudioCheck\Tools\SearchLibrary;
+use OCA\Mcp\Modules\Check\AudioCheck\Tools\RenameOwnPlaylist;
+use OCA\Mcp\Modules\Check\AudioCheck\Tools\AddPlaylistTrack;
 
 final class AudioCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListOwnPlaylists::class, CreateOwnPlaylist::class];
+        return [ListOwnPlaylists::class, CreateOwnPlaylist::class, SearchLibrary::class, RenameOwnPlaylist::class, AddPlaylistTrack::class];
     }
 
     /** @return array<string, array<string, mixed>> */

@@ -64,7 +64,13 @@ final class ContractCheckModule implements ToolModule, PreviewsWrites, RendersPl
     }
 
     public function renderPlan(string $tool, array $plan): ?string {
-        return $tool === 'contractcheck_create_contract_draft' ? ContractCheckPlanRenderer::draft($plan) : null;
+        return match ($tool) {
+            'contractcheck_create_contract_draft' => ContractCheckPlanRenderer::draft($plan),
+            'contractcheck_update_contract' => ContractCheckPlanRenderer::update($plan),
+            'contractcheck_link_document' => ContractCheckPlanRenderer::linkDocument($plan),
+            'contractcheck_create_review_task' => ContractCheckPlanRenderer::reviewTask($plan),
+            default => null,
+        };
     }
 
     private function resolve(string $name): Tool {

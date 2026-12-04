@@ -47,9 +47,14 @@ final class InventoryCheckAccess {
 
     /** @return array{item: array<string, mixed>, location: array<string, mixed>} */
     public function adjustmentTarget(string $uid, int $itemId, int $locationId): array {
+        return $this->movementTarget($uid, $itemId, $locationId, true);
+    }
+
+    /** @return array{item: array<string, mixed>, location: array<string, mixed>} */
+    public function movementTarget(string $uid, int $itemId, int $locationId, bool $officeRequired): array {
         $this->assertAppAccess($uid);
         try {
-            if (!$this->native->accessControl()->isOffice($uid)) {
+            if ($officeRequired && !$this->native->accessControl()->isOffice($uid)) {
                 throw new ToolFailure(ToolFailure::FORBIDDEN);
             }
             $item = $this->native->items()->get($uid, $itemId);

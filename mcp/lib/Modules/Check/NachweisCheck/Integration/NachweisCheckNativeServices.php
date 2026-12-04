@@ -30,7 +30,35 @@ final class NachweisCheckNativeServices {
 		return ($this->resolve)('OCA\\NachweisCheck\\Db\\WorkPackageMapper');
 	}
 
+	public function bookingPackages(): object {
+		return ($this->resolve)('OCA\\NachweisCheck\\Service\\WorkPackageService');
+	}
+
+	public function timeEntries(): object {
+		return ($this->resolve)('OCA\\NachweisCheck\\Service\\TimeEntryService');
+	}
+
+	public function projectMembers(): object {
+		return ($this->resolve)('OCA\\NachweisCheck\\Db\\ProjectMemberMapper');
+	}
+
 	public function deadlines(): object {
 		return ($this->resolve)('OCA\\NachweisCheck\\Service\\DeadlineService');
+	}
+
+	public function receipts(): object {
+		return ($this->resolve)('OCA\\NachweisCheck\\Service\\ReceiptService');
+	}
+
+	public function receiptMapper(): object {
+		return ($this->resolve)('OCA\\NachweisCheck\\Db\\ReceiptMapper');
+	}
+
+	public function finplans(): object {
+		return ($this->resolve)('OCA\\NachweisCheck\\Service\\FinplanService');
+	}
+
+	public function readiness(): object {
+		return ($this->resolve)('OCA\\NachweisCheck\\Service\\ReadinessService');
 	}
 }

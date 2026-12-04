@@ -28,4 +28,12 @@ final class ContractCheckNativeServices {
     public function deadlines(): object {
         return ($this->resolve)('OCA\\ContractCheck\\Service\\DeadlineService');
     }
+
+    public function documents(): object {
+        return ($this->resolve)('OCA\\ContractCheck\\Service\\DocumentService');
+    }
+
+    public function documentMapper(): object {
+        return ($this->resolve)('OCA\\ContractCheck\\Db\\ContractDocumentMapper');
+    }
 }
