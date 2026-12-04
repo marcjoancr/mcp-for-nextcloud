@@ -2,6 +2,11 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.17.1
+
+- Run all PHP tests from `composer test` in four separate processes with a 1 GiB limit each. Preserve explicit PHPUnit arguments.
+- Stabilize the disposable Nextcloud 35 integration runners and refresh the signed tokenizer package used by Mail qualification.
+
 ## 2.17.0
 
 - Group 113 tools for 21 optional Check apps under one integration directory.
