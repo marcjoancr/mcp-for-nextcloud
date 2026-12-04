@@ -180,3 +180,11 @@ path = ["native/forms-guard/src/Service/CircleDetached/FileShare.php", "native/f
 precedence = "override"
 SPDX-FileCopyrightText = ["Nextcloud GmbH and Nextcloud contributors", "2026 MCP for Nextcloud contributors"]
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+
+# Versioned compatibility patch applied to the upstream WorkTimeCheck release.
+[[annotations]]
+path = ["native/arbeitszeitcheck-corrections/arbeitszeitcheck-1.13.1.patch"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 MCP for Nextcloud contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
