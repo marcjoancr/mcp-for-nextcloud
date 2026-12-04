@@ -324,6 +324,11 @@ final class InMemoryConfig {
         return $appConfig;
     }
 
+    /** Seed the persisted individual grant value read by GrantPolicy, without exercising grant-write behavior. */
+    public function grant(string $uid, string $module, string $operation, bool $enabled): void {
+        $this->user[$uid][\OCA\Mcp\Access\Grants\GrantPolicy::APP]['grant_' . $module . '_' . $operation] = $enabled ? '1' : '0';
+    }
+
     public function mock(TestCase $test): IConfig {
         $config = (new \ReflectionMethod($test, 'createMock'))->invoke($test, IConfig::class);
         $userConfig = (new \ReflectionMethod($test, 'createMock'))->invoke($test, IUserConfig::class);

@@ -175,7 +175,7 @@ final class ToolsListContractTest extends TestCase {
         $policy = InMemoryConfig::policy($configuration, new \OCA\Mcp\Tests\Unit\OAuth\InMemoryOAuthStore());
         foreach (GrantPolicy::CATALOG as $module => $operations) {
             foreach ($operations as $operation) {
-                $policy->setGrant('alice', $module, $operation, $grants === null || $grants($module, $operation));
+                $config->grant('alice', $module, $operation, $grants === null || $grants($module, $operation));
             }
         }
         $apps = $this->createMock(IAppManager::class);

@@ -16,12 +16,17 @@ permissions:
 
 jobs:
   phpunit:
-    name: PHPUnit (PHP ${{ matrix.php-version }})
+    name: PHPUnit (${{ matrix.suite }}, PHP ${{ matrix.php-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         php-version: ['8.2', '8.3', '8.4', '8.5']
+        suite:
+          - unit-core
+          - tools-list-contract
+          - shared-migration-compatibility
+          - developer-commands
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -55,8 +60,11 @@ jobs:
       - name: Install locked frontend dependencies
         run: npm ci
         working-directory: mcp
-      - name: Run the test suite
-        run: composer test
+      - name: Build assets
+        run: composer assets:build
+        working-directory: mcp
+      - name: Run the ${{ matrix.suite }} test suite
+        run: php -d memory_limit=${{ matrix.suite == 'tools-list-contract' && '2G' || '1G' }} -d post_max_size=1G -d upload_max_filesize=1G vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=${{ matrix.suite }}
         working-directory: mcp
 
   javascript:
