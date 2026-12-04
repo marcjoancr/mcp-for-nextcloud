@@ -59,6 +59,35 @@ PHP);
         }
     }
 
+    public function testUnfilteredCommandRunsEverySuiteWithinTheMemoryLimit(): void {
+        $source = json_decode(file_get_contents(self::APP . '/composer.json'), true, 512, JSON_THROW_ON_ERROR);
+        file_put_contents($this->dir . '/composer.json', json_encode(['scripts' => [
+            'test' => $source['scripts']['test'],
+            'assets:build' => '@php -r "exit(0);"',
+        ]], JSON_THROW_ON_ERROR));
+        symlink(realpath(self::APP . '/scripts'), $this->dir . '/scripts');
+        mkdir($this->dir . '/vendor/bin', 0777, true);
+        file_put_contents($this->dir . '/vendor/bin/phpunit', <<<'PHP'
+<?php
+file_put_contents('calls', json_encode([
+    array_slice($argv, 1), ini_get('memory_limit'), ini_get('post_max_size'), ini_get('upload_max_filesize'),
+], JSON_THROW_ON_ERROR) . "\n", FILE_APPEND);
+PHP);
+        $process = proc_open(['composer', 'test'], [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $this->dir);
+        $output = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        self::assertSame(0, proc_close($process), $output);
+
+        $calls = array_map(static fn (string $line): array => json_decode($line, true, 512, JSON_THROW_ON_ERROR),
+            file($this->dir . '/calls', FILE_IGNORE_NEW_LINES));
+        self::assertSame([
+            [['--fail-on-empty-test-suite', '--testsuite=unit-core'], '1G', '1G', '1G'],
+            [['--fail-on-empty-test-suite', '--testsuite=tools-list-contract'], '1G', '1G', '1G'],
+            [['--fail-on-empty-test-suite', '--testsuite=shared-migration-compatibility'], '1G', '1G', '1G'],
+            [['--fail-on-empty-test-suite', '--testsuite=developer-commands'], '1G', '1G', '1G'],
+        ], $calls);
+    }
+
     public function testEmptySelectionFails(): void {
         [$code, $output] = $this->runTest('NoSuchTest');
         self::assertNotSame(0, $code);

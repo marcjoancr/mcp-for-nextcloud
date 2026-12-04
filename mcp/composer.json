@@ -39,7 +39,7 @@
         "test": [
             "Composer\\Config::disableProcessTimeout",
             "@assets:build @no_additional_args",
-            "@php -d memory_limit=1G -d post_max_size=1G -d upload_max_filesize=1G vendor/bin/phpunit --fail-on-empty-test-suite"
+            "@php scripts/test.php"
         ],
         "test:architecture": "@test tests/Architecture",
         "test:api": "@test tests/Unit/Contract/NextcloudApi",
@@ -140,7 +140,7 @@
     },
     "scripts-descriptions": {
         "test:integration:linuxserver": "Plan the isolated LinuxServer profile with --plan or explicitly bootstrap its baseline with --phase L1 capture B0 with --phase L2, upgrade and capture B1 with --phase L3, or restore retained checkpoints with --phase L4.",
-        "test": "Run all tests, or pass PHPUnit arguments after --.",
+        "test": "Run all PHP test suites in isolated processes, or pass PHPUnit arguments after --.",
         "test:architecture": "Run architecture checks; accepts PHPUnit arguments.",
         "test:api": "Run native API contracts and scanner tests; accepts PHPUnit arguments.",
         "lint": "Check PHP syntax without executing source; accepts focused paths.",
