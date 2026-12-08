@@ -24,6 +24,9 @@ final class CreateProject implements WriteTool {
             'name' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
             'description' => ['type' => 'string', 'maxLength' => 255],
             'detailedDescription' => ['type' => 'string', 'maxLength' => 65535],
+            'totalBudget' => ['type' => 'number', 'minimum' => 0],
+            'hourlyRate' => ['type' => 'number', 'minimum' => 0],
+            'costRateMode' => ['type' => 'string', 'enum' => ['project', 'employee', 'project_member']],
         ], ['customerId', 'name']);
     }
     public function preview(array $arguments, ToolContext $context): array {

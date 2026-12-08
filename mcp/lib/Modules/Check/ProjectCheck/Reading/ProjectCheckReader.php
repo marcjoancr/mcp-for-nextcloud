@@ -54,4 +54,70 @@ final class ProjectCheckReader {
             ];
         });
     }
+
+    public function searchCustomers(array $args, string $uid): array {
+        $this->access->assertAppAccess($uid);
+        $query = trim((string)$args['query']);
+        if ($query === '') {
+            throw new \InvalidArgumentException('Customer search query must not be empty.');
+        }
+        $limit = max(1, min(100, (int)($args['limit'] ?? 20)));
+        $offset = max(0, min(10000, (int)($args['offset'] ?? 0)));
+        $customers = ProjectCheckErrors::run(function () use ($uid, $query, $limit, $offset): array {
+            $filters = $this->native->customers()->getCustomerListFiltersForUser($uid, [
+                'search' => $query,
+                'limit' => $limit + 1,
+                'offset' => $offset,
+            ]);
+            return $this->native->customers()->getCustomers($filters);
+        });
+        $page = array_slice($customers, 0, $limit + 1);
+        $hasMore = count($page) > $limit;
+        return [
+            'items' => array_map(static fn (object $customer): array => [
+                'id' => (int)$customer->getId(),
+                'name' => (string)$customer->getName(),
+            ], array_slice($page, 0, $limit)),
+            'hasMore' => $hasMore,
+            'nextOffset' => $hasMore && $offset + $limit <= 10000 ? $offset + $limit : null,
+        ];
+    }
+
+    public function listProjectTimeEntries(array $args, string $uid): array {
+        $projectId = (int)$args['projectId'];
+        $project = $this->access->project($uid, $projectId);
+        $canSeeTeam = $this->native->projects()->canUserViewAllTimeEntries($uid)
+            || $this->native->projects()->canUserSettleProject($uid, $projectId);
+        if (!$canSeeTeam) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+        $from = self::date((string)$args['from']);
+        $to = self::date((string)$args['to']);
+        if ($to < $from || $to > $from->add(new \DateInterval('P1Y'))) {
+            throw new \InvalidArgumentException('Use an ordered time-entry period of up to one year.');
+        }
+        $limit = max(1, min(100, (int)($args['limit'] ?? 50)));
+        $offset = max(0, min(10000, (int)($args['offset'] ?? 0)));
+        $entries = ProjectCheckErrors::run(fn (): array => $this->native->timeEntryMapper()->findAll([
+            'project_id' => $projectId,
+            'date_from' => $from->format('Y-m-d'),
+            'date_to' => $to->format('Y-m-d'),
+            'limit' => $limit + 1,
+            'offset' => $offset,
+        ]));
+        $page = array_slice($entries, 0, $limit + 1);
+        return [
+            'project' => ProjectCheckRecords::projectSummary($project),
+            'items' => array_map(static fn (object $entry): array => ProjectCheckRecords::teamTimeEntry($entry), array_slice($page, 0, $limit)),
+            'nextOffset' => count($page) > $limit && $offset + $limit <= 10000 ? $offset + $limit : null,
+        ];
+    }
+
+    private static function date(string $value): \DateTimeImmutable {
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('UTC'));
+        if ($date === false || $date->format('Y-m-d') !== $value) {
+            throw new \InvalidArgumentException('Use a valid YYYY-MM-DD date.');
+        }
+        return $date;
+    }
 }

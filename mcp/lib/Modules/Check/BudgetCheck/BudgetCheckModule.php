@@ -21,6 +21,8 @@ use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Mcp\Tools\WriteTool;
 use OCA\Mcp\Modules\Check\BudgetCheck\Access\BudgetCheckAccess;
 use OCA\Mcp\Modules\Check\BudgetCheck\Presentation\BudgetCheckPlanRenderer;
+use OCA\Mcp\Modules\Check\BudgetCheck\Presentation\BudgetCheckSetupPlanRenderer;
+use OCA\Mcp\Modules\Check\BudgetCheck\Presentation\InternalDebtPlanRenderer;
 use Psr\Log\LoggerInterface;
 
 final class BudgetCheckModule implements ToolModule, PreviewsWrites, RendersPlans, RestrictedModule {
@@ -74,6 +76,21 @@ final class BudgetCheckModule implements ToolModule, PreviewsWrites, RendersPlan
             'budgetcheck_create_monthly_target' => (new BudgetCheckPlanRenderer())->render($plan),
             'budgetcheck_create_transaction' => (new BudgetCheckPlanRenderer())->transaction($plan),
             'budgetcheck_update_transaction' => (new BudgetCheckPlanRenderer())->transactionUpdate($plan),
+            'budgetcheck_attach_transaction_receipt' => (new BudgetCheckPlanRenderer())->attachReceipt($plan),
+            'budgetcheck_create_workspace' => (new BudgetCheckSetupPlanRenderer())->workspace($plan),
+            'budgetcheck_create_category' => (new BudgetCheckSetupPlanRenderer())->category($plan),
+            'budgetcheck_add_workspace_member' => (new BudgetCheckSetupPlanRenderer())->member($plan),
+            'budgetcheck_update_workspace_member' => (new BudgetCheckSetupPlanRenderer())->memberUpdate($plan),
+            'budgetcheck_remove_workspace_member' => (new BudgetCheckSetupPlanRenderer())->memberRemove($plan),
+            'budgetcheck_add_workspace_group' => (new BudgetCheckSetupPlanRenderer())->group($plan),
+            'budgetcheck_update_workspace_group' => (new BudgetCheckSetupPlanRenderer())->groupUpdate($plan),
+            'budgetcheck_remove_workspace_group' => (new BudgetCheckSetupPlanRenderer())->groupRemove($plan),
+            'budgetcheck_create_recurring_expense' => (new BudgetCheckSetupPlanRenderer())->recurringExpense($plan),
+            'budgetcheck_update_recurring_expense' => (new BudgetCheckSetupPlanRenderer())->recurringExpenseUpdate($plan),
+            'budgetcheck_record_internal_debt',
+            'budgetcheck_record_internal_settlement',
+            'budgetcheck_reverse_internal_settlement',
+            'budgetcheck_cancel_internal_debt' => (new InternalDebtPlanRenderer())->render($tool, $plan),
             default => null,
         };
     }

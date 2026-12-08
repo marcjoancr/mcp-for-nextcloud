@@ -17,11 +17,16 @@ use OCA\Mcp\Modules\Check\InventoryCheck\Tools\TransferStock;
 use OCA\Mcp\Modules\Check\InventoryCheck\Tools\PostStockMovement;
 use OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToProject;
 use OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToMaintenance;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\CreateLocation;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\UpdateLocation;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\CreateItem;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\UpdateItem;
+use OCA\Mcp\Modules\Check\InventoryCheck\Tools\ListMovementHistory;
 
 final class InventoryCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListLocations::class, ListItems::class, ListBalances::class, AdjustStock::class, TransferStock::class, PostStockMovement::class, IssueToProject::class, IssueToMaintenance::class];
+        return [ListLocations::class, ListItems::class, ListBalances::class, ListMovementHistory::class, CreateLocation::class, UpdateLocation::class, CreateItem::class, UpdateItem::class, AdjustStock::class, TransferStock::class, PostStockMovement::class, IssueToProject::class, IssueToMaintenance::class];
     }
 
     /** @return array<string, array<string, mixed>> */

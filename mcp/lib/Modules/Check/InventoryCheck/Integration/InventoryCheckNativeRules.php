@@ -32,6 +32,7 @@ class InventoryCheckNativeRules {
     public function toDisplay(int $storage): int|string { return $this->call(self::SCALE, 'toDisplay', [$this->config, $storage]); }
     public function formatItem(array $item): array { return $this->call(self::SCALE, 'formatItem', [$item, $this->config]); }
     public function formatBalance(array $balance): array { return $this->call(self::SCALE, 'formatBalance', [$balance, $this->config]); }
+    public function formatMovement(array $movement): array { return $this->call(self::SCALE, 'formatMovement', [$movement, $this->config]); }
 
     public function normalizeReason(?string $reason): ?string {
         if ($reason === null) { return null; }

@@ -98,6 +98,7 @@ final class SqliteDatabase {
         foreach (['select', 'from', 'insert', 'update', 'delete', 'where', 'andWhere', 'set', 'setValue', 'setMaxResults', 'setFirstResult', 'orderBy', 'addOrderBy', 'leftJoin', 'innerJoin', 'groupBy'] as $method) {
             $chain($method);
         }
+        $qb->method('getLastInsertId')->willReturnCallback(fn (): int => (int)$this->dbal->lastInsertId());
         $qb->method('getSQL')->willReturnCallback(fn (): string => $inner->getSQL());
         $qb->method('selectDistinct')->willReturnCallback(function ($columns) use ($qb, $inner): IQueryBuilder {
             $inner->select(...(array)$columns)->distinct();

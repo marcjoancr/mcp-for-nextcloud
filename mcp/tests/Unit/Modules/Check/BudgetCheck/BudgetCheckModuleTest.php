@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\Mcp\Tests\Unit\Modules\Check\BudgetCheck;
 
 use OCA\Mcp\Access\Grants\GrantPolicy;
+use OCA\Mcp\Access\ResourceScope\FilesAccessGuard;
 use OCA\Mcp\Db\OperationsMapper;
 use OCA\Mcp\Mcp\Confirmation\PlanState;
 use OCA\Mcp\Mcp\Operations\OperationJournal;
@@ -20,9 +21,22 @@ use OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckToolCatalog;
 use OCA\Mcp\Modules\Check\BudgetCheck\Integration\BudgetCheckNativeServices;
 use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CreateMonthlyTarget;
 use OCA\Mcp\Modules\Check\BudgetCheck\Writing\BudgetCheckTargets;
+use OCA\Mcp\Modules\Check\BudgetCheck\Writing\BudgetCheckOnboarding;
 use OCA\Mcp\Modules\Check\BudgetCheck\Writing\BudgetCheckTransactions;
 use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CreateTransaction;
 use OCA\Mcp\Modules\Check\BudgetCheck\Tools\UpdateTransaction;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CreateWorkspace;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CreateCategory;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\AddWorkspaceMember;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\UpdateWorkspaceMember;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\RemoveWorkspaceMember;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\AddWorkspaceGroup;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\UpdateWorkspaceGroup;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\RemoveWorkspaceGroup;
+use OCA\Mcp\Modules\Check\BudgetCheck\Writing\BudgetCheckMembers;
+use OCA\Mcp\Modules\Check\BudgetCheck\Writing\BudgetCheckRecurringRules;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CreateRecurringExpense;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\UpdateRecurringExpense;
 use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
 use OCA\Mcp\OAuth\ConnectionContext;
 use OCA\Mcp\Tests\Support\OperationActors;
@@ -33,10 +47,91 @@ use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IDBConnection;
 use OCP\IUser;
 use OCP\IUserManager;
+use OCA\Mcp\Migration\Version003000Date20261208000000;
+use OCA\Mcp\Migration\Version003000Date20261208001000;
+use OCA\Mcp\Migration\Version003000Date20261208002000;
+use OCA\Mcp\Modules\Check\BudgetCheck\Receipts\BudgetCheckReceiptFiles;
+use OCA\Mcp\Modules\Check\BudgetCheck\Receipts\BudgetCheckReceiptLinks;
+use OCA\Mcp\Modules\Check\BudgetCheck\Receipts\BudgetCheckReceiptStore;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\AttachTransactionReceipt;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\ReverseInternalSettlement;
+use OCP\Files\File;
+use OCP\Files\Folder;
+use OCP\Files\IRootFolder;
+use OCP\IURLGenerator;
+use OCA\Mcp\Modules\Check\BudgetCheck\Access\BudgetCheckDebtAccess;
+use OCA\Mcp\Modules\Check\BudgetCheck\Debts\InternalDebtOperations;
+use OCA\Mcp\Modules\Check\BudgetCheck\Debts\InternalDebtStore;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\CancelInternalDebt;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\RecordInternalDebt;
+use OCA\Mcp\Modules\Check\BudgetCheck\Tools\RecordInternalSettlement;
 use PHPUnit\Framework\TestCase;
 
 final class BudgetCheckModuleTest extends TestCase {
     use \OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
+
+    public function testReceiptAttachmentIsDiscoverableAndRequiresFilesRead(): void {
+        $tools = BudgetCheckToolCatalog::definitions();
+        self::assertArrayHasKey('budgetcheck_attach_transaction_receipt', $tools);
+        $tool = $tools['budgetcheck_attach_transaction_receipt'];
+        self::assertSame('edit', $tool['operation']);
+        self::assertSame(['files' => ['read']], $tool['grantAllOf']);
+        self::assertSame(['workspaceId', 'transactionId', 'fileId'], $tool['inputSchema']['required']);
+    }
+
+    public function testReceiptLinkRequiresConfirmationAndReplaysWithoutDuplication(): void {
+        [$module] = $this->fixture();
+        $tool = 'budgetcheck_attach_transaction_receipt';
+        $arguments = ['workspaceId' => 4, 'transactionId' => 55, 'fileId' => 120];
+        $plan = $module->preview($tool, $arguments, 'alice');
+        self::assertSame('receipt.pdf', $plan['after']['receipt']['name']);
+        // Another preview before confirmation still sees the same linkable file.
+        self::assertSame($plan['plan_state'], $module->preview($tool, $arguments, 'alice')['plan_state']);
+        $confirmed = $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ];
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        self::assertSame(120, $result['receipt']['fileId']);
+        self::assertSame(120, $result['operation']['resource_refs']['receipt_file_id']);
+        self::assertTrue($module->call($tool, $confirmed, 'alice')['structuredContent']['operation']['replayed']);
+        $this->expectException(ToolFailure::class);
+        $module->preview($tool, $arguments, 'alice');
+    }
+
+    public function testWorkspaceAndCategorySetupToolsAreDiscoverable(): void {
+        $names = array_map(
+            static fn (string $class): string => $class::definition()->name,
+            BudgetCheckToolCatalog::classes(),
+        );
+
+        self::assertContains('budgetcheck_create_workspace', $names);
+        self::assertContains('budgetcheck_list_categories', $names);
+        self::assertContains('budgetcheck_create_category', $names);
+    }
+
+    public function testWorkspaceAndCategoryPreviewEnforceNativeCreationAndManagerRules(): void {
+        [, $native] = $this->fixture();
+        $apps = $this->createStub(IAppManager::class);
+        $apps->method('isEnabledForUser')->willReturn(true);
+        $apps->method('getAppVersion')->willReturn(BudgetCheckNativeServices::VERSION);
+        $user = $this->createStub(IUser::class);
+        $user->method('isEnabled')->willReturn(true);
+        $users = $this->createStub(IUserManager::class);
+        $users->method('get')->willReturn($user);
+        $access = new BudgetCheckAccess($apps, $users, new BudgetCheckNativeServices($native->resolve(...)));
+        $onboarding = new BudgetCheckOnboarding($access, new BudgetCheckNativeServices($native->resolve(...)));
+
+        $workspace = $onboarding->workspaceSnapshot(['name' => 'Operations', 'type' => 'household'], 'alice', false);
+        self::assertSame([
+            'name' => 'Operations', 'type' => 'household', 'currencyCode' => 'EUR',
+            'timezone' => 'Europe/Madrid', 'privacyMode' => 'standard',
+        ], $workspace['after']);
+        $category = $onboarding->categorySnapshot([
+            'workspaceId' => 4, 'name' => 'Supplies', 'type' => 'expense',
+        ], 'alice', false);
+        self::assertSame(4, $category['target']['workspaceId']);
+        self::assertSame(['workspaceId' => 4, 'name' => 'Supplies', 'type' => 'expense'], $category['after']);
+    }
 
     public function testManagerCreatesOneNewMonthlyTargetOnlyAfterConfirmationAndReplay(): void {
         [$module, $native, $lockCalls] = $this->fixture();
@@ -51,10 +146,79 @@ final class BudgetCheckModuleTest extends TestCase {
         $updatePlan = $module->preview('budgetcheck_update_transaction', [
             'workspaceId' => 4, 'transactionId' => 55, 'version' => 1, 'title' => 'Updated parts',
         ], 'alice');
+        $workspacePlan = $module->preview('budgetcheck_create_workspace', [
+            'name' => 'Operations', 'type' => 'household',
+        ], 'alice');
+        $categoryPlan = $module->preview('budgetcheck_create_category', [
+            'workspaceId' => 4, 'name' => 'Supplies', 'type' => 'expense',
+        ], 'alice');
+        $memberPlan = $module->preview('budgetcheck_add_workspace_member', [
+            'workspaceId' => 4, 'userId' => 'bob', 'role' => 'viewer',
+        ], 'alice');
+        $memberUpdatePlan = $module->preview('budgetcheck_update_workspace_member', [
+            'workspaceId' => 4, 'memberId' => 44, 'role' => 'contributor',
+        ], 'alice');
+        $memberRemovePlan = $module->preview('budgetcheck_remove_workspace_member', [
+            'workspaceId' => 4, 'memberId' => 44,
+        ], 'alice');
+        $groupPlan = $module->preview('budgetcheck_add_workspace_group', [
+            'workspaceId' => 4, 'groupId' => 'finance', 'role' => 'viewer',
+        ], 'alice');
+        $groupUpdatePlan = $module->preview('budgetcheck_update_workspace_group', [
+            'workspaceId' => 4, 'memberId' => 74, 'role' => 'contributor',
+        ], 'alice');
+        $groupRemovePlan = $module->preview('budgetcheck_remove_workspace_group', [
+            'workspaceId' => 4, 'memberId' => 74,
+        ], 'alice');
+        $recurringCreatePlan = $module->preview('budgetcheck_create_recurring_expense', [
+            'workspaceId' => 4, 'categoryId' => 9, 'title' => 'Office supplies',
+            'amountMinor' => 2500, 'frequency' => 'monthly', 'startDate' => '2026-12-01',
+        ], 'alice');
+        $recurringUpdatePlan = $module->preview('budgetcheck_update_recurring_expense', [
+            'workspaceId' => 4, 'ruleId' => 88, 'isActive' => false,
+        ], 'alice');
+        $createDebt = ['workspaceId' => 4, 'title' => 'Advance', 'creditorId' => 'alice', 'debtorId' => 'bob',
+            'amountMinor' => 12005, 'incurredOn' => '2026-12-01'];
+        $createDebtPlan = $module->preview('budgetcheck_record_internal_debt', $createDebt, 'alice');
+        $debt = $module->call('budgetcheck_record_internal_debt', $createDebt + [
+            'confirm' => true, 'plan_state' => $createDebtPlan['plan_state'], 'operation_id' => $createDebtPlan['operation_id'],
+        ], 'alice')['structuredContent']['debt'];
+        $debtArgs = ['workspaceId' => 4, 'debtId' => $debt['id']];
+        $recordPaymentPlan = $module->preview('budgetcheck_record_internal_settlement', $debtArgs + [
+            'paidOn' => '2026-12-02', 'amountMinor' => 702,
+        ], 'alice');
+        $cancelDebtPlan = $module->preview('budgetcheck_cancel_internal_debt', $debtArgs + [
+            'reason' => 'Duplicate recording',
+        ], 'alice');
+        $payment = $module->call('budgetcheck_record_internal_settlement', $debtArgs + [
+            'paidOn' => '2026-12-02', 'amountMinor' => 702,
+            'confirm' => true, 'plan_state' => $recordPaymentPlan['plan_state'], 'operation_id' => $recordPaymentPlan['operation_id'],
+        ], 'alice')['structuredContent']['settlement'];
+        $reversePlan = $module->preview('budgetcheck_reverse_internal_settlement', $debtArgs + [
+            'settlementId' => $payment['id'], 'reason' => 'Wrong payment',
+        ], 'alice');
+        $receiptPlan = $module->preview('budgetcheck_attach_transaction_receipt', [
+            'workspaceId' => 4, 'transactionId' => 55, 'fileId' => 120,
+        ], 'alice');
         $this->assertEveryWriteToolHasAReadablePlan($module, [
             $tool => $plan,
             'budgetcheck_create_transaction' => $transactionPlan,
             'budgetcheck_update_transaction' => $updatePlan,
+            'budgetcheck_create_workspace' => $workspacePlan,
+            'budgetcheck_create_category' => $categoryPlan,
+            'budgetcheck_add_workspace_member' => $memberPlan,
+            'budgetcheck_update_workspace_member' => $memberUpdatePlan,
+            'budgetcheck_remove_workspace_member' => $memberRemovePlan,
+            'budgetcheck_add_workspace_group' => $groupPlan,
+            'budgetcheck_update_workspace_group' => $groupUpdatePlan,
+            'budgetcheck_remove_workspace_group' => $groupRemovePlan,
+            'budgetcheck_create_recurring_expense' => $recurringCreatePlan,
+            'budgetcheck_update_recurring_expense' => $recurringUpdatePlan,
+            'budgetcheck_record_internal_debt' => $createDebtPlan,
+            'budgetcheck_record_internal_settlement' => $recordPaymentPlan,
+            'budgetcheck_cancel_internal_debt' => $cancelDebtPlan,
+            'budgetcheck_reverse_internal_settlement' => $reversePlan,
+            'budgetcheck_attach_transaction_receipt' => $receiptPlan,
         ]);
         self::assertSame(0, $native->budgets->upserts);
         self::assertSame('Example household', $plan['target']['workspaceName']);
@@ -190,17 +354,25 @@ final class BudgetCheckModuleTest extends TestCase {
 
     /** @return array{BudgetCheckModule, BudgetCheckTestServices, BudgetCheckTestLock} */
     private function fixture(bool $existingTarget = false, bool $closedMonth = false): array {
-        $db = (new SqliteDatabase($this, [new Version002700Date20261107000000()]))->connection();
+        $db = (new SqliteDatabase($this, [
+            new Version002700Date20261107000000(),
+            new Version003000Date20261208000000(),
+            new Version003000Date20261208001000(),
+            new Version003000Date20261208002000(),
+        ]))->connection();
         $clock = $this->createStub(ITimeFactory::class);
         $clock->method('getTime')->willReturn(1000);
         $states = new PlanState((new InMemoryConfig())->mock($this));
         $journal = new OperationJournal(new OperationsMapper($db), $states, new ConnectionContext(), $clock, new OperationActors());
         $writes = new CheckLocalWrite($states, $journal, $db, static fn (): bool => true);
 
-        $user = $this->createStub(IUser::class);
-        $user->method('isEnabled')->willReturn(true);
         $users = $this->createStub(IUserManager::class);
-        $users->method('get')->willReturn($user);
+        $users->method('get')->willReturnCallback(function (string $uid): IUser {
+            $user = $this->createStub(IUser::class);
+            $user->method('isEnabled')->willReturn(true);
+            $user->method('getUID')->willReturn($uid);
+            return $user;
+        });
         $apps = $this->createStub(IAppManager::class);
         $apps->method('isEnabledForUser')->willReturn(true);
         $apps->method('getAppVersion')->willReturn(BudgetCheckNativeServices::VERSION);
@@ -210,6 +382,32 @@ final class BudgetCheckModuleTest extends TestCase {
         $native = new BudgetCheckNativeServices($nativeServices->resolve(...));
         $access = new BudgetCheckAccess($apps, $users, $native);
         $targets = new BudgetCheckTargets($access, $native, $db, $lock->acquire(...));
+        $onboarding = new BudgetCheckOnboarding($access, $native);
+        $members = new BudgetCheckMembers($access, $native);
+        $recurring = new BudgetCheckRecurringRules($access, $native);
+        $debtOperations = new InternalDebtOperations(
+            new BudgetCheckDebtAccess($access, $native, $users), new InternalDebtStore($db, $clock), $db, static function (): void {},
+        );
+
+        $source = $this->createStub(File::class);
+        $source->method('getId')->willReturn(120);
+        $source->method('getName')->willReturn('receipt.pdf');
+        $source->method('getPath')->willReturn('/alice/files/receipt.pdf');
+        $source->method('getEtag')->willReturn('receipt-etag');
+        $source->method('isReadable')->willReturn(true);
+        $folder = $this->createStub(Folder::class);
+        $folder->method('getById')->willReturnCallback(static fn (int $id): array => $id === 120 ? [$source] : []);
+        $folder->method('getRelativePath')->willReturn('/receipt.pdf');
+        $root = $this->createStub(IRootFolder::class);
+        $root->method('getUserFolder')->willReturn($folder);
+        $guard = $this->createStub(FilesAccessGuard::class);
+        $guard->method('isVisible')->willReturn(true);
+        $urls = $this->createStub(IURLGenerator::class);
+        $urls->method('linkToRouteAbsolute')->willReturn('https://nextcloud.example/f/120');
+        $receipts = new BudgetCheckReceiptLinks(
+            $access, $native, new BudgetCheckReceiptStore($db, $clock), new BudgetCheckReceiptFiles($root, $guard, $urls),
+            $db, static function (): void {},
+        );
 
         $factories = [];
         foreach (BudgetCheckToolCatalog::classes() as $toolClass) {
@@ -217,6 +415,21 @@ final class BudgetCheckModuleTest extends TestCase {
                 CreateMonthlyTarget::class => fn () => new CreateMonthlyTarget($writes, $targets),
                 CreateTransaction::class => fn () => new CreateTransaction($writes, new BudgetCheckTransactions($access, $native)),
                 UpdateTransaction::class => fn () => new UpdateTransaction($writes, new BudgetCheckTransactions($access, $native)),
+                CreateWorkspace::class => fn () => new CreateWorkspace($writes, $onboarding),
+                CreateCategory::class => fn () => new CreateCategory($writes, $onboarding),
+                AddWorkspaceMember::class => fn () => new AddWorkspaceMember($writes, $members),
+                UpdateWorkspaceMember::class => fn () => new UpdateWorkspaceMember($writes, $members),
+                RemoveWorkspaceMember::class => fn () => new RemoveWorkspaceMember($writes, $members),
+                AddWorkspaceGroup::class => fn () => new AddWorkspaceGroup($writes, $members),
+                UpdateWorkspaceGroup::class => fn () => new UpdateWorkspaceGroup($writes, $members),
+                RemoveWorkspaceGroup::class => fn () => new RemoveWorkspaceGroup($writes, $members),
+                CreateRecurringExpense::class => fn () => new CreateRecurringExpense($writes, $recurring),
+                UpdateRecurringExpense::class => fn () => new UpdateRecurringExpense($writes, $recurring),
+                RecordInternalDebt::class => fn () => new RecordInternalDebt($writes, $debtOperations),
+                RecordInternalSettlement::class => fn () => new RecordInternalSettlement($writes, $debtOperations),
+                CancelInternalDebt::class => fn () => new CancelInternalDebt($writes, $debtOperations),
+                ReverseInternalSettlement::class => fn () => new ReverseInternalSettlement($writes, $debtOperations),
+                AttachTransactionReceipt::class => fn () => new AttachTransactionReceipt($writes, $receipts),
                 default => static fn () => throw new \LogicException('Read factory unused in this test.'),
             };
         }
@@ -238,6 +451,7 @@ final class BudgetCheckTestServices {
     public array $workspace = [
         'id' => 4, 'name' => 'Example household', 'type' => 'household', 'role' => 'manager',
         'currencyCode' => 'EUR', 'currencyDecimals' => 2, 'isActive' => true, 'isClosed' => false,
+        'createdBy' => 'alice', 'createdAt' => '2026-11-30 10:00:00',
     ];
     public array $category = [
         'id' => 9, 'workspaceId' => 4, 'name' => 'Household bills', 'type' => 'expense',
@@ -257,7 +471,15 @@ final class BudgetCheckTestServices {
             public function isMonthClosed(int $workspaceId, string $month): bool { return $this->closed; }
         };
         $this->access = new class {
-            public function canUseApp(string $uid): bool { return $uid === 'alice'; }
+            public function canUseApp(string $uid): bool { return $uid === 'alice' || $uid === 'bob'; }
+            public function role(int $workspaceId, string $uid): ?string {
+                return $workspaceId === 4 && $this->canUseApp($uid) ? 'manager' : null;
+            }
+            public function canCreateAnyWorkspace(string $uid): bool { return $uid === 'alice'; }
+            public function canCreateWorkspace(string $uid, string $privacyMode): bool { return $uid === 'alice' && $privacyMode === 'standard'; }
+            public function getDefaultCurrency(): string { return 'EUR'; }
+            public function getDefaultTimezone(): string { return 'Europe/Madrid'; }
+            public function forgetPrivacyModeCache(int $workspaceId): void {}
         };
         $this->budgets = new class($this) {
             public int $upserts = 0;
@@ -293,6 +515,32 @@ final class BudgetCheckTestServices {
                     }
                     return $this->owner->workspace;
                 }
+                public function createWorkspace(string $uid, array $payload): array {
+                    if ($uid !== 'alice') {
+                        throw new \RuntimeException('Access denied');
+                    }
+                    return ['id' => 19, 'name' => $payload['name'], 'type' => $payload['type'], 'currencyCode' => 'EUR', 'role' => 'manager'];
+                }
+                public function listMembers(int $workspaceId, string $uid): array {
+                    return [
+                        ['id' => 44, 'type' => 'user', 'userId' => 'bob', 'role' => 'viewer'],
+                        ['id' => 74, 'type' => 'group', 'groupId' => 'finance', 'role' => 'viewer'],
+                    ];
+                }
+                public function addMember(int $workspaceId, string $uid, array $payload): array {
+                    return [['id' => 44, 'type' => 'user', 'userId' => $payload['userId'], 'role' => $payload['role']]];
+                }
+                public function updateMember(int $memberId, string $uid, array $payload): array {
+                    return [['id' => $memberId, 'type' => 'user', 'userId' => 'bob', 'role' => $payload['role']]];
+                }
+                public function removeMember(int $memberId, string $uid): array { return ['id' => $memberId]; }
+                public function addGroupMember(int $workspaceId, string $uid, array $payload): array {
+                    return [['id' => 74, 'type' => 'group', 'groupId' => $payload['groupId'], 'role' => $payload['role']]];
+                }
+                public function updateGroupMember(int $memberId, string $uid, array $payload): array {
+                    return [['id' => $memberId, 'type' => 'group', 'groupId' => 'finance', 'role' => $payload['role']]];
+                }
+                public function removeGroupMember(int $memberId, string $uid): array { return []; }
             },
             'OCA\\BudgetCheck\\Service\\CategoryService' => new class($this) {
                 public function __construct(private BudgetCheckTestServices $owner) {}
@@ -301,6 +549,14 @@ final class BudgetCheckTestServices {
                 }
             },
             'OCA\\BudgetCheck\\Service\\BudgetService' => $this->budgets,
+            'OCA\\BudgetCheck\\Service\\RecurringRuleService' => new class {
+                public function ownerWorkspaceId(int $ruleId): ?int { return $ruleId === 88 ? 4 : null; }
+                public function loadHydrated(int $ruleId, string $currencyCode): array {
+                    return ['id' => 88, 'workspaceId' => 4, 'categoryId' => 9, 'direction' => 'expense',
+                        'title' => 'Office supplies', 'amount' => ['minor' => 2500], 'frequency' => 'monthly',
+                        'nextDueDate' => '2026-12-01', 'isActive' => true, 'postingMode' => 'plan'];
+                }
+            },
             'OCA\\BudgetCheck\\Service\\CategoryService' => new class($this) {
                 public function __construct(private BudgetCheckTestServices $owner) {}
                 public function loadForWorkspace(int $categoryId, int $workspaceId): ?array {
@@ -318,7 +574,7 @@ final class BudgetCheckTestServices {
                     return $transactionId === 55 && $workspaceId === 4 ? [
                         'id' => 55, 'workspace_id' => 4, 'version' => 1, 'direction' => 'expense',
                         'booking_date' => '2026-12-01', 'amount_minor' => 10000, 'title' => 'Parts', 'notes' => null,
-                        'deleted_at' => null, 'category_id' => 9,
+                        'deleted_at' => null, 'category_id' => 9, 'created_by' => 'alice', 'created_at' => '2026-12-01T10:00:00+00:00',
                     ] : null;
                 }
                 public function update(int $transactionId, string $uid, array $payload, array $workspace, ?array $category = null, ?array $bookingStatus = null): array {

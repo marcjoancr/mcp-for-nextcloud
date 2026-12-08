@@ -102,6 +102,7 @@ final class NextcloudApiUsage {
             'OCA\\ContractCheck\\Service\\DocumentService',
         ],
         'inventorycheck' => [
+            'OCA\\InventoryCheck\\Db\\MovementMapper',
             'OCA\\InventoryCheck\\Exception\\AppAccessDeniedException',
             'OCA\\InventoryCheck\\Exception\\NotFoundException',
             'OCA\\InventoryCheck\\Exception\\PermissionDeniedException',
@@ -123,6 +124,7 @@ final class NextcloudApiUsage {
             'OCA\\BudgetCheck\\Service\\AnalyticsService',
             'OCA\\BudgetCheck\\Service\\BudgetService',
             'OCA\\BudgetCheck\\Service\\CategoryService',
+            'OCA\\BudgetCheck\\Service\\RecurringRuleService',
             'OCA\\BudgetCheck\\Service\\SnapshotService',
             'OCA\\BudgetCheck\\Service\\SummaryService',
             'OCA\\BudgetCheck\\Service\\TransactionService',

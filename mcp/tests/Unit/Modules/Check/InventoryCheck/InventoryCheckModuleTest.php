@@ -25,6 +25,7 @@ use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckAdjustments;
 use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckTransfers;
 use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckMovements;
 use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckLinkedIssues;
+use OCA\Mcp\Modules\Check\InventoryCheck\Writing\InventoryCheckMasterData;
 use OCA\Mcp\Modules\Check\InventoryCheck\Integration\InventoryCheckNativeRules;
 use OCA\Mcp\Mcp\Confirmation\PlanChanged;
 use OCA\Mcp\Migration\Version002700Date20261107000000;
@@ -54,6 +55,11 @@ final class InventoryCheckModuleTest extends TestCase {
             'inventorycheck_list_locations',
             'inventorycheck_list_items',
             'inventorycheck_list_balances',
+            'inventorycheck_list_movement_history',
+            'inventorycheck_create_location',
+            'inventorycheck_update_location',
+            'inventorycheck_create_item',
+            'inventorycheck_update_item',
             'inventorycheck_adjust_stock',
             'inventorycheck_transfer_stock',
             'inventorycheck_post_stock_movement',
@@ -68,6 +74,12 @@ final class InventoryCheckModuleTest extends TestCase {
         self::assertSame(100, $definitions['inventorycheck_list_items']['inputSchema']['properties']['limit']['maximum']);
         self::assertFalse($definitions['inventorycheck_adjust_stock']['annotations']['readOnlyHint']);
         self::assertArrayHasKey('confirm', ToolPublication::present(InventoryCheckToolCatalog::definitions()['inventorycheck_adjust_stock'])['inputSchema']['properties']);
+        foreach (['inventorycheck_create_location', 'inventorycheck_update_location', 'inventorycheck_create_item', 'inventorycheck_update_item'] as $name) {
+            $definition = ToolPublication::present(InventoryCheckToolCatalog::definitions()[$name]);
+            self::assertFalse($definition['annotations']['readOnlyHint']);
+            self::assertArrayHasKey('confirm', $definition['inputSchema']['properties']);
+            self::assertFalse($definition['inputSchema']['additionalProperties']);
+        }
     }
 
     public function testReadToolsClampPagingAndProjectOnlySafeFields(): void {
@@ -85,6 +97,14 @@ final class InventoryCheckModuleTest extends TestCase {
         ], $items['items'][0]);
         self::assertArrayNotHasKey('lastPriceMinor', $items['items'][0]);
         self::assertArrayNotHasKey('supplierName', $items['items'][0]);
+
+        $history = $module->call('inventorycheck_list_movement_history', ['from' => 100, 'to' => 500], 'alice')['structuredContent'];
+        self::assertSame(1, $history['total']);
+        self::assertSame(['id' => 91, 'itemId' => 6, 'locationId' => 4, 'kind' => 'receive', 'qtyDelta' => 2, 'qtyAfter' => 5, 'reason' => 'restock', 'createdAt' => 200], $history['items'][0]);
+
+        $projectHistory = $module->call('inventorycheck_list_movement_history', ['projectId' => 33], 'alice')['structuredContent'];
+        self::assertSame(1, $projectHistory['total']);
+        self::assertArrayNotHasKey('refId', $projectHistory['items'][0]);
 
         $balances = $module->call('inventorycheck_list_balances', ['locationId' => 4], 'alice')['structuredContent'];
         self::assertSame(4, $native->calls['balances'][0][2]);
@@ -277,8 +297,91 @@ final class InventoryCheckModuleTest extends TestCase {
         }
     }
 
+    public function testItemAndLocationMasterDataWritesRequireConfirmationAndOfficeAccess(): void {
+        [$module, $native] = $this->writeFixture();
+        $arguments = ['sku' => 'SKU-NEW', 'name' => 'New cable', 'uom' => 'm'];
+        $plan = $module->call('inventorycheck_create_item', $arguments, 'alice')['structuredContent'];
+        self::assertTrue($plan['requiresConfirmation']);
+        self::assertSame(0, $native->createItemCalls);
+        $result = $module->call('inventorycheck_create_item', $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame(70, $result['id']);
+        self::assertSame('SKU-NEW', $native->createItemArguments['sku']);
+        self::assertSame('SKU-NEW', $native->createItemArguments['scanCode']);
+        self::assertSame('SKU-NEW', $result['record']['sku']);
+        self::assertArrayNotHasKey('lastPriceMinor', $result['record']);
+        self::assertArrayNotHasKey('supplierName', $result['record']);
+
+        $locationArguments = ['code' => 'WH-NEW', 'name' => 'New warehouse', 'kind' => 'warehouse'];
+        $locationPlan = $module->call('inventorycheck_create_location', $locationArguments, 'alice')['structuredContent'];
+        $location = $module->call('inventorycheck_create_location', $locationArguments + [
+            'confirm' => true, 'plan_state' => $locationPlan['plan_state'], 'operation_id' => $locationPlan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame(71, $location['id']);
+        self::assertSame('WH-NEW', $native->createLocationArguments['code']);
+        self::assertArrayNotHasKey('notes', $location['record']);
+
+        $native->office = false;
+        $this->expectException(ToolFailure::class);
+        $module->call('inventorycheck_create_item', $arguments, 'alice');
+    }
+
+    public function testItemAndLocationUpdatesUseOnlyTheRequestedAllowlistedFields(): void {
+        [$module, $native] = $this->writeFixture();
+        $arguments = ['itemId' => 6, 'name' => 'Updated cable'];
+        $plan = $module->call('inventorycheck_update_item', $arguments, 'alice')['structuredContent'];
+        self::assertSame('Cable', $plan['before']['name']);
+        $result = $module->call('inventorycheck_update_item', $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame(6, $result['id']);
+        self::assertSame(['name' => 'Updated cable'], $native->updateItemArguments);
+
+        $arguments = ['locationId' => 4, 'name' => 'Updated warehouse'];
+        $plan = $module->call('inventorycheck_update_location', $arguments, 'alice')['structuredContent'];
+        self::assertSame('Warehouse A', $plan['before']['name']);
+        $result = $module->call('inventorycheck_update_location', $arguments + [
+            'confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id'],
+        ], 'alice')['structuredContent'];
+        self::assertSame(4, $result['id']);
+        self::assertSame(['name' => 'Updated warehouse'], $native->updateLocationArguments);
+    }
+
+    public function testLocationNotesChangedAfterPreviewRequireARefreshedConfirmation(): void {
+        [$module, $native] = $this->writeFixture();
+        $arguments = ['locationId' => 4, 'notes' => 'Updated note'];
+        $plan = $module->call('inventorycheck_update_location', $arguments, 'alice')['structuredContent'];
+        self::assertSame('internal note', $plan['before']['notes']);
+
+        $native->locationNotes = 'Changed by another user';
+        $this->expectException(PlanChanged::class);
+        $module->call('inventorycheck_update_location', $arguments + [
+            'confirm' => true,
+            'plan_state' => $plan['plan_state'],
+            'operation_id' => $plan['operation_id'],
+        ], 'alice');
+    }
+
+    public function testTheApprovalShowsTheBarcodeAndLocationNotes(): void {
+        [$module] = $this->writeFixture();
+        $barcode = 'SCAN-NEW-007';
+        $item = $module->preview('inventorycheck_update_item', ['itemId' => 6, 'scanCode' => $barcode], 'alice');
+        self::assertStringContainsString($barcode, (string)$module->renderPlan('inventorycheck_update_item', $item));
+
+        $note = '<b>Restricted shelf</b>';
+        $location = $module->preview('inventorycheck_update_location', ['locationId' => 4, 'notes' => $note], 'alice');
+        $text = (string)$module->renderPlan('inventorycheck_update_location', $location);
+        self::assertStringContainsString('Restricted shelf', $text);
+        self::assertStringNotContainsString('<b>', $text);
+    }
+
     private function readablePlans(InventoryCheckModule $module, array $plans): array {
         $arguments = [
+            'inventorycheck_create_location' => ['code' => 'WH-NEW', 'name' => 'New warehouse'],
+            'inventorycheck_update_location' => ['locationId' => 4, 'name' => 'Updated warehouse'],
+            'inventorycheck_create_item' => ['sku' => 'SKU-NEW', 'name' => 'New item'],
+            'inventorycheck_update_item' => ['itemId' => 6, 'name' => 'Updated item'],
             'inventorycheck_adjust_stock' => ['itemId' => 6, 'locationId' => 4, 'delta' => 1],
             'inventorycheck_transfer_stock' => ['itemId' => 6, 'fromLocationId' => 4, 'toLocationId' => 5, 'quantity' => 1],
             'inventorycheck_post_stock_movement' => ['direction' => 'receive', 'itemId' => 6, 'locationId' => 4, 'quantity' => 1],
@@ -322,6 +425,7 @@ final class InventoryCheckModuleTest extends TestCase {
         $movements = new InventoryCheckMovements($access, $services, $rules);
         $destinations = new InventoryCheckDestinationAccess(static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'Project ' . $id], static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'WO-' . $id]);
         $linkedIssues = new InventoryCheckLinkedIssues($access, $services, $rules, $destinations);
+        $masterData = new InventoryCheckMasterData($access, $services);
         $factories = [];
         foreach (InventoryCheckToolCatalog::classes() as $tool) {
             $factories[$tool::definition()->name] = match ($tool) {
@@ -330,6 +434,11 @@ final class InventoryCheckModuleTest extends TestCase {
                 \OCA\Mcp\Modules\Check\InventoryCheck\Tools\PostStockMovement::class => static fn (): Tool => new $tool($writes, $movements, $services),
                 \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToProject::class,
                 \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToMaintenance::class => static fn (): Tool => new $tool($writes, $linkedIssues, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\CreateLocation::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\UpdateLocation::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\CreateItem::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\UpdateItem::class => static fn (): Tool => new $tool($writes, $masterData),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\ListMovementHistory::class => static fn (): Tool => new $tool($reader, $destinations, static fn (array $definition, string $uid): bool => true),
                 default => static fn (): Tool => new $tool($reader),
             };
         }
@@ -368,6 +477,7 @@ final class InventoryCheckModuleTest extends TestCase {
         $movements = new InventoryCheckMovements($access, $services, $rules);
         $destinations = new InventoryCheckDestinationAccess(static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'Project ' . $id], static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'WO-' . $id]);
         $linkedIssues = new InventoryCheckLinkedIssues($access, $services, $rules, $destinations);
+        $masterData = new InventoryCheckMasterData($access, $services);
         $factories = [];
         foreach (InventoryCheckToolCatalog::classes() as $tool) {
             $factories[$tool::definition()->name] = match ($tool) {
@@ -376,6 +486,10 @@ final class InventoryCheckModuleTest extends TestCase {
                 \OCA\Mcp\Modules\Check\InventoryCheck\Tools\PostStockMovement::class => static fn (): Tool => new $tool($writes, $movements, $services),
                 \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToProject::class,
                 \OCA\Mcp\Modules\Check\InventoryCheck\Tools\IssueToMaintenance::class => static fn (): Tool => new $tool($writes, $linkedIssues, $services),
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\CreateLocation::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\UpdateLocation::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\CreateItem::class,
+                \OCA\Mcp\Modules\Check\InventoryCheck\Tools\UpdateItem::class => static fn (): Tool => new $tool($writes, $masterData),
                 default => static fn (): Tool => new $tool($reader),
             };
         }
@@ -390,6 +504,13 @@ final class InventoryCheckFakeServices {
     public int $transferCalls = 0;
     public int $receiveCalls = 0;
     public int $issueRefCalls = 0;
+    public int $createItemCalls = 0;
+    public int $createLocationCalls = 0;
+    public array $createItemArguments = [];
+    public array $createLocationArguments = [];
+    public array $updateItemArguments = [];
+    public array $updateLocationArguments = [];
+    public string $locationNotes = 'internal note';
     public array $receiveArguments = [];
     public array $issueRefArguments = [];
     public array $transferArguments = [];
@@ -420,7 +541,16 @@ final class InventoryCheckFakeServices {
                     ]], 'total' => 1, 'limit' => $limit, 'offset' => $offset];
                 }
                 public function get(string $uid, int $id): array {
-                    return ['id' => $id, 'code' => 'WH-A', 'name' => 'Warehouse A', 'active' => true];
+                    return ['id' => $id, 'code' => 'WH-A', 'name' => 'Warehouse A', 'notes' => $this->owner->locationNotes, 'active' => true];
+                }
+                public function create(string $uid, array $input): array {
+                    ++$this->owner->createLocationCalls;
+                    $this->owner->createLocationArguments = $input;
+                    return $input + ['id' => 71, 'active' => true, 'notes' => 'private'];
+                }
+                public function update(string $uid, int $id, array $input): array {
+                    $this->owner->updateLocationArguments = $input;
+                    return $input + ['id' => $id, 'code' => 'WH-A', 'name' => 'Updated', 'active' => true];
                 }
             },
             'OCA\\InventoryCheck\\Service\\ItemService' => new class($this) {
@@ -435,6 +565,15 @@ final class InventoryCheckFakeServices {
                 }
                 public function get(string $uid, int $id): array {
                     return ['id' => $id, 'sku' => 'SKU-6', 'name' => 'Cable', 'trackMode' => 'none', 'active' => true];
+                }
+                public function create(string $uid, array $input): array {
+                    ++$this->owner->createItemCalls;
+                    $this->owner->createItemArguments = $input;
+                    return $input + ['id' => 70, 'active' => true, 'lastPriceMinor' => 12345, 'supplierName' => 'Private supplier'];
+                }
+                public function update(string $uid, int $id, array $input): array {
+                    $this->owner->updateItemArguments = $input;
+                    return $input + ['id' => $id, 'sku' => 'SKU-6', 'name' => 'Updated', 'active' => true];
                 }
             },
             'OCA\\InventoryCheck\\Service\\BalanceService' => new class($this) {
@@ -472,6 +611,19 @@ final class InventoryCheckFakeServices {
                     ++$this->owner->issueRefCalls;
                     $this->owner->issueRefArguments = compact('actorUid', 'itemId', 'locationId', 'qty', 'reason', 'refType', 'refId', 'notifyLowStock');
                     return ['movements' => [['id' => 42]], 'balances' => []];
+                }
+                public function list(string $actorUid, ?string $kind, ?int $itemId, ?int $locationId, ?int $from, ?int $to, ?string $transferGroup, int $limit, int $offset, ?string $reasonCode = null): array {
+                    return ['data' => [['id' => 91, 'itemId' => 6, 'locationId' => 4, 'kind' => 'receive', 'qtyDelta' => 2, 'qtyAfter' => 5, 'reason' => 'restock', 'createdAt' => 200, 'refType' => 'project', 'refId' => 33, 'counterpartyLocId' => 88]], 'total' => 1, 'limit' => $limit, 'offset' => $offset];
+                }
+            },
+            'OCA\\InventoryCheck\\Db\\MovementMapper' => new class {
+                public function findByRef(string $refType, int $refId): array {
+                    if ($refType !== 'project' || $refId !== 33) { return []; }
+                    return [new class {
+                        public function toApi(): array {
+                            return ['id' => 91, 'itemId' => 6, 'locationId' => 4, 'kind' => 'issue', 'qtyDelta' => -2, 'qtyAfter' => 3, 'reason' => null, 'createdAt' => 200, 'refType' => 'project', 'refId' => 33, 'counterpartyLocId' => null];
+                        }
+                    }];
                 }
             },
             default => throw new \LogicException('Unexpected native service: ' . $class),
@@ -532,6 +684,8 @@ final class InventoryCheckFakeRules extends InventoryCheckNativeRules {
         }
         return $balance;
     }
+
+    public function formatMovement(array $movement): array { return $movement; }
 
     public function normalizeReason(?string $reason): ?string {
         $reason = trim((string)$reason);

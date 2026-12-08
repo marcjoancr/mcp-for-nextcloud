@@ -8,14 +8,22 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Modules\Check\BudgetCheck\Tools;
 
+use Closure;
+use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
 use OCA\Mcp\Mcp\Tools\Results\ToolResult;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\ToolContext;
 use OCA\Mcp\Mcp\Tools\ToolDefinition;
 use OCA\Mcp\Modules\Check\BudgetCheck\Reading\BudgetCheckReader;
+use OCA\Mcp\Modules\Check\BudgetCheck\Receipts\BudgetCheckReceiptLinks;
 
 final class ListTransactions implements Tool {
-    public function __construct(private BudgetCheckReader $reader) {}
+    /** @param Closure(array, string):bool $grant */
+    public function __construct(
+        private BudgetCheckReader $reader,
+        private BudgetCheckReceiptLinks $receipts,
+        private Closure $grant,
+    ) {}
 
     public static function definition(): ToolDefinition {
         return BudgetCheckQuery::definition(
@@ -23,6 +31,7 @@ final class ListTransactions implements Tool {
             "List BudgetCheck transactions in an explicit date range of up to one year.",
             [
                 'workspaceId' => BudgetCheckQuery::workspaceId(),
+                'includeReceipts' => ['type' => 'boolean', 'description' => 'Include linked receipt files you can read. Requires a Files read grant.'],
                 'from' => ['type' => 'string', 'pattern' => '^\d{4}-\d{2}-\d{2}$'],
                 'to' => ['type' => 'string', 'pattern' => '^\d{4}-\d{2}-\d{2}$'],
             ] + BudgetCheckQuery::page(),
@@ -31,7 +40,18 @@ final class ListTransactions implements Tool {
     }
 
     public function execute(array $arguments, ToolContext $context): array {
+        $includeReceipts = $arguments['includeReceipts'] ?? false;
+        if ($includeReceipts && !($this->grant)(['grantAllOf' => ['files' => ['read']]] + self::definition()->toArray(), $context->userId)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
         $data = $this->reader->listTransactions($arguments, $context->userId);
+        if ($includeReceipts) {
+            $links = $this->receipts->readVisible($data['workspaceId'], array_column($data['transactions'], 'id'), $context->userId);
+            foreach ($data['transactions'] as &$transaction) {
+                $transaction['receipts'] = $links[$transaction['id']] ?? [];
+            }
+            unset($transaction);
+        }
         return ToolResult::structured(ToolResult::json($data)['content'][0]['text'], $data);
     }
 }

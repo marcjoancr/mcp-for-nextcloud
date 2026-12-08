@@ -48,4 +48,8 @@ final class BudgetCheckNativeServices {
     public function categories(): object {
         return ($this->resolve)('OCA\\BudgetCheck\\Service\\CategoryService');
     }
+
+    public function recurringRules(): object {
+        return ($this->resolve)('OCA\\BudgetCheck\\Service\\RecurringRuleService');
+    }
 }

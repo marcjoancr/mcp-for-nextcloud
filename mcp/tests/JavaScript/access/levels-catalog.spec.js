@@ -47,6 +47,8 @@ test('the documented mapping: each level adds its tier to the one below', () => 
 		contacts: { read: ['read'], edit: ['read', 'create', 'edit'], full: modules.contacts },
 		talk: { read: ['read'], edit: ['read', 'reply', 'attach', 'quote'], full: modules.talk },
 		projectcheck: { read: ['read'], edit: ['read', 'create', 'edit'], full: ['read', 'create', 'edit', 'link_customer'] },
+		inventorycheck: { read: ['read'], edit: ['read', 'edit'], full: ['read', 'create', 'edit'] },
+		budgetcheck: { read: ['read'], edit: ['read', 'create', 'edit'], full: ['read', 'create', 'edit', 'delete'] },
 	}
 	for (const [module, byLevel] of Object.entries(expect)) {
 		assert.deepEqual(plain(Levels.operationsFor(module, modules[module], 'none')), [], module + ' none')

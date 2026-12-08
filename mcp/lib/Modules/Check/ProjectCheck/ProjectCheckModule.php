@@ -69,8 +69,11 @@ final class ProjectCheckModule implements ToolModule, PreviewsWrites, RendersPla
         $renderer = new ProjectCheckPlanRenderer();
         return match ($tool) {
             'projectcheck_create_own_time_entry' => $renderer->render($plan),
+            'projectcheck_update_own_time_entry' => $renderer->renderUpdateTimeEntry($plan),
             'projectcheck_create_project' => $renderer->renderProject($plan),
             'projectcheck_change_project_status' => $renderer->renderStatus($plan),
+            'projectcheck_create_customer' => $renderer->renderCustomer($plan),
+            'projectcheck_update_project_budget' => $renderer->renderBudget($plan),
             default => null,
         };
     }

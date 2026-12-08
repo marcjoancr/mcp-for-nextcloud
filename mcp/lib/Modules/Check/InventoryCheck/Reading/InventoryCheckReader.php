@@ -68,6 +68,68 @@ final class InventoryCheckReader {
         return $this->page($result, $limit, $offset, ['id', 'itemId', 'locationId', 'qty']);
     }
 
+    /** List native movement rows, hiding cross-resource references in broad searches. */
+    public function listMovementHistory(array $args, string $uid): array {
+        $this->access->assertAppAccess($uid);
+        $limit = $this->limit($args);
+        $offset = $this->offset($args);
+        $itemId = isset($args['itemId']) ? (int)$args['itemId'] : null;
+        $locationId = isset($args['locationId']) ? (int)$args['locationId'] : null;
+        $from = isset($args['from']) ? (int)$args['from'] : null;
+        $to = isset($args['to']) ? (int)$args['to'] : null;
+        if ($from !== null && $to !== null && $from > $to) {
+            throw new \InvalidArgumentException('The from timestamp must be before or equal to to.');
+        }
+
+        $projectId = isset($args['projectId']) ? (int)$args['projectId'] : null;
+        if ($projectId !== null) {
+            $rows = $this->native->movementMapper()->findByRef('project', $projectId);
+            $rows = array_map(static fn ($movement): array => $movement->toApi(), $rows);
+            $total = null;
+        } else {
+            $result = $this->native->movements()->list($uid, null, $itemId, $locationId, $from, $to, null, $limit, $offset);
+            $rows = is_array($result['data'] ?? null) ? $result['data'] : [];
+            $total = max(0, (int)($result['total'] ?? count($rows)));
+        }
+
+        $items = [];
+        foreach ($rows as $row) {
+            if (!is_array($row)
+                || ($itemId !== null && (int)($row['itemId'] ?? 0) !== $itemId)
+                || ($locationId !== null && (int)($row['locationId'] ?? 0) !== $locationId)
+                || ($from !== null && (int)($row['createdAt'] ?? 0) < $from)
+                || ($to !== null && (int)($row['createdAt'] ?? 0) > $to)) {
+                continue;
+            }
+            if ($projectId !== null) {
+                try {
+                    // Native location ACL is authoritative for each project-linked row.
+                    $this->native->locations()->get($uid, (int)($row['locationId'] ?? 0));
+                } catch (\Throwable) {
+                    continue;
+                }
+            }
+            $items[] = array_intersect_key($this->rules->formatMovement($row), array_fill_keys([
+                'id', 'itemId', 'locationId', 'kind', 'qtyDelta', 'qtyAfter', 'reason', 'createdAt',
+            ], true));
+        }
+
+        usort($items, static fn (array $a, array $b): int => [$b['createdAt'] ?? 0, $b['id'] ?? 0] <=> [$a['createdAt'] ?? 0, $a['id'] ?? 0]);
+        if ($projectId !== null) {
+            $total = count($items);
+            $items = array_slice($items, $offset, $limit);
+        }
+        return [
+            'items' => $items,
+            'total' => $total,
+            'limit' => $limit,
+            'offset' => $offset,
+            'nextOffset' => $offset + count($items) < $total && $offset + $limit <= self::MAX_OFFSET
+                ? $offset + $limit
+                : null,
+        ];
+    }
+
     private function limit(array $args): int {
         return max(1, min(self::MAX_LIMIT, (int)($args['limit'] ?? 20)));
     }
