@@ -76,6 +76,7 @@ final class InventoryCheckModule implements ToolModule, PreviewsWrites, RendersP
             'inventorycheck_transfer_stock' => InventoryCheckPlanRenderer::transfer($plan),
             'inventorycheck_post_stock_movement' => InventoryCheckPlanRenderer::movement($plan),
             'inventorycheck_issue_to_project', 'inventorycheck_issue_to_maintenance' => InventoryCheckPlanRenderer::linkedIssue($plan),
+            'inventorycheck_create_location', 'inventorycheck_update_location', 'inventorycheck_create_item', 'inventorycheck_update_item' => InventoryCheckPlanRenderer::masterData($plan),
             default => null,
         };
     }

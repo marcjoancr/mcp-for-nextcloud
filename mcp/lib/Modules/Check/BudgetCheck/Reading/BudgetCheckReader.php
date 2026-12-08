@@ -38,6 +38,60 @@ final class BudgetCheckReader {
         ];
     }
 
+    public function listCategories(array $arguments, string $uid): array {
+        $this->access->requireAppAccess($uid);
+        $workspaceId = (int)$arguments['workspaceId'];
+        try {
+            $workspace = $this->native->workspaces()->getForUser($workspaceId, $uid);
+            $categories = $this->native->categories()->listForWorkspace($workspaceId, $uid);
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
+        return [
+            'workspaceId' => $workspaceId,
+            'categories' => array_map(
+                static fn (array $category): array => self::select($category, [
+                    'id', 'workspaceId', 'name', 'type', 'groupKey', 'isSpecial',
+                    'isSavingsTransfer', 'taxHandlingMode', 'isActive',
+                ]),
+                $categories,
+            ),
+            'currencyCode' => $workspace['currencyCode'] ?? null,
+        ];
+    }
+
+    public function listRecurringRules(array $arguments, string $uid): array {
+        $this->access->requireAppAccess($uid);
+        $workspaceId = (int)$arguments['workspaceId'];
+        [$limit, $offset] = self::page($arguments);
+        try {
+            $workspace = $this->native->workspaces()->getForUser($workspaceId, $uid);
+            $rules = $this->native->recurringRules()->listForWorkspace($workspaceId, $uid, $workspace['currencyCode']);
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
+        return [
+            'workspaceId' => $workspaceId,
+            'currencyCode' => $workspace['currencyCode'],
+            'rules' => array_map(
+                static fn (array $rule): array => self::select($rule, [
+                    'id', 'categoryId', 'direction', 'title', 'amount',
+                    'frequency', 'intervalCount', 'startDate', 'endDate', 'nextDueDate',
+                    'postingMode', 'isActive',
+                ]),
+                array_slice($rules, $offset, $limit),
+            ),
+            'total' => count($rules),
+            'offset' => $offset,
+        ];
+    }
+
     public function listTransactions(array $arguments, string $uid): array {
         $this->access->requireAppAccess($uid);
         $from = self::date($arguments['from']);

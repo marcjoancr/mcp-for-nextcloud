@@ -44,6 +44,13 @@ final class ProjectCheckRecords {
         ];
     }
 
+    public static function teamTimeEntry(object $entry): array {
+        return self::ownTimeEntry($entry) + [
+            'userId' => (string)$entry->getUserId(),
+            'billingStatus' => (string)$entry->getBillingStatus(),
+        ];
+    }
+
     private static function date(?\DateTimeInterface $date): ?string {
         return $date?->format('Y-m-d');
     }

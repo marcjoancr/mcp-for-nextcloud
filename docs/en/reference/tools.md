@@ -79,7 +79,7 @@ native access again when a tool is called.
 | --- | --- | --- |
 | AudioCheck 1.3.15 | List your personal playlists and search audio files within your Files scope. | Create or rename a personal playlist and add an accessible track. |
 | BookingCheck 0.10.5 | List upcoming events and availability. Administrators with the waitlist feature can list entries and expiry dates for one target. | Create an unlisted offering draft. Waitlist administrators can decline an entry and may trigger reallocation and the native notification queue.
-| BudgetCheck 1.6.1 | List accessible workspaces, page through transactions for a period of up to one year, and read monthly household totals, forecasts and project workspace summaries. | Create a monthly target as a manager. Record or correct transactions within the native workspace role and version checks. |
+| BudgetCheck 1.6.1 | List workspaces, categories, transactions, members, recurring rules and internal debts. Read monthly household totals, forecasts and project workspace summaries. | Create household and project workspaces, add categories, manage members and recurring rules, and record or correct transactions. Link a Nextcloud receipt to a transaction. Workspace managers can record internal debts, settle them, rectify settlements and cancel an unpaid debt. |
 | CareCheck 0.4.3 | Read aggregate counts for daily route coverage within the dispatcher’s native scope. Prepare a task catalogue entry for review. | Staff can add an active entry to the shared task catalogue. |
 | ContractCheck 1.0.4 | List visible contracts, read computed deadlines, list accessible documents, and prepare a review task. | Create a restricted fixed-term draft, update a visible contract, or link a file with native access to both resources. |
 | DefectCheck 1.0.2 | List and read published forms as a native app administrator. Read a linked ticket within TicketCheck helpdesk permissions. | Submit a report without contact fields, locations or attachments. Submission requires the native TicketCheck defect intake facade. |
@@ -87,16 +87,50 @@ native access again when a tool is called.
 | ExpenseCheck 1.0.3 | Page through your own claims and list your receipt and claim line metadata. | Create your own standard expense claim draft with a title and currency. File your inbox receipt on an exact line of your editable claim. |
 | HealthCheck 1.4.5 (logcheck) | Read alert readiness, watcher status and accumulated alert fingerprints with native entitlement and MCP log access. | Mute an exact fingerprint for up to 24 hours with the [native HealthCheck companion](https://github.com/marcjoancr/mcp-for-nextcloud/tree/main/native/logcheck-timed-mutes). |
 | HomeCheck 1.1.5 | Read summaries and tiles in your own navigation layout. | Reorder the tiles in your saved layout.
-| InventoryCheck 1.6.0 | List visible locations, items and stock balances. | Adjust stock, post a receipt or issue, transfer stock and record issues against authorised projects or work orders. |
+| InventoryCheck 1.6.0 | List visible locations, items, stock balances and movement history. | Office users can create and edit items and locations. Stock tools post receipts, issues, adjustments, transfers and issues against authorized projects or work orders. |
 | KanzleiCheck 0.2.0 | List recent document request statuses and deadlines for one organisation. Staff need a native responsibility assignment. Prepare a document request for an accessible organisation. | Create an open request with its items. The native app publishes it to the organisation and may send configured reminders. |
 | MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary, its checklist and photo metadata. | Create a corrective work order draft with the native office role. Record an assigned checklist result or attach a JPEG, PNG or WebP from your Files scope to the assigned order. |
 | NachweisCheck 0.4.3 | Read a visible grant project, its work packages, deadlines, active financing positions and dossier readiness. | Record your time on a bookable work package or an ordinary receipt split across active financing positions.
-| ProjectCheck 2.0.108 | Search projects, read a project and its authorized budget totals, and page through your time entries. | Create a project, change its status or record your time under native project permissions. ProjectCheck sets the rate. |
+| ProjectCheck 2.0.108 | Search customers and projects, read authorized budgets and time entries, and list team time for an authorized project and date range. | Create customers and projects, configure project budget and rate settings, change project status, record your own time and correct unsettled entries with native permissions. |
 | SnackCheck 1.2.0 | List your recent self-recorded consumption and look up available items and prices at the default site. | Record your own consumption at the default site in the open period. The confirmation shows the item, quantity, and charge. |
 | SurveyCheck 1.0.3 | Read aggregate results from an archived survey with native owner access and suppression of small response groups. | Create a confidential, owner-only survey draft.
 | TicketCheck 2.7.0 | Page through standard helpdesk tickets and their non-internal comment activity as an agent or administrator. | Create a standard ticket or a ticket for a linked CRM customer, or add an internal note. Assign a ticket to an eligible user and let TicketCheck send its assignment notifications. |
 | TourCheck 0.1.7 | Read a round summary for a site visible to the caller, including schedule and status. Prepare an incident report for an authorised site or round. | Open an incident. The native app records it in its compliance journal, runs configured Flow rules and may notify supervisors for critical severity. |
 | WorkTimeCheck 1.13.1 (arbeitszeitcheck) | Page through your own time entries and absences. Compare your approved absences with your DutyCheck shifts. | Submit your own manual time entry to an assigned manager’s native approval queue when manual capture and manager approval are enabled. Request your own absence. The native app chooses the approval route and sends its configured notifications. The native WorkTimeCheck correction companion adds requests for corrections to your own entries. |
+
+To set up an empty installation through the MCP, use the identifier returned
+by each confirmed write in the next tool call.
+
+- **BudgetCheck.** Create the workspace, list the default categories or add one,
+  and record the first transaction. Project workspaces have a start and end date.
+  A manager can assign workspace roles and maintain recurring rules. Choose the
+  posting mode explicitly when a rule should book expenses automatically.
+- **ProjectCheck.** Search for the customer or create one, create the project
+  with its customer ID, then record time with the project ID. The budget and
+  rate can be configured at creation or updated later. Team time follows
+  ProjectCheck's permissions for the project.
+- **InventoryCheck.** Create a location and an item, then post a stock receipt
+  with both IDs. Use the same records for later movements or a project issue.
+
+Internal debts are a separate MCP record scoped to a BudgetCheck workspace and
+available to its managers. Use two distinct users with access to that workspace,
+and enter amounts in the currency's minor units. Record partial or full
+payments already made. Rectifying a settlement preserves the original payment
+and records the reason, actor and time while reopening the outstanding balance.
+Cancellation is available for debts without active payments. These records
+are stored by the MCP and kept separately from BudgetCheck totals and exports.
+
+To attach a receipt, pass the workspace, transaction and existing file IDs.
+Set `includeReceipts` when listing transactions to retrieve accessible files and
+see if they have changed since linking. The MCP stores the link and uses the
+original file's current permissions. Bank or card evidence can stay in a
+restricted Nextcloud folder that is shared with the relevant reviewers.
+
+ProjectCheck corrections accept date, hours and description for your own
+entries before invoicing or payment. InventoryCheck movement history supports
+item, location and Unix timestamp filters. Filtering by project shows stock
+issues posted against that project and requires selecting the ProjectCheck
+project-read tool on the connection.
 
 The cross-module tools require the native app and MCP prerequisites on each
 side. InventoryCheck stores a native movement reference against the exact

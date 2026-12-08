@@ -9,11 +9,16 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\ProjectCheck;
 
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateOwnTimeEntry;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateOwnTimeEntry;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListOwnTimeEntries;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProject;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\SearchProjects;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateProject;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ChangeProjectStatus;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\SearchCustomers;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateCustomer;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateProjectBudget;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListProjectTimeEntries;
 
 final class ProjectCheckToolCatalog {
     /** @return list<class-string> */
@@ -23,8 +28,13 @@ final class ProjectCheckToolCatalog {
             ReadProject::class,
             ListOwnTimeEntries::class,
             CreateOwnTimeEntry::class,
+            UpdateOwnTimeEntry::class,
             CreateProject::class,
             ChangeProjectStatus::class,
+            SearchCustomers::class,
+            CreateCustomer::class,
+            UpdateProjectBudget::class,
+            ListProjectTimeEntries::class,
         ];
     }
 

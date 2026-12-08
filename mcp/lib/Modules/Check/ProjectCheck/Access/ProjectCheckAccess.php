@@ -83,6 +83,23 @@ final class ProjectCheckAccess {
         return $customer;
     }
 
+    public function requireCustomerCreator(string $uid): void {
+        $this->assertAppAccess($uid);
+        $sessionUser = $this->session?->getUser();
+        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserCreateCustomer($uid)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+    }
+
+    public function requireProjectEditor(string $uid, int $projectId): object {
+        $project = $this->project($uid, $projectId);
+        $sessionUser = $this->session?->getUser();
+        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserEditProject($uid, $projectId)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+        return $project;
+    }
+
     public function requireStatusChanger(string $uid, int $projectId): object {
         $project = $this->project($uid, $projectId);
         $sessionUser = $this->session?->getUser();

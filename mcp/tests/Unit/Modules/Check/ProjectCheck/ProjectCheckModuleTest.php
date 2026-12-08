@@ -23,6 +23,7 @@ use OCA\Mcp\Modules\Check\ProjectCheck\Reading\ProjectCheckReader;
 use OCA\Mcp\Modules\Check\ProjectCheck\Writing\ProjectCheckTimeEntries;
 use OCA\Mcp\Modules\Check\ProjectCheck\Writing\ProjectCheckProjects;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateOwnTimeEntry;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateOwnTimeEntry;
 use OCA\Mcp\OAuth\ConnectionContext;
 use OCA\Mcp\Tests\Support\OperationActors;
 use OCA\Mcp\Tests\Unit\InMemoryConfig;
@@ -31,6 +32,7 @@ use OCP\App\IAppManager;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IUser;
 use OCP\IUserManager;
+use OCP\IUserSession;
 use PHPUnit\Framework\TestCase;
 
 final class ProjectCheckModuleTest extends TestCase {
@@ -42,21 +44,98 @@ final class ProjectCheckModuleTest extends TestCase {
         $plan = $module->preview($tool, ['projectId' => 17, 'date' => '2026-12-01', 'hours' => 2.5, 'description' => 'Review'], 'alice');
         $this->assertEveryWriteToolHasAReadablePlan($module, [
             $tool => $plan,
+            'projectcheck_update_own_time_entry' => ['target' => ['timeEntryId' => 71], 'after' => ['date' => '2026-12-02', 'hours' => 3.25]],
             'projectcheck_create_project' => ['target' => ['customerId' => 7, 'customerName' => 'Acme'], 'after' => ['name' => 'Build', 'status' => 'Active']],
             'projectcheck_change_project_status' => ['target' => ['id' => 17, 'name' => 'Build'], 'before' => ['status' => 'Active'], 'after' => ['status' => 'Completed']],
+            'projectcheck_create_customer' => ['after' => ['name' => 'Acme']],
+            'projectcheck_update_project_budget' => ['target' => ['id' => 17, 'name' => 'Build'], 'before' => ['total_budget' => 0], 'after' => ['total_budget' => 1000]],
         ]);
     }
     public function testTheModulePublishesFourAppQualifiedToolsAndDeniesReadsByDefault(): void {
         [$module] = $this->fixture();
         $definitions = $module->definitions();
 
-        self::assertCount(6, $definitions);
-        self::assertSame(array_fill(0, 6, 'projectcheck'), array_column($definitions, 'module'));
-        self::assertSame(array_fill(0, 6, 'projectcheck'), array_column($definitions, 'app'));
+        self::assertCount(11, $definitions);
+        self::assertSame(array_fill(0, 11, 'projectcheck'), array_column($definitions, 'module'));
+        self::assertSame(array_fill(0, 11, 'projectcheck'), array_column($definitions, 'app'));
         self::assertContains('query', ProjectCheckToolCatalog::definition('projectcheck_search_projects')['inputSchema']['required']);
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'read'));
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'create'));
         self::assertArrayNotHasKey('hourly_rate', ProjectCheckToolCatalog::definition('projectcheck_create_own_time_entry')['inputSchema']['properties']);
+    }
+
+    public function testCreateProjectPlanIncludesBudgetValuesThatWillBeApplied(): void {
+        [$module] = $this->fixture();
+        $plan = $module->preview('projectcheck_create_project', [
+            'customerId' => 7, 'name' => 'Launch', 'totalBudget' => 2500, 'hourlyRate' => 125, 'costRateMode' => 'project',
+        ], 'alice');
+
+        $rendered = $module->renderPlan('projectcheck_create_project', $plan);
+
+        self::assertStringContainsString('2500', (string)$rendered);
+        self::assertStringContainsString('125', (string)$rendered);
+        self::assertStringContainsString('project', (string)$rendered);
+    }
+
+    public function testBudgetPlanRendersHourlyOnlyAndRateModeOnlyChanges(): void {
+        [$module] = $this->fixture();
+        foreach ([['hourlyRate' => 125], ['costRateMode' => 'employee']] as $change) {
+            $plan = $module->preview('projectcheck_update_project_budget', ['projectId' => 17] + $change, 'alice');
+            $rendered = $module->renderPlan('projectcheck_update_project_budget', $plan);
+            self::assertNotNull($rendered);
+            self::assertStringContainsString((string)reset($change), $rendered);
+        }
+    }
+
+    public function testCustomerSearchAndTeamHoursUseNativeVisibilityAndBoundedProjectFilters(): void {
+        [$module, $native] = $this->fixture();
+        $customers = $module->call('projectcheck_search_customers', ['query' => 'Acme', 'limit' => 1], 'alice')['structuredContent'];
+        $entries = $module->call('projectcheck_list_project_time_entries', [
+            'projectId' => 17, 'from' => '2026-01-01', 'to' => '2026-12-31', 'limit' => 10, 'offset' => 20,
+        ], 'alice')['structuredContent'];
+
+        self::assertSame([['id' => 7, 'name' => 'Acme']], $customers['items']);
+        self::assertSame(2, $native->customers->filters['limit']);
+        self::assertSame('Acme', $native->customers->filters['search']);
+        self::assertSame(0, $native->customers->filters['offset']);
+        self::assertTrue($customers['hasMore']);
+        self::assertSame(1, $customers['nextOffset']);
+        self::assertSame(17, $native->timeEntryMapper->filters['project_id']);
+        self::assertSame('2026-01-01', $native->timeEntryMapper->filters['date_from']);
+        self::assertSame(11, $native->timeEntryMapper->filters['limit']);
+        self::assertSame(20, $native->timeEntryMapper->filters['offset']);
+        self::assertSame('alice', $entries['items'][0]['userId']);
+        self::assertArrayNotHasKey('hourly_rate', $entries['items'][0]);
+    }
+
+    public function testCustomerCreationIsConfirmedAndReplayDoesNotDuplicate(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'projectcheck_create_customer';
+        $arguments = ['name' => 'New customer', 'email' => 'a@example.test'];
+        $plan = $module->preview($tool, $arguments, 'alice');
+        self::assertSame(0, $native->customers->creates);
+
+        $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        $replay = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+
+        self::assertSame(1, $native->customers->creates);
+        self::assertSame(7, $result['customer']['id']);
+        self::assertTrue($replay['operation']['replayed']);
+    }
+
+    public function testTeamHoursRequireNativeProjectVisibilityAndOneYearMaximum(): void {
+        [$module, $native] = $this->fixture();
+        $native->projects->canViewTeam = false;
+        try {
+            $module->call('projectcheck_list_project_time_entries', ['projectId' => 17, 'from' => '2026-01-01', 'to' => '2026-01-31'], 'alice');
+            self::fail('Users without team visibility must not read other users’ hours.');
+        } catch (ToolFailure $failure) {
+            self::assertSame(ToolFailure::FORBIDDEN, $failure->getMessage());
+        }
+        $native->projects->canViewTeam = true;
+        $this->expectException(\InvalidArgumentException::class);
+        $module->call('projectcheck_list_project_time_entries', ['projectId' => 17, 'from' => '2024-01-01', 'to' => '2026-01-01'], 'alice');
     }
 
     public function testForeignProjectCannotReadBudget(): void {
@@ -112,6 +191,26 @@ final class ProjectCheckModuleTest extends TestCase {
         self::assertSame(71, $replay['operation']['resource_refs']['time_entry_id']);
     }
 
+    public function testOwnTimeEntryCorrectionIsConfirmedAndUsesOnlyEditableFields(): void {
+        [$module, $native] = $this->fixture();
+        $tool = 'projectcheck_update_own_time_entry';
+        $arguments = ['timeEntryId' => 71, 'date' => '2026-12-02', 'hours' => 3.25, 'description' => 'Corrected'];
+        $plan = $module->preview($tool, $arguments, 'alice');
+
+        self::assertSame(['date' => '2026-12-02', 'hours' => 3.25, 'description' => 'Corrected'], $plan['after']);
+        self::assertSame(0, $native->timeEntries->updates);
+        $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+        $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+        $replay = $module->call($tool, $confirmed, 'alice')['structuredContent'];
+
+        self::assertSame(1, $native->timeEntries->updates);
+        self::assertSame('alice', $native->timeEntries->updateActor);
+        self::assertSame(['date' => '2026-12-02', 'hours' => 3.25, 'description' => 'Corrected'], $native->timeEntries->updatePayload);
+        self::assertSame(71, $result['timeEntry']['id']);
+        self::assertTrue($replay['operation']['replayed']);
+        self::assertSame(71, $replay['operation']['resource_refs']['time_entry_id']);
+    }
+
     public function testChangedProjectEligibilityIsDeniedBeforeAnyWrite(): void {
         [$module, $native] = $this->fixture();
         $tool = 'projectcheck_create_own_time_entry';
@@ -162,7 +261,11 @@ final class ProjectCheckModuleTest extends TestCase {
 
         $nativeFake = new ProjectCheckModuleTestServices($projectAccessible);
         $native = new ProjectCheckNativeServices($nativeFake->resolve(...));
-        $access = new ProjectCheckAccess($app, $users, $native);
+        $sessionUser = $this->createStub(IUser::class);
+        $sessionUser->method('getUID')->willReturn('alice');
+        $session = $this->createStub(IUserSession::class);
+        $session->method('getUser')->willReturn($sessionUser);
+        $access = new ProjectCheckAccess($app, $users, $native, $session);
         $reader = new ProjectCheckReader($access, $native);
 
         $database = new SqliteDatabase($this, [new Version002700Date20261107000000()]);
@@ -176,7 +279,13 @@ final class ProjectCheckModuleTest extends TestCase {
         $factories = [];
         foreach (ProjectCheckToolCatalog::classes() as $toolClass) {
             if ($toolClass === CreateOwnTimeEntry::class) {
-                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new ProjectCheckTimeEntries($access, $native));
+                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new ProjectCheckTimeEntries($access, $native, static function (): void {}));
+            } elseif ($toolClass === UpdateOwnTimeEntry::class) {
+                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new ProjectCheckTimeEntries($access, $native, static function (): void {}));
+            } elseif ($toolClass === \OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateCustomer::class) {
+                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new \OCA\Mcp\Modules\Check\ProjectCheck\Writing\ProjectCheckCustomers($access, $native));
+            } elseif ($toolClass === \OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateProjectBudget::class) {
+                $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new ProjectCheckProjects($access, $native, $db));
             } elseif (is_a($toolClass, WriteTool::class, true)) {
                 $factories[$toolClass::definition()->name] = static fn () => new $toolClass($localWrite, new ProjectCheckProjects($access, $native, $db));
             } else {
@@ -192,6 +301,8 @@ final class ProjectCheckModuleTestServices {
     public object $projects;
     public object $budget;
     public object $timeEntries;
+    public object $customers;
+    public object $timeEntryMapper;
     private object $access;
 
     public function __construct(bool $projectAccessible) {
@@ -201,7 +312,13 @@ final class ProjectCheckModuleTestServices {
         $this->projects = new class($projectAccessible) {
             public bool $canAddTime = true;
             public bool $projectAllowsTracking = true;
+            public bool $canViewTeam = true;
             public function __construct(private bool $accessible) {}
+            public function canUserCreateCustomer(string $uid): bool { return $uid === 'alice'; }
+            public function canUserCreateProject(string $uid): bool { return $uid === 'alice'; }
+            public function canUserEditProject(string $uid, int $projectId): bool { return $this->canUserAccessProject($uid, $projectId); }
+            public function canUserViewAllTimeEntries(string $uid): bool { return $uid === 'alice' && $this->canViewTeam; }
+            public function canUserSettleProject(string $uid, int $projectId): bool { return $this->canViewTeam && $uid === 'alice' && $projectId === 17; }
             public function canUserAccessProject(string $uid, int $projectId): bool { return $this->accessible && $projectId === 17; }
             public function canUserAddTimeEntryForProject(string $uid, int $projectId): bool { return $this->canAddTime && $this->canUserAccessProject($uid, $projectId); }
             public function getProject(int $projectId): ?ProjectCheckModuleProject {
@@ -228,8 +345,11 @@ final class ProjectCheckModuleTestServices {
         };
         $this->timeEntries = new class {
             public int $creates = 0;
+            public int $updates = 0;
             public ?string $actor = null;
             public array $payload = [];
+            public array $updatePayload = [];
+            public ?string $updateActor = null;
             public function validateTimeEntryDataDetailed(array $data): array { return ['errors' => [], 'errorCodes' => []]; }
             public function createTimeEntry(array $data, string $userId): ProjectCheckModuleTimeEntry {
                 $this->creates++;
@@ -237,8 +357,31 @@ final class ProjectCheckModuleTestServices {
                 $this->payload = $data;
                 return new ProjectCheckModuleTimeEntry();
             }
+            public function updateTimeEntry(int $id, array $data, string $userId): ProjectCheckModuleTimeEntry {
+                $this->updates++;
+                $this->updateActor = $userId;
+                $this->updatePayload = $data;
+                return new ProjectCheckModuleTimeEntry();
+            }
             public function getTimeEntry(int $id): ?ProjectCheckModuleTimeEntry { return $id === 71 ? new ProjectCheckModuleTimeEntry() : null; }
             public function getTimeEntriesByUser(string $userId): array { return [new ProjectCheckModuleTimeEntry()]; }
+        };
+        $this->customers = new class {
+            public int $creates = 0;
+            public function searchCustomersForUser(string $uid, string $query): array { return [new ProjectCheckModuleTestCustomer()]; }
+            public array $filters = [];
+            public function getCustomerListFiltersForUser(string $uid, array $filters): array { $this->filters = ['uid' => $uid] + $filters; return $filters; }
+            public function getCustomers(array $filters = []): array {
+                $this->filters = $filters;
+                return array_slice([new ProjectCheckModuleTestCustomer(), new ProjectCheckModuleOtherCustomer()], $filters['offset'] ?? 0, $filters['limit'] ?? 100);
+            }
+            public function canUserViewCustomer(string $uid, int $id): bool { return $uid === 'alice' && $id === 7; }
+            public function getCustomer(int $id): ?ProjectCheckModuleTestCustomer { return $id === 7 ? new ProjectCheckModuleTestCustomer() : null; }
+            public function createCustomer(array $data, string $uid): ProjectCheckModuleTestCustomer { $this->creates++; return new ProjectCheckModuleTestCustomer(); }
+        };
+        $this->timeEntryMapper = new class {
+            public array $filters = [];
+            public function findAll(array $filters = []): array { $this->filters = $filters; return [new ProjectCheckModuleTimeEntry()]; }
         };
     }
 
@@ -248,6 +391,8 @@ final class ProjectCheckModuleTestServices {
             'OCA\\ProjectCheck\\Service\\ProjectService' => $this->projects,
             'OCA\\ProjectCheck\\Service\\BudgetService' => $this->budget,
             'OCA\\ProjectCheck\\Service\\TimeEntryService' => $this->timeEntries,
+            'OCA\\ProjectCheck\\Db\\TimeEntryMapper' => $this->timeEntryMapper,
+            'OCA\\ProjectCheck\\Service\\CustomerService' => $this->customers,
             default => throw new \LogicException('Unexpected ProjectCheck service: ' . $class),
         };
     }
@@ -263,6 +408,19 @@ final class ProjectCheckModuleProject {
     public function getStartDate(): \DateTimeImmutable { return new \DateTimeImmutable('2026-01-01'); }
     public function getEndDate(): \DateTimeImmutable { return new \DateTimeImmutable('2026-12-31'); }
     public function allowsTimeTracking(): bool { return $this->allowsTracking; }
+    public function getTotalBudget(): float { return 0.0; }
+    public function getHourlyRate(): float { return 0.0; }
+    public function getCostRateMode(): string { return 'project'; }
+}
+
+final class ProjectCheckModuleTestCustomer {
+    public function getId(): int { return 7; }
+    public function getName(): string { return 'Acme'; }
+}
+
+final class ProjectCheckModuleOtherCustomer {
+    public function getId(): int { return 8; }
+    public function getName(): string { return 'Beta'; }
 }
 
 final class ProjectCheckModuleTimeEntry {

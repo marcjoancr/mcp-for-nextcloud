@@ -88,6 +88,12 @@ final class CheckRegistration {
 
         $context->registerService(ProjectCheck\Integration\ProjectCheckNativeServices::class,
             static fn (ContainerInterface $c) => new ProjectCheck\Integration\ProjectCheckNativeServices($c->get(...)));
+        $context->registerService(ProjectCheck\Writing\ProjectCheckTimeEntries::class,
+            static fn (ContainerInterface $c) => new ProjectCheck\Writing\ProjectCheckTimeEntries(
+                $c->get(ProjectCheck\Access\ProjectCheckAccess::class),
+                $c->get(ProjectCheck\Integration\ProjectCheckNativeServices::class),
+                $c->get(ProjectCheck\Integration\ProjectCheckTimeEntryLock::class)->acquire(...),
+            ));
         $context->registerService(ProjectCheck\ProjectCheckModule::class,
             static fn (ContainerInterface $c) => new ProjectCheck\ProjectCheckModule(
                 self::factories($c, ProjectCheck\ProjectCheckToolCatalog::classes()),
@@ -129,6 +135,12 @@ final class CheckRegistration {
                     return ['id' => (int)$workOrder['id'], 'label' => (string)$workOrder['number']];
                 },
             ));
+        $context->registerService(InventoryCheck\Tools\ListMovementHistory::class,
+            static fn (ContainerInterface $c) => new InventoryCheck\Tools\ListMovementHistory(
+                $c->get(InventoryCheck\Reading\InventoryCheckReader::class),
+                $c->get(InventoryCheck\Integration\InventoryCheckDestinationAccess::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
         $context->registerService(InventoryCheck\InventoryCheckModule::class,
             static fn (ContainerInterface $c) => new InventoryCheck\InventoryCheckModule(
                 self::factories($c, InventoryCheck\InventoryCheckToolCatalog::classes()),
@@ -142,6 +154,26 @@ final class CheckRegistration {
                 $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
                 $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
                 $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Debts\InternalDebtOperations::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Debts\InternalDebtOperations(
+                $c->get(BudgetCheck\Access\BudgetCheckDebtAccess::class),
+                $c->get(BudgetCheck\Debts\InternalDebtStore::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Receipts\BudgetCheckReceiptLinks::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Receipts\BudgetCheckReceiptLinks(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(BudgetCheck\Receipts\BudgetCheckReceiptStore::class),
+                $c->get(BudgetCheck\Receipts\BudgetCheckReceiptFiles::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Tools\ListTransactions::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Tools\ListTransactions(
+                $c->get(BudgetCheck\Reading\BudgetCheckReader::class),
+                $c->get(BudgetCheck\Receipts\BudgetCheckReceiptLinks::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
             ));
         $context->registerService(BudgetCheck\Tools\ReadProjectOperations::class,
             static fn (ContainerInterface $c) => new BudgetCheck\Tools\ReadProjectOperations(

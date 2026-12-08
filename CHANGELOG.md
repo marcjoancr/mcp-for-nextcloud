@@ -2,6 +2,12 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.18.0
+
+- Set up BudgetCheck workspaces, categories, members and recurring rules through MCP. Record internal debts and settlements, reverse a settlement with an audit trail, and link Nextcloud receipt files to transactions.
+- Search and create ProjectCheck customers, configure project budgets, view authorized team time, and correct your own entries before invoicing or payment.
+- Set up InventoryCheck items and locations, and list stock movements by item, location, period or authorized project.
+
 ## 2.17.1
 
 - Run all PHP tests from `composer test` in four separate processes with a 1 GiB limit each. Preserve explicit PHPUnit arguments.

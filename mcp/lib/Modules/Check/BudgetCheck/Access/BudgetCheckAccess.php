@@ -41,9 +41,10 @@ final class BudgetCheckAccess {
     }
 
     /** @return array<string, mixed> */
-    public function managerWorkspace(int $workspaceId, string $uid): array {
+    public function workspace(int $workspaceId, string $uid): array {
         $this->requireAppAccess($uid);
         try {
+            $this->native->access()->forgetPrivacyModeCache($workspaceId);
             $workspace = $this->native->workspaces()->getForUser($workspaceId, $uid);
         } catch (\Throwable $failure) {
             if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
@@ -51,6 +52,12 @@ final class BudgetCheckAccess {
             }
             throw $failure;
         }
+        return $workspace;
+    }
+
+    /** @return array<string, mixed> */
+    public function managerWorkspace(int $workspaceId, string $uid): array {
+        $workspace = $this->workspace($workspaceId, $uid);
         if (($workspace['role'] ?? null) !== 'manager') {
             throw new ToolFailure(ToolFailure::FORBIDDEN);
         }

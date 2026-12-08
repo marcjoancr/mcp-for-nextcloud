@@ -53,6 +53,46 @@ Para `forms_read_responses`, envía `id`, `limit` (50 por defecto, máximo 100) 
 
 `mcp_status` proporciona diagnósticos sin leer datos de usuario. La identidad del servidor en los metadatos de protocolo, herramientas, prompts y recursos informa de la versión instalada desde Nextcloud, en vez de copiar un número de versión del proyecto original.
 
+### Configuración inicial de la suite Check
+
+Asigna las herramientas a la cuenta y selecciónalas en su conexión. Cada app
+aplica además sus permisos nativos. Tras confirmar un alta, usa el ID que
+devuelve la herramienta para continuar el flujo.
+
+- **BudgetCheck.** Crea un espacio, lista sus categorías iniciales o crea una
+  nueva, y registra el primer ingreso o gasto. Los espacios de proyecto
+  requieren fechas de inicio y fin. Los gestores también pueden administrar
+  miembros y reglas de gastos recurrentes. Revisa el modo de contabilización
+  antes de confirmar una regla que deba registrar gastos automáticamente.
+- **ProjectCheck.** Busca al cliente o créalo, abre el proyecto con el ID del
+  cliente y registra horas con el ID del proyecto. Puedes fijar el presupuesto
+  y la tarifa al crear el proyecto o actualizarlos después. La consulta de
+  horas del equipo aplica los permisos nativos del proyecto.
+- **InventoryCheck.** Crea una ubicación y un artículo con el rol de oficina,
+  y usa ambos ID para registrar la primera entrada. Las salidas vinculadas a
+  un proyecto requieren también acceso a ese proyecto.
+
+Para adjuntar un justificante en BudgetCheck, usa los ID del espacio, del
+movimiento y del archivo de Nextcloud. Al listar los movimientos, activa
+`includeReceipts` para recuperar los justificantes que puedes abrir y saber
+si han cambiado desde que se enlazaron. El MCP guarda el enlace y aplica
+los permisos vigentes del archivo original.
+
+Los gestores de BudgetCheck pueden registrar deudas entre dos usuarios con
+acceso al espacio y anotar pagos parciales o totales ya realizados. Al
+rectificar una liquidación, el MCP conserva el pago original, registra quién
+lo rectificó, cuándo y por qué, y recalcula el saldo pendiente. Se puede
+anular una deuda sin pagos vigentes. Los importes se expresan en unidades
+menores de la moneda del espacio, como céntimos para EUR. El MCP conserva
+este historial por separado de los movimientos, exportaciones y totales
+de BudgetCheck.
+
+En ProjectCheck puedes corregir fecha, duración y descripción de tus horas
+antes de que se facturen o paguen. En InventoryCheck puedes filtrar el historial
+de movimientos por artículo, ubicación y marcas de tiempo Unix. El filtro por
+proyecto muestra las salidas vinculadas a ese proyecto y requiere seleccionar
+también la herramienta que permite consultar el proyecto en tu conexión.
+
 [Guías operativas](../guides/README.md).
 
 [English](../../en/reference/tools.md) · Español · [Català](../../ca/reference/tools.md) · [Português (Brasil)](../../pt-BR/reference/tools.md) · [Português (Portugal)](../../pt-PT/reference/tools.md)
