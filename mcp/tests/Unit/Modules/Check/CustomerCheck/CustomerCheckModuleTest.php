@@ -229,6 +229,17 @@ final class CustomerCheckModuleTest extends TestCase {
         self::assertFalse($denied->permits('alice'));
     }
 
+    public function testOnlyQualifiedNativeVersionsArePermitted(): void {
+        foreach (['1.6.193', '1.7.0'] as $version) {
+            [$supported] = $this->fixture($version);
+            self::assertTrue($supported->permits('alice'), 'Expected CustomerCheck ' . $version . ' to be supported.');
+        }
+        foreach (['1.6.194', '1.7.1'] as $version) {
+            [$unsupported] = $this->fixture($version);
+            self::assertFalse($unsupported->permits('alice'), 'Expected CustomerCheck ' . $version . ' to remain unsupported.');
+        }
+    }
+
     public function testForeignCompanyCannotBeReadOrUsedInAWritePreview(): void {
         [$module] = $this->fixture();
         foreach (['customercheck_read_company', 'customercheck_create_contact'] as $name) {

@@ -1,4 +1,7 @@
 {"translations": {
+    "Record an expense compensation of %s on %s for internal debt %s (ID %s).": "Registrar uma compensação de despesas de %s em %s para a dívida interna %s (ID %s).",
+    "Settlement concept %s.": "Descrição da liquidação %s.",
+    "ProjectCheck does not allow the status transition from %s to %s.": "O ProjectCheck não permite alterar o status de %s para %s.",
     "Reverse settlement %s of %s for internal debt %s (ID %s).": "Retificar a liquidação %s de %s referente à dívida interna %s (ID %s).",
     "Reversal reason %s.": "Motivo da retificação %s.",
     "Update your time entry (ID %s).": "Atualizar seu registro de horas (ID %s).",

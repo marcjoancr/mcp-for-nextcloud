@@ -1,6 +1,9 @@
 OC.L10N.register(
     "mcp",
     {
+    "Record an expense compensation of %s on %s for internal debt %s (ID %s).": "Registrar una compensación de gastos de %s el %s para la deuda interna %s (ID %s).",
+    "Settlement concept %s.": "Concepto de la liquidación %s.",
+    "ProjectCheck does not allow the status transition from %s to %s.": "ProjectCheck no permite cambiar el estado de %s a %s.",
     "Reverse settlement %s of %s for internal debt %s (ID %s).": "Rectificar la liquidación %s de %s de la deuda interna %s (ID %s).",
     "Reversal reason %s.": "Motivo de la rectificación %s.",
     "Update your time entry (ID %s).": "Actualizar tu registro de horas (ID %s).",

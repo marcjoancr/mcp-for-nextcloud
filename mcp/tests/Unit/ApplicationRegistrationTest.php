@@ -88,6 +88,9 @@ final class ApplicationRegistrationTest extends TestCase {
             $factories = (new \ReflectionProperty($module, 'factories'))->getValue($module);
             $companionTools = [
                 'defectcheck_submit_report', 'healthcheck_mute_alert_temporarily', 'worktimecheck_request_own_time_entry_correction',
+                'budgetcheck_attach_transaction_receipt', 'budgetcheck_list_internal_debts', 'budgetcheck_read_internal_debt',
+                'budgetcheck_record_internal_debt', 'budgetcheck_record_internal_settlement',
+                'budgetcheck_reverse_internal_settlement', 'budgetcheck_cancel_internal_debt',
             ];
             self::assertSame(array_column($module->definitions(), 'name'),
                 array_values(array_diff(array_keys($factories), $companionTools)));

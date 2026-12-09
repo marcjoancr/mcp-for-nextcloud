@@ -31,7 +31,7 @@ final class ListTransactions implements Tool {
             "List BudgetCheck transactions in an explicit date range of up to one year.",
             [
                 'workspaceId' => BudgetCheckQuery::workspaceId(),
-                'includeReceipts' => ['type' => 'boolean', 'description' => 'Include linked receipt files you can read. Requires a Files read grant.'],
+                'includeReceipts' => ['type' => 'boolean', 'description' => 'Include receipts visible in BudgetCheck and readable Files references. Requires a Files read grant.'],
                 'from' => ['type' => 'string', 'pattern' => '^\d{4}-\d{2}-\d{2}$'],
                 'to' => ['type' => 'string', 'pattern' => '^\d{4}-\d{2}-\d{2}$'],
             ] + BudgetCheckQuery::page(),

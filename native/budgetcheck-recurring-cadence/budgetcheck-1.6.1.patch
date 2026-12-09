@@ -1,0 +1,111 @@
+--- a/lib/Service/RecurringRuleService.php
++++ b/lib/Service/RecurringRuleService.php
+@@ -488,6 +488,10 @@
+ 			if ($row === null || (int)$row['workspace_id'] !== (int)$workspace['id']) {
+ 				throw new AccessDeniedException();
+ 			}
++			if (($options['bookOnly'] ?? false) && $this->postingModeForRow($row) !== self::POSTING_BOOK) {
++				$this->db->commit();
++				return $this->emptyDueResult($row);
++			}
+ 			if (!(bool)$row['is_active']) {
+ 				throw new \InvalidArgumentException('Rule is inactive.');
+ 			}
+@@ -659,30 +663,37 @@
+ 		array $workspace,
+ 		TransactionService $tx,
+ 		array $category,
++		bool $bookOnly = false,
+ 	): array {
+ 		$today = $this->workspaceTodayIso($workspace);
+ 		$row = $this->loadRow($ruleId);
+ 		if ($row === null || (int)$row['workspace_id'] !== (int)$workspace['id']) {
+ 			throw new AccessDeniedException();
+ 		}
+-		$next = (string)$row['next_due_date'];
+-		if ($next > $today) {
+-			return [
+-				'count' => 0,
+-				'skipped' => 0,
+-				'skippedClosed' => 0,
+-				'promoted' => 0,
+-				'asPlanned' => $this->postingModeForRow($row) === self::POSTING_PLAN,
+-				'transactionIds' => [],
+-				'nextDueDate' => $next,
+-			];
++		if ((string)$row['next_due_date'] > $today
++			|| ($bookOnly && $this->postingModeForRow($row) !== self::POSTING_BOOK)) {
++			return $this->emptyDueResult($row);
+ 		}
+ 		return $this->generate($ruleId, $userId, $workspace, $tx, $category, [
+ 			'through' => $today,
+ 			'dueCatchUp' => true,
++			'bookOnly' => $bookOnly,
+ 		]);
+ 	}
+ 
++	private function emptyDueResult(array $row): array
++	{
++		return [
++			'count' => 0,
++			'skipped' => 0,
++			'skippedClosed' => 0,
++			'promoted' => 0,
++			'asPlanned' => $this->postingModeForRow($row) === self::POSTING_PLAN,
++			'transactionIds' => [],
++			'nextDueDate' => (string)$row['next_due_date'],
++		];
++	}
++
+ 	/**
+ 	 * Catch up every active rule in a workspace whose next due is on or before today.
+ 	 *
+@@ -810,7 +821,7 @@
+ 					$summary['errors']++;
+ 					continue;
+ 				}
+-				$details = $this->generateDue($ruleId, $actor, $workspace, $tx, $category);
++				$details = $this->generateDue($ruleId, $actor, $workspace, $tx, $category, true);
+ 				$summary['rulesProcessed']++;
+ 				$summary['generated'] += (int)($details['count'] ?? 0);
+ 				$summary['skipped'] += (int)($details['skipped'] ?? 0);
+@@ -837,7 +848,7 @@
+ 	private function advanceForRow(array $row, ?array $schedule, \DateTimeImmutable $current): \DateTimeImmutable
+ 	{
+ 		if ($schedule === null) {
+-			return $this->advance($current, (string)$row['frequency'], (int)$row['interval_count']);
++			return $this->advance($current, (string)$row['frequency'], (int)$row['interval_count'], (int)substr((string)$row['start_date'], 8, 2));
+ 		}
+ 		$next = self::nextScheduleDateAfter($schedule, $current->format('Y-m-d'));
+ 		if ($next !== null) {
+@@ -1012,12 +1023,10 @@
+ 		return $defaultMinor;
+ 	}
+ 
+-	private function advance(\DateTimeImmutable $current, string $frequency, int $interval): \DateTimeImmutable
++	private function advance(\DateTimeImmutable $current, string $frequency, int $interval, int $anchorDay): \DateTimeImmutable
+ 	{
+-		// We compute the next date arithmetically and snap it to the same
+-		// day-of-month when possible to avoid drift across months with fewer days
+-		// (e.g. Jan 31 -> Feb 28). PHP's "+1 month" already does the right thing
+-		// for our purposes when start date is <= 28; we clamp manually for >=29.
++		// Clamp each occurrence against the start date's day, so a short month
++		// never becomes the anchor for subsequent periods.
+ 		$months = match ($frequency) {
+ 			self::FREQ_MONTHLY => $interval,
+ 			self::FREQ_QUARTERLY => $interval * 3,
+@@ -1027,13 +1036,12 @@
+ 		};
+ 		$year = (int)$current->format('Y');
+ 		$month = (int)$current->format('n');
+-		$day = (int)$current->format('j');
+ 		$totalMonths = ($year * 12) + ($month - 1) + $months;
+ 		$newYear = intdiv($totalMonths, 12);
+ 		$newMonth = ($totalMonths % 12) + 1;
+ 		$daysInNewMonth = (int)(new \DateTimeImmutable(sprintf('%04d-%02d-01', $newYear, $newMonth)))
+ 			->modify('last day of this month')->format('j');
+-		$newDay = min($day, $daysInNewMonth);
++		$newDay = min($anchorDay, $daysInNewMonth);
+ 		return new \DateTimeImmutable(sprintf('%04d-%02d-%02d', $newYear, $newMonth, $newDay));
+ 	}
+ 

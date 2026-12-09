@@ -2,6 +2,15 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.19.0
+
+- Move BudgetCheck internal debts and settlement history to the native companion. Qualify explicit payment and expense-compensation records and a verified legacy import.
+- Read native BudgetCheck attachments through MCP. Qualify an optional native Files-reference companion and add a resumable administrative import for legacy receipt links.
+- Qualify a native BudgetCheck patch for month-end recurrence anchors and book-only cron sweeps.
+- Preserve valid terminal ProjectCheck status changes on confirmation and explain disallowed transitions after native access checks.
+- Preserve successful InventoryCheck adjustment responses when the low-stock notification fails after commit.
+- Qualify CustomerCheck 1.7.0 for the existing tools alongside 1.6.193, using the same native and MCP access controls.
+
 ## 2.18.0
 
 - Set up BudgetCheck workspaces, categories, members and recurring rules through MCP. Record internal debts and settlements, reverse a settlement with an audit trail, and link Nextcloud receipt files to transactions.

@@ -24,7 +24,8 @@ final class RecordInternalSettlement implements WriteTool {
         return CheckToolDefinition::build(
             'budgetcheck', 'budgetcheck_record_internal_settlement', 'edit',
             'Record a partial or full payment that already took place. This does not initiate a payment or post a BudgetCheck transaction.',
-            InternalDebtSchema::TARGET + ['amountMinor' => InternalDebtSchema::AMOUNT, 'paidOn' => InternalDebtSchema::DATE],
+            InternalDebtSchema::TARGET + ['amountMinor' => InternalDebtSchema::AMOUNT, 'paidOn' => InternalDebtSchema::DATE,
+                'settlementType' => InternalDebtSchema::SETTLEMENT_TYPE, 'concept' => InternalDebtSchema::CONCEPT],
             ['workspaceId', 'debtId', 'amountMinor', 'paidOn'],
         );
     }

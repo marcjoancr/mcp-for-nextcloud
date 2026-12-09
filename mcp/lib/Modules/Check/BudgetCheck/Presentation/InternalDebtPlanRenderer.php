@@ -61,13 +61,20 @@ final class InternalDebtPlanRenderer {
             return null;
         }
         $money = static fn (int $minor): string => self::amount($before['currency'], $before['currencyDecimals'], $minor);
-        return [
-            Translator::t('Record a payment of %s made on %s for internal debt %s (ID %s).', [
-                $money($after['amountMinor']), PlanText::inline($after['paidOn']), PlanText::quoted($before['title']),
-                PlanText::inline((string)$before['id']),
-            ]),
-            Translator::t('Outstanding balance %s → %s.', [$money($before['outstandingMinor']), $money($after['outstandingMinor'])]),
+        $amount = $money($after['amountMinor']);
+        $date = PlanText::inline($after['paidOn']);
+        $title = PlanText::quoted($before['title']);
+        $id = PlanText::inline((string)$before['id']);
+        $compensation = ($after['settlementType'] ?? 'payment') === 'expense_compensation';
+        $lines = [$compensation
+            ? Translator::t('Record an expense compensation of %s on %s for internal debt %s (ID %s).', [$amount, $date, $title, $id])
+            : Translator::t('Record a payment of %s made on %s for internal debt %s (ID %s).', [$amount, $date, $title, $id]),
         ];
+        if (isset($after['concept'])) {
+            $lines[] = Translator::t('Settlement concept %s.', [PlanText::quoted($after['concept'])]);
+        }
+        $lines[] = Translator::t('Outstanding balance %s → %s.', [$money($before['outstandingMinor']), $money($after['outstandingMinor'])]);
+        return $lines;
     }
 
     private function cancellation(array $before, array $after): ?array {

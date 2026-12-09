@@ -188,3 +188,9 @@ path = ["native/arbeitszeitcheck-corrections/arbeitszeitcheck-1.13.1.patch"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 MCP for Nextcloud contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = ["native/budgetcheck-receipt-references/budgetcheck-1.6.1.patch", "native/budgetcheck-recurring-cadence/budgetcheck-1.6.1.patch", "native/budgetcheck-internal-debts/budgetcheck-1.6.1.patch"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2026 Software by Design GbR", "2026 MCP for Nextcloud contributors"]
+SPDX-License-Identifier = "AGPL-3.0-or-later"

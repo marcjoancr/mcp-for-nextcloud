@@ -58,7 +58,7 @@ final class AdjustStock implements WriteTool {
         if (($result['operation']['state'] ?? null) === 'succeeded' && empty($result['operation']['replayed'])) {
             $itemId = $result['itemId'] ?? ($result['operation']['resource_refs']['item_id'] ?? null);
             if (is_int($itemId) && $itemId > 0) {
-                $this->native->movements()->notifyLowStockAfterChange($itemId);
+                try { $this->native->movements()->notifyLowStockAfterChange($itemId); } catch (\Throwable) {}
             }
         }
         return ToolResult::json($result) + ['structuredContent' => $result];

@@ -13,6 +13,7 @@ use Closure;
 final class BudgetCheckNativeServices {
     public const APP = 'budgetcheck';
     public const VERSION = '1.6.1';
+    public const COMPANION_VERSION = '1.6.1.1';
 
     /** @param Closure(string):object $resolve */
     public function __construct(private Closure $resolve) {}
@@ -27,6 +28,34 @@ final class BudgetCheckNativeServices {
 
     public function transactions(): object {
         return ($this->resolve)('OCA\\BudgetCheck\\Service\\TransactionService');
+    }
+
+    public function attachments(): object {
+        return ($this->resolve)('OCA\\BudgetCheck\\Service\\TransactionAttachmentService');
+    }
+
+    public function debts(): object {
+        return ($this->resolve)('OCA\\BudgetCheck\\Service\\InternalDebtService');
+    }
+
+    public function supportsInternalDebts(): bool {
+        try {
+            $service = $this->debts();
+            return method_exists($service, 'supportsInternalDebts')
+                && $service->supportsInternalDebts() === true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    public function supportsFileReferences(): bool {
+        try {
+            $service = $this->attachments();
+            return method_exists($service, 'supportsFileReferences')
+                && $service->supportsFileReferences() === true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     public function summaries(): object {

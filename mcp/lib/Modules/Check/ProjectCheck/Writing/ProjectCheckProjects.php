@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace OCA\Mcp\Modules\Check\ProjectCheck\Writing;
 
+use OCA\Mcp\L10n\Translator;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
 use OCA\Mcp\Modules\Check\ProjectCheck\Access\ProjectCheckAccess;
 use OCA\Mcp\Modules\Check\ProjectCheck\Integration\ProjectCheckNativeServices;
@@ -63,7 +64,12 @@ final class ProjectCheckProjects {
         }
         $status = trim($arguments['status']);
         $allowed = $this->native->projects()->getAllowedStatusTargets((string)$project->getStatus());
-        if (!in_array($status, $allowed, true)) { throw new ToolFailure(ToolFailure::FORBIDDEN); }
+        if (!in_array($status, $allowed, true)) {
+            throw new ToolFailure(Translator::t(
+                'ProjectCheck does not allow the status transition from %s to %s.',
+                [(string)$project->getStatus(), $status],
+            ));
+        }
         return ['target' => ['id' => (int)$project->getId(), 'name' => (string)$project->getName()], 'before' => ['status' => (string)$project->getStatus()], 'after' => ['status' => $status]];
     }
 
@@ -73,8 +79,16 @@ final class ProjectCheckProjects {
     }
 
     public function statusAuthorize(array $arguments, string $uid, array $refs): void {
-        $id = $refs['projectcheck_project_id'] ?? $arguments['projectId'];
-        $this->access->requireStatusChanger($uid, $id);
+        if ($refs === []) {
+            $this->access->requireStatusChanger($uid, $arguments['projectId']);
+            return;
+        }
+
+        $id = $refs['projectcheck_project_id'] ?? null;
+        if (!is_int($id) || $id !== $arguments['projectId']) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        $this->access->requireStatusReceiptAuthorizer($uid, $id);
     }
 
     public function references(array $result): array {

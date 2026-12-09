@@ -230,6 +230,8 @@ final class ToolRegistryTest extends TestCase {
                     array_values(\OCA\Mcp\Modules\People\PeopleToolCatalog::definitions(circlesAvailable: true)),
                 \OCA\Mcp\Modules\Calendar\CalendarModule::class =>
                     array_values(\OCA\Mcp\Modules\Calendar\CalendarToolCatalog::definitions()),
+                \OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckModule::class =>
+                    array_values(\OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckToolCatalog::definitions()),
                 default => (new \ReflectionClass($class))->newInstanceWithoutConstructor()->definitions(),
             };
             $module = new class($definitions) implements ToolModule {

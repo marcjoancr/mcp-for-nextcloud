@@ -49,8 +49,87 @@ final class ProjectCheckProjectsTest extends TestCase {
         self::assertSame(['status' => 'Active'], $plan['before']);
         self::assertSame(['status' => 'Completed'], $plan['after']);
 
+        try {
+            $projects->statusSnapshot(['projectId' => 17, 'status' => 'Unknown'], 'alice', false);
+            self::fail('A disallowed transition must be rejected before confirmation.');
+        } catch (ToolFailure $failure) {
+            self::assertSame('ProjectCheck does not allow the status transition from Active to Unknown.', $failure->getMessage());
+        }
+    }
+
+    public function testStatusSnapshotCoversNativeStatusTransitionMatrix(): void {
+        [$projects, $native] = $this->build('alice');
+        $transitions = [
+            'Active' => ['On Hold', 'Completed', 'Cancelled', 'Archived'],
+            'On Hold' => ['Active', 'Completed', 'Cancelled', 'Archived'],
+            'Archived' => ['Active', 'On Hold'],
+            'Completed' => [],
+            'Cancelled' => [],
+        ];
+
+        foreach ($transitions as $from => $targets) {
+            $native->projects->status = $from;
+            foreach (['Active', 'On Hold', 'Completed', 'Cancelled', 'Archived'] as $to) {
+                if ($from === 'Completed' || $from === 'Cancelled') {
+                    try {
+                        $projects->statusSnapshot(['projectId' => 17, 'status' => $to], 'alice', false);
+                        self::fail("A {$from} project must not permit status changes.");
+                    } catch (ToolFailure $failure) {
+                        self::assertSame(ToolFailure::FORBIDDEN, $failure->getMessage());
+                    }
+                    continue;
+                }
+
+                try {
+                    $plan = $projects->statusSnapshot(['projectId' => 17, 'status' => $to], 'alice', false);
+                    self::assertContains($to, $targets, "Unexpected transition {$from} → {$to} accepted.");
+                    self::assertSame(['status' => $from], $plan['before']);
+                } catch (ToolFailure $failure) {
+                    self::assertNotContains($to, $targets, "Allowed transition {$from} → {$to} rejected.");
+                    self::assertSame("ProjectCheck does not allow the status transition from {$from} to {$to}.", $failure->getMessage());
+                }
+            }
+        }
+    }
+
+    public function testStatusSnapshotUsesNativeRolePermissionAndDoesNotGrantItToTeamRoles(): void {
+        foreach (['manager', 'reader'] as $uid) {
+            [$projects] = $this->build($uid);
+            try {
+                $projects->statusSnapshot(['projectId' => 17, 'status' => 'Completed'], $uid, false);
+                self::fail("A {$uid} team role must not gain native project status rights.");
+            } catch (ToolFailure $failure) {
+                self::assertSame(ToolFailure::FORBIDDEN, $failure->getMessage());
+            }
+        }
+    }
+
+    public function testStatusSnapshotHidesProjectsOutsideTheUsersAccessScope(): void {
+        [$projects] = $this->build('outsider');
+
         $this->expectException(ToolFailure::class);
-        $projects->statusSnapshot(['projectId' => 17, 'status' => 'Cancelled'], 'alice', false);
+        $this->expectExceptionMessage(ToolFailure::NOT_FOUND);
+        $projects->statusSnapshot(['projectId' => 17, 'status' => 'Completed'], 'outsider', false);
+    }
+
+    public function testStatusAuthorizationRechecksVisibilityAfterMovingToFinalState(): void {
+        [$projects, $native] = $this->build('alice');
+        $arguments = ['projectId' => 17, 'status' => 'Completed'];
+
+        self::assertTrue($native->projects->canUserChangeProjectStatus('alice', 17));
+        $projects->statusAuthorize($arguments, 'alice', []);
+        $native->projects->status = 'Completed';
+        self::assertFalse($native->projects->canUserChangeProjectStatus('alice', 17));
+
+        $projects->statusAuthorize($arguments, 'alice', ['projectcheck_project_id' => 17]);
+    }
+
+    public function testStatusAuthorizationRejectsAReceiptForAnotherProject(): void {
+        [$projects] = $this->build('alice');
+
+        $this->expectException(ToolFailure::class);
+        $this->expectExceptionMessage(ToolFailure::NOT_FOUND);
+        $projects->statusAuthorize(['projectId' => 17, 'status' => 'Completed'], 'alice', ['projectcheck_project_id' => 18]);
     }
 
     public function testConfirmedStatusSnapshotLocksAndRereadsTheNativeRow(): void {
@@ -93,12 +172,22 @@ final class ProjectCheckProjectsTestServices {
     public function __construct() {
         $this->projects = new class {
             public int $creates = 0;
-            public function canUseApp(string $uid): bool { return $uid === 'alice'; }
+            public string $status = 'Active';
+            public function canUseApp(string $uid): bool { return in_array($uid, ['alice', 'manager', 'reader', 'outsider'], true); }
             public function canUserCreateProject(string $uid): bool { return $uid === 'alice'; }
-            public function canUserAccessProject(string $uid, int $id): bool { return $uid === 'alice' && $id === 17; }
-            public function canUserChangeProjectStatus(string $uid, int $id): bool { return $uid === 'alice' && $id === 17; }
-            public function getAllowedStatusTargets(string $status): array { return $status === 'Active' ? ['On Hold', 'Completed'] : []; }
-            public function getProject(int $id): ?object { return $id === 17 ? new ProjectCheckProjectsTestProject() : null; }
+            public function canUserAccessProject(string $uid, int $id): bool { return in_array($uid, ['alice', 'manager', 'reader'], true) && $id === 17; }
+            public function canUserDeleteProject(string $uid, int $id): bool { return $uid === 'alice' && $id === 17; }
+            public function canUserChangeProjectStatus(string $uid, int $id): bool { return $uid === 'alice' && $id === 17 && !in_array($this->status, ['Completed', 'Cancelled'], true); }
+            public function getAllowedStatusTargets(string $status): array {
+                return [
+                    'Active' => ['On Hold', 'Completed', 'Cancelled', 'Archived'],
+                    'On Hold' => ['Active', 'Completed', 'Cancelled', 'Archived'],
+                    'Archived' => ['Active', 'On Hold'],
+                    'Completed' => [],
+                    'Cancelled' => [],
+                ][$status] ?? [];
+            }
+            public function getProject(int $id): ?object { return $id === 17 ? new ProjectCheckProjectsTestProject($this->status) : null; }
             public function createProject(array $data): object { $this->creates++; return new ProjectCheckProjectsTestProject(); }
         };
         $this->customers = new class {
@@ -123,8 +212,9 @@ final class ProjectCheckProjectsTestCustomer {
 }
 
 final class ProjectCheckProjectsTestProject {
+    public function __construct(private string $status = 'Active') {}
     public function getId(): int { return 17; }
     public function getName(): string { return 'Build'; }
-    public function getStatus(): string { return 'Active'; }
+    public function getStatus(): string { return $this->status; }
     public function getProjectType(): string { return 'client'; }
 }
