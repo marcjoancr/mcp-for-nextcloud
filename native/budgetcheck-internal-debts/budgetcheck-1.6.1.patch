@@ -1,0 +1,1312 @@
+diff -ruN a/appinfo/routes.php b/appinfo/routes.php
+--- a/appinfo/routes.php	2026-11-27 08:24:38.000000000 +0100
++++ b/appinfo/routes.php	2026-12-09 09:57:25.218111115 +0100
+@@ -9,6 +9,7 @@
+ 		['name' => 'page#index',        'url' => '/',             'verb' => 'GET'],
+ 		['name' => 'page#dashboard',    'url' => '/dashboard',    'verb' => 'GET'],
+ 		['name' => 'page#transactions', 'url' => '/transactions', 'verb' => 'GET'],
++		['name' => 'page#debts', 'url' => '/debts', 'verb' => 'GET'],
+ 		['name' => 'page#import',       'url' => '/import',       'verb' => 'GET'],
+ 		['name' => 'page#budgets',      'url' => '/budgets',      'verb' => 'GET'],
+ 		['name' => 'page#monthly',      'url' => '/monthly',      'verb' => 'GET'],
+@@ -61,6 +62,14 @@
+ 		['name' => 'api#updateCategory',     'url' => '/api/categories/{id}',              'verb' => 'PUT', 'requirements' => ['id' => '\\d+']],
+ 		['name' => 'api#deactivateCategory', 'url' => '/api/categories/{id}/deactivate',   'verb' => 'POST', 'requirements' => ['id' => '\\d+']],
+ 
++		// Native internal debts (separate from income/expense transactions).
++		['name' => 'internal_debt_api#list', 'url' => '/api/internal-debts', 'verb' => 'GET'],
++		['name' => 'internal_debt_api#create', 'url' => '/api/internal-debts', 'verb' => 'POST'],
++		['name' => 'internal_debt_api#read', 'url' => '/api/internal-debts/{workspaceId}/{debtId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
++		['name' => 'internal_debt_api#settle', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/settlements', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
++		['name' => 'internal_debt_api#reverse', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/settlements/{settlementId}/reverse', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+', 'settlementId' => '\\d+']],
++		['name' => 'internal_debt_api#cancel', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/cancel', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
++
+ 		// Transactions
+ 		['name' => 'api#listTransactions',   'url' => '/api/transactions',                 'verb' => 'GET'],
+ 		['name' => 'api#createTransaction',  'url' => '/api/transactions',                 'verb' => 'POST'],
+diff -ruN a/js/internal-debts.js b/js/internal-debts.js
+--- a/js/internal-debts.js	1970-01-01 01:00:00.000000000 +0100
++++ b/js/internal-debts.js	2026-12-09 10:27:38.222940004 +0100
+@@ -0,0 +1,179 @@
++(function () {
++	'use strict';
++
++	const root = document.querySelector('[data-bc-debts]');
++	if (!root) return;
++
++	const workspaceId = Number(root.dataset.workspaceId);
++	const currency = root.dataset.currency || 'EUR';
++	const decimals = Number(root.dataset.decimals || 2);
++	const base = root.dataset.apiBase;
++	const status = root.querySelector('[data-bc-debts-status]');
++	const rows = root.querySelector('[data-bc-debts-rows]');
++	const token = (window.OC && OC.requestToken) || '';
++
++	function url(path, params) {
++		const u = new URL(path, window.location.origin);
++		if (params) Object.entries(params).forEach(([key, value]) => u.searchParams.set(key, String(value)));
++		return u.toString();
++	}
++	async function request(path, options) {
++		const response = await fetch(url(path), Object.assign({ credentials: 'same-origin' }, options || {}));
++		let data = {};
++		try { data = await response.json(); } catch (_) { /* report the HTTP status below */ }
++		if (!response.ok) throw new Error(data.message || data.error || ('Request failed (' + response.status + ')'));
++		return data;
++	}
++	function escape(value) { return String(value == null ? '' : value); }
++	function element(tag, value, className) {
++		const node = document.createElement(tag);
++		if (className) node.className = className;
++		if (value !== undefined) node.textContent = escape(value);
++		return node;
++	}
++	function money(minor) {
++		const unit = 10n ** BigInt(decimals);
++		const raw = BigInt(minor || 0);
++		const sign = raw < 0 ? '-' : '';
++		const abs = raw < 0 ? -raw : raw;
++		const major = abs / unit;
++		const fraction = decimals ? '.' + String(abs % unit).padStart(decimals, '0') : '';
++		return sign + major.toString() + fraction + ' ' + currency;
++	}
++	function toMinor(value) {
++		const text = String(value).trim();
++		if (!/^\d+(?:\.\d+)?$/.test(text)) throw new Error('Enter a valid amount.');
++		const [whole, fraction = ''] = text.split('.');
++		if (fraction.length > decimals) throw new Error('Amount has too many decimal places.');
++		return Number(BigInt(whole) * (10n ** BigInt(decimals)) + BigInt((fraction + '0'.repeat(decimals)).slice(0, decimals) || '0'));
++	}
++	function addCell(row, value, className) { row.appendChild(element('td', value, className)); }
++	function mutationOptions(data) {
++		return { method: 'POST', headers: { 'Content-Type': 'application/json', requesttoken: token }, body: JSON.stringify(data) };
++	}
++	function field(labelText, name, type, step) {
++		const label = element('label', undefined, 'bc-field');
++		label.appendChild(element('span', labelText, 'bc-field__label'));
++		const input = element('input', undefined, 'bc-input');
++		input.name = name;
++		input.type = type;
++		if (step) input.step = step;
++		if (type === 'number') input.min = decimals === 0 ? '1' : '0.01';
++		input.required = true;
++		label.appendChild(input);
++		return label;
++	}
++	function message(text, isError) {
++		status.textContent = text;
++		status.classList.toggle('bc-callout--error', Boolean(isError));
++		status.classList.toggle('bc-callout--info', !isError);
++	}
++	async function load() {
++		message('Loading internal debts…', false);
++		try {
++			const data = await request(base, { method: 'GET', credentials: 'same-origin' });
++			rows.replaceChildren();
++			if (!data.items || data.items.length === 0) {
++				const tr = element('tr');
++				const td = element('td', 'No internal debts have been recorded yet.');
++				td.colSpan = 9;
++				tr.appendChild(td); rows.appendChild(tr);
++			} else {
++				for (const debt of data.items) await renderDebt(debt);
++			}
++			message(data.items.length + ' internal debt(s). No settlement is posted to the transaction ledger.', false);
++		} catch (error) {
++			message(error.message, true);
++		}
++	}
++	async function renderDebt(debt) {
++		const tr = element('tr');
++		addCell(tr, debt.title);
++		addCell(tr, debt.debtorName + ' (' + debt.debtorId + ')');
++		addCell(tr, debt.creditorName + ' (' + debt.creditorId + ')');
++		addCell(tr, debt.incurredOn);
++		addCell(tr, money(debt.amountMinor), 'bc-table__col--num');
++		addCell(tr, money(debt.settledMinor), 'bc-table__col--num');
++		addCell(tr, money(debt.outstandingMinor), 'bc-table__col--num');
++		addCell(tr, debt.status);
++		const history = element('td');
++		const details = element('details');
++		const summary = element('summary', 'View history');
++		details.appendChild(summary);
++		const panel = element('div');
++		try {
++			const item = await request(base + '/' + workspaceId + '/' + debt.id);
++			const list = element('ul');
++			for (const settlement of item.settlements || []) {
++				const li = element('li', settlement.paidOn + ': ' + money(settlement.amountMinor) + (settlement.reversal ? ' — reversed: ' + settlement.reversal.reason : ''));
++				list.appendChild(li);
++			}
++			if (!item.settlements || item.settlements.length === 0) list.appendChild(element('li', 'No settlements recorded.'));
++			panel.appendChild(list);
++			if (debt.status === 'open' && window.BudgetCheckCanManageDebt) {
++				const settle = document.createElement('form'); settle.className = 'bc-form-grid';
++				settle.appendChild(field('Settlement amount (' + currency + ')', 'amount', 'number', decimals === 0 ? '1' : '0.' + '0'.repeat(decimals - 1) + '1'));
++				settle.appendChild(field('Paid on', 'paidOn', 'date'));
++				const kind = document.createElement('select'); kind.name = 'settlementType'; kind.className = 'bc-input';
++				for (const [value, label] of [['payment', 'Payment already made'], ['expense_compensation', 'Expense paid on behalf']]) {
++					const option = document.createElement('option'); option.value = value; option.textContent = label; kind.appendChild(option);
++				}
++				settle.appendChild(kind);
++				const concept = field('Expense concept', 'concept', 'text'); concept.required = false; concept.hidden = true;
++				kind.addEventListener('change', () => { concept.hidden = kind.value !== 'expense_compensation'; concept.required = !concept.hidden; });
++				settle.appendChild(concept);
++				const settleButton = element('button', 'Record settlement', 'button');
++				settleButton.type = 'submit';
++				settle.appendChild(settleButton);
++				settle.addEventListener('submit', async (event) => {
++					event.preventDefault();
++					const compensation = settle.elements.settlementType.value === 'expense_compensation';
++					if (!window.confirm(compensation ? 'Record this expense compensation? No BudgetCheck transaction will be created.' : 'Record this payment already made? No BudgetCheck transaction will be created.')) return;
++					try { await request(base + '/' + workspaceId + '/' + debt.id + '/settlements', mutationOptions({ amountMinor: toMinor(settle.elements.amount.value), paidOn: settle.elements.paidOn.value, settlementType: settle.elements.settlementType.value, concept: settle.elements.concept.value || null })); await load(); }
++					catch (error) { message(error.message, true); }
++				});
++				panel.appendChild(settle);
++			}
++			if (window.BudgetCheckCanManageDebt) {
++				for (const settlement of item.settlements || []) {
++					if (settlement.reversal) continue;
++					const reverse = element('button', 'Reverse settlement ' + settlement.id, 'button');
++					reverse.type = 'button';
++					reverse.addEventListener('click', async () => {
++						const reason = window.prompt('Why is this settlement being reversed?');
++						if (!reason || !window.confirm('Reverse settlement ' + settlement.id + '?')) return;
++						try { await request(base + '/' + workspaceId + '/' + debt.id + '/settlements/' + settlement.id + '/reverse', mutationOptions({ reason })); await load(); }
++						catch (error) { message(error.message, true); }
++					});
++					panel.appendChild(reverse);
++				}
++				if (debt.settledMinor === 0 && debt.status === 'open') {
++					const cancel = element('button', 'Cancel debt', 'button');
++					cancel.type = 'button';
++					cancel.addEventListener('click', async () => {
++						const reason = window.prompt('Why is this debt being cancelled?');
++						if (!reason || !window.confirm('Cancel this debt? Its history will remain visible.')) return;
++						try { await request(base + '/' + workspaceId + '/' + debt.id + '/cancel', mutationOptions({ reason })); await load(); }
++						catch (error) { message(error.message, true); }
++					});
++					panel.appendChild(cancel);
++				}
++			}
++		} catch (error) { panel.appendChild(element('p', error.message)); }
++		details.appendChild(panel); history.appendChild(details); tr.appendChild(history); rows.appendChild(tr);
++	}
++
++	const create = root.querySelector('[data-bc-debt-create]');
++	if (create) create.addEventListener('submit', async (event) => {
++		event.preventDefault();
++		const data = Object.fromEntries(new FormData(create).entries());
++		try {
++			data.amountMinor = toMinor(data.amount); delete data.amount;
++			if (!window.confirm('Record this member obligation without creating an income or expense transaction?')) return;
++			await request(base + '?workspaceId=' + workspaceId, mutationOptions(data));
++			create.reset(); await load();
++		} catch (error) { message(error.message, true); }
++	});
++	window.BudgetCheckCanManageDebt = root.dataset.canManage === '1';
++	load();
++})();
+diff -ruN a/lib/AppInfo/Application.php b/lib/AppInfo/Application.php
+--- a/lib/AppInfo/Application.php	2026-12-01 09:28:54.000000000 +0100
++++ b/lib/AppInfo/Application.php	2026-12-09 10:30:50.453975369 +0100
+@@ -29,6 +29,7 @@
+ use OCA\BudgetCheck\Service\CategoryService;
+ use OCA\BudgetCheck\Service\HouseholdYearlyExportService;
+ use OCA\BudgetCheck\Service\ImportPreferencesService;
++use OCA\BudgetCheck\Service\InternalDebtService;
+ use OCA\BudgetCheck\Service\SummaryViewPreferencesService;
+ use OCA\BudgetCheck\Service\LocaleFormatService;
+ use OCA\BudgetCheck\Service\CurrencyCatalog;
+@@ -176,6 +177,16 @@
+ 		});
+ 
+ 		// --- Domain services ------------------------------------------------
++		$context->registerService(InternalDebtService::class, function ($c): InternalDebtService {
++			return new InternalDebtService(
++				$c->query(\OCP\IDBConnection::class),
++				$c->query(AccessControlService::class),
++				$c->query(AuditLogService::class),
++				$c->query(\OCP\IUserManager::class),
++				$c->query(WorkspaceService::class),
++			);
++		});
++
+ 		$context->registerService(WorkspaceService::class, function ($c): WorkspaceService {
+ 			return new WorkspaceService(
+ 				$c->query(\OCP\IDBConnection::class),
+diff -ruN a/lib/Controller/InternalDebtApiController.php b/lib/Controller/InternalDebtApiController.php
+--- a/lib/Controller/InternalDebtApiController.php	1970-01-01 01:00:00.000000000 +0100
++++ b/lib/Controller/InternalDebtApiController.php	2026-12-09 10:34:12.513606784 +0100
+@@ -0,0 +1,93 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Service\InternalDebtService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IRequest;
++
++/** Authenticated native API for the non-ledger internal debt domain. */
++class InternalDebtApiController extends Controller
++{
++    public function __construct(
++        string $appName,
++        IRequest $request,
++        private readonly InternalDebtService $debts,
++        private readonly \OCA\BudgetCheck\Service\AccessControlService $access,
++    ) {
++        parent::__construct($appName, $request);
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function list(int $workspaceId): JSONResponse
++    {
++        return new JSONResponse($this->debts->listForWorkspace(
++            $workspaceId,
++            $this->access->currentUserId(),
++            $this->request->getParam('status'),
++            max(0, (int)$this->request->getParam('afterId', 0)),
++            min(100, max(1, (int)$this->request->getParam('limit', 30))),
++        ));
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function read(int $workspaceId, int $debtId): JSONResponse
++    {
++        return new JSONResponse($this->debts->readForWorkspace(
++            $workspaceId,
++            $debtId,
++            $this->access->currentUserId(),
++            max(0, (int)$this->request->getParam('afterId', 0)),
++            min(100, max(1, (int)$this->request->getParam('limit', 30))),
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function create(int $workspaceId): JSONResponse
++    {
++        $params = $this->request->getParams();
++        return new JSONResponse(['debt' => $this->debts->createForWorkspace($workspaceId, $this->access->currentUserId(), [
++            'title' => (string)($params['title'] ?? ''),
++            'debtorId' => (string)($params['debtorId'] ?? ''),
++            'creditorId' => (string)($params['creditorId'] ?? ''),
++            'amountMinor' => (int)($params['amountMinor'] ?? 0),
++            'incurredOn' => (string)($params['incurredOn'] ?? ''),
++        ])], 201);
++    }
++
++    #[NoAdminRequired]
++    public function settle(int $workspaceId, int $debtId): JSONResponse
++    {
++        $params = $this->request->getParams();
++        return new JSONResponse($this->debts->settleForWorkspace(
++            $workspaceId, $debtId, $this->access->currentUserId(),
++            (int)($params['amountMinor'] ?? 0), (string)($params['paidOn'] ?? ''),
++            (string)($params['settlementType'] ?? 'payment'), isset($params['concept']) ? (string)$params['concept'] : null,
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function reverse(int $workspaceId, int $debtId, int $settlementId): JSONResponse
++    {
++        $params = $this->request->getParams();
++        return new JSONResponse($this->debts->reverseSettlementForWorkspace(
++            $workspaceId, $debtId, $settlementId, $this->access->currentUserId(), (string)($params['reason'] ?? ''),
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function cancel(int $workspaceId, int $debtId): JSONResponse
++    {
++        $params = $this->request->getParams();
++        return new JSONResponse(['debt' => $this->debts->cancelForWorkspace(
++            $workspaceId, $debtId, $this->access->currentUserId(), (string)($params['reason'] ?? ''),
++        )]);
++    }
++}
+diff -ruN a/lib/Controller/PageController.php b/lib/Controller/PageController.php
+--- a/lib/Controller/PageController.php	2026-11-26 19:16:01.000000000 +0100
++++ b/lib/Controller/PageController.php	2026-12-09 10:33:20.266596744 +0100
+@@ -79,6 +79,20 @@
+ 
+ 	#[NoAdminRequired]
+ 	#[NoCSRFRequired]
++	public function debts(): TemplateResponse
++	{
++		$ctx = $this->resolveWorkspace();
++		return $this->page('debts', $this->l10n->t('Internal debts'),
++			$ctx['workspace'] === null
++				? $this->l10n->t('Pick a workspace to review member debts and settlements.')
++				: $this->l10n->t('Track member obligations and repayments separately from the transaction ledger.'),
++			$ctx,
++			'internal-debts'
++		);
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
+ 	public function transactions(): TemplateResponse
+ 	{
+ 		$ctx = $this->resolveWorkspace();
+@@ -511,6 +525,8 @@
+ 			'urls' => [
+ 				'dashboard'    => $this->urlGenerator->linkToRoute('budgetcheck.page.dashboard'),
+ 				'transactions' => $this->urlGenerator->linkToRoute('budgetcheck.page.transactions'),
++				'internalDebtApi' => $this->urlGenerator->linkToRoute('budgetcheck.internal_debt_api.list'),
++				'debts' => $this->urlGenerator->linkToRoute('budgetcheck.page.debts', $wsQuery),
+ 				'import'       => $this->urlGenerator->linkToRoute('budgetcheck.page.import'),
+ 				'budgets'      => $this->urlGenerator->linkToRoute('budgetcheck.page.budgets'),
+ 				'monthly'      => $this->urlGenerator->linkToRoute('budgetcheck.page.monthly'),
+@@ -664,6 +680,7 @@
+ 
+ 		$items = [
+ 			['id' => 'dashboard',    'label' => $this->l10n->t('Dashboard'),      'icon' => 'layout-grid',    'route' => 'budgetcheck.page.dashboard',    'show' => true,                                 'hint' => $this->l10n->t('Quick overview')],
++			['id' => 'debts',        'label' => $this->l10n->t('Internal debts'),  'icon' => 'users',         'route' => 'budgetcheck.page.debts',        'show' => $workspace !== null && $canManageWorkspace, 'hint' => $this->l10n->t('Member balances and settlements')],
+ 			['id' => 'transactions', 'label' => $this->l10n->t('Transactions'),   'icon' => 'list',           'route' => 'budgetcheck.page.transactions', 'show' => $workspace !== null,                  'hint' => $this->l10n->t('Income and expenses')],
+ 			['id' => 'import',       'label' => $this->l10n->t('Import'),         'icon' => 'upload',         'route' => 'budgetcheck.page.import',       'show' => $workspace !== null && $canContribute, 'hint' => $this->l10n->t('Guided CSV import with validation')],
+ 			['id' => 'budgets',      'label' => $this->l10n->t('Budgets'),        'icon' => 'wallet',         'route' => 'budgetcheck.page.budgets',      'show' => $workspace !== null,                  'hint' => $this->l10n->t('Category budgets and savings targets')],
+diff -ruN a/lib/Migration/BudgetCheckTableCatalog.php b/lib/Migration/BudgetCheckTableCatalog.php
+--- a/lib/Migration/BudgetCheckTableCatalog.php	2026-10-25 18:29:37.000000000 +0100
++++ b/lib/Migration/BudgetCheckTableCatalog.php	2026-12-09 09:56:02.785322283 +0100
+@@ -24,6 +24,9 @@
+ 		'bc_categories',
+ 		'bc_category_rules',
+ 		'bc_idempotency',
++		'bc_internal_debts',
++		'bc_internal_debt_settlements',
++		'bc_internal_debt_reversals',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
+ 		'bc_recurring_rules',
+diff -ruN a/lib/Migration/Version1028Date20261209091000.php b/lib/Migration/Version1028Date20261209091000.php
+--- a/lib/Migration/Version1028Date20261209091000.php	1970-01-01 01:00:00.000000000 +0100
++++ b/lib/Migration/Version1028Date20261209091000.php	2026-12-09 10:19:12.038007436 +0100
+@@ -0,0 +1,73 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Native, non-ledger obligations between workspace members. */
++class Version1028Date20261209091000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        /** @var ISchemaWrapper $schema */
++        $schema = $schemaClosure();
++
++        if (!$schema->hasTable('bc_internal_debts')) {
++            $table = $schema->createTable('bc_internal_debts');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('title', 'string', ['length' => 200, 'notnull' => true]);
++            $table->addColumn('debtor_uid', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('creditor_uid', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('currency_code', 'string', ['length' => 3, 'notnull' => true]);
++            $table->addColumn('currency_decimals', 'smallint', ['notnull' => true]);
++            $table->addColumn('amount_minor', 'bigint', ['notnull' => true]);
++            $table->addColumn('settled_minor', 'bigint', ['notnull' => true, 'default' => 0]);
++            $table->addColumn('incurred_on', 'date', ['notnull' => true]);
++            $table->addColumn('created_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', 'datetime', ['notnull' => true]);
++            $table->addColumn('cancelled_by', 'string', ['length' => 64, 'notnull' => false]);
++            $table->addColumn('cancelled_at', 'datetime', ['notnull' => false]);
++            $table->addColumn('cancel_reason', 'string', ['length' => 500, 'notnull' => false]);
++            $table->addColumn('legacy_mcp_id', 'bigint', ['notnull' => false]);
++            $table->addColumn('legacy_mcp_hash', 'string', ['length' => 64, 'notnull' => false]);
++            $table->setPrimaryKey(['id'], 'bc_indebt_pk');
++            $table->addIndex(['workspace_id', 'id'], 'bc_indebt_ws_id_idx');
++            $table->addUniqueIndex(['legacy_mcp_id'], 'bc_indebt_legacy_uidx');
++        }
++
++        if (!$schema->hasTable('bc_internal_debt_settlements')) {
++            $table = $schema->createTable('bc_internal_debt_settlements');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('debt_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('amount_minor', 'bigint', ['notnull' => true]);
++            $table->addColumn('paid_on', 'date', ['notnull' => true]);
++            $table->addColumn('settlement_type', 'string', ['length' => 24, 'notnull' => true, 'default' => 'payment']);
++            $table->addColumn('concept', 'string', ['length' => 180, 'notnull' => false]);
++            $table->addColumn('created_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', 'datetime', ['notnull' => true]);
++            $table->addColumn('legacy_mcp_id', 'bigint', ['notnull' => false]);
++            $table->setPrimaryKey(['id'], 'bc_indebt_settle_pk');
++            $table->addIndex(['debt_id', 'id'], 'bc_indebt_settle_debt_idx');
++            $table->addUniqueIndex(['legacy_mcp_id'], 'bc_indebt_settle_legacy_uidx');
++        }
++
++        if (!$schema->hasTable('bc_internal_debt_reversals')) {
++            $table = $schema->createTable('bc_internal_debt_reversals');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('settlement_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('reason', 'string', ['length' => 500, 'notnull' => true]);
++            $table->addColumn('reversed_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('reversed_at', 'datetime', ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_indebt_reverse_pk');
++            $table->addUniqueIndex(['settlement_id'], 'bc_indebt_rev_settle_uidx');
++        }
++
++        return $schema;
++    }
++}
+diff -ruN a/lib/Repair/SchemaTableCatalog.php b/lib/Repair/SchemaTableCatalog.php
+--- a/lib/Repair/SchemaTableCatalog.php	2026-10-25 18:29:37.000000000 +0100
++++ b/lib/Repair/SchemaTableCatalog.php	2026-12-09 09:56:02.785322283 +0100
+@@ -29,6 +29,9 @@
+ 		'bc_categories',
+ 		'bc_category_rules',
+ 		'bc_idempotency',
++		'bc_internal_debts',
++		'bc_internal_debt_settlements',
++		'bc_internal_debt_reversals',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
+ 		'bc_recurring_rules',
+diff -ruN a/lib/Repair/UninstallDropTables.php b/lib/Repair/UninstallDropTables.php
+--- a/lib/Repair/UninstallDropTables.php	2026-10-25 18:30:13.000000000 +0100
++++ b/lib/Repair/UninstallDropTables.php	2026-12-09 09:56:02.785322283 +0100
+@@ -53,6 +53,9 @@
+ 		'bc_categories',
+ 		'bc_category_rules',
+ 		'bc_idempotency',
++		'bc_internal_debts',
++		'bc_internal_debt_settlements',
++		'bc_internal_debt_reversals',
+ 		'bc_mobile_push',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
+diff -ruN a/lib/Service/InternalDebt.php b/lib/Service/InternalDebt.php
+--- a/lib/Service/InternalDebt.php	1970-01-01 01:00:00.000000000 +0100
++++ b/lib/Service/InternalDebt.php	2026-12-09 09:51:02.439870525 +0100
+@@ -0,0 +1,88 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++/**
++ * Value object for a non-ledger balance between two workspace members.
++ * It never creates or modifies a BudgetCheck transaction.
++ */
++final class InternalDebt
++{
++    public const MAX_AMOUNT_MINOR = 9_999_999_999_999;
++
++    private function __construct(
++        private readonly int $amountMinor,
++        private readonly int $settledMinor,
++        private readonly string $incurredOn,
++        private readonly bool $cancelled,
++    ) {
++    }
++
++    public static function record(int $amountMinor, string $incurredOn): self
++    {
++        self::assertDate($incurredOn);
++        if ($amountMinor < 1 || $amountMinor > self::MAX_AMOUNT_MINOR) {
++            throw new \InvalidArgumentException('Use a positive amount within the supported range.');
++        }
++        return new self($amountMinor, 0, $incurredOn, false);
++    }
++
++    public static function restore(int $amountMinor, int $settledMinor, string $incurredOn, bool $cancelled): self
++    {
++        $debt = self::record($amountMinor, $incurredOn);
++        if ($settledMinor < 0 || $settledMinor > $amountMinor || ($cancelled && $settledMinor !== 0)) {
++            throw new \InvalidArgumentException('The stored internal debt balance is invalid.');
++        }
++        return new self($amountMinor, $settledMinor, $incurredOn, $cancelled);
++    }
++
++    public function settle(int $amountMinor, string $paidOn): self
++    {
++        self::assertDate($paidOn);
++        if ($this->cancelled || $amountMinor < 1 || $amountMinor > $this->outstandingMinor()) {
++            throw new \InvalidArgumentException('Use a positive settlement up to the outstanding amount.');
++        }
++        if ($paidOn < $this->incurredOn) {
++            throw new \InvalidArgumentException('The payment date cannot precede the debt.');
++        }
++        return new self($this->amountMinor, $this->settledMinor + $amountMinor, $this->incurredOn, false);
++    }
++
++    public function reverseSettlement(int $amountMinor): self
++    {
++        if ($this->cancelled || $amountMinor < 1 || $amountMinor > $this->settledMinor) {
++            throw new \InvalidArgumentException('The settlement cannot be reversed against this balance.');
++        }
++        return new self($this->amountMinor, $this->settledMinor - $amountMinor, $this->incurredOn, false);
++    }
++
++    public function cancel(): self
++    {
++        if ($this->cancelled || $this->settledMinor !== 0) {
++            throw new \InvalidArgumentException('Only an open debt without settlements can be cancelled.');
++        }
++        return new self($this->amountMinor, 0, $this->incurredOn, true);
++    }
++
++    public function amountMinor(): int { return $this->amountMinor; }
++    public function settledMinor(): int { return $this->settledMinor; }
++    public function incurredOn(): string { return $this->incurredOn; }
++    public function outstandingMinor(): int { return $this->cancelled ? 0 : $this->amountMinor - $this->settledMinor; }
++    public function status(): string
++    {
++        if ($this->cancelled) {
++            return 'cancelled';
++        }
++        return $this->outstandingMinor() === 0 ? 'settled' : 'open';
++    }
++
++    private static function assertDate(string $value): void
++    {
++        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('UTC'));
++        if ($date === false || $date->format('Y-m-d') !== $value || (int)$date->format('Y') < 1) {
++            throw new \InvalidArgumentException('Use a valid YYYY-MM-DD date.');
++        }
++    }
++}
+diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtService.php
+--- a/lib/Service/InternalDebtService.php	1970-01-01 01:00:00.000000000 +0100
++++ b/lib/Service/InternalDebtService.php	2026-12-09 10:35:51.843333255 +0100
+@@ -0,0 +1,565 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IUserManager;
++
++/**
++ * Native owner for member-to-member obligations. These records are deliberately
++ * separate from bc_transactions: a debt or compensation is not an expense or income.
++ */
++class InternalDebtService
++{
++    private const DEBTS = 'bc_internal_debts';
++    private const SETTLEMENTS = 'bc_internal_debt_settlements';
++    private const REVERSALS = 'bc_internal_debt_reversals';
++    private const MANAGER = AccessControlService::ROLE_MANAGER;
++
++    public function __construct(
++        private readonly IDBConnection $db,
++        private readonly AccessControlService $access,
++        private readonly AuditLogService $audit,
++        private readonly IUserManager $users,
++        private readonly WorkspaceService $workspaces,
++    ) {
++    }
++
++    public function supportsInternalDebts(): bool
++    {
++        return true;
++    }
++
++    /** @return array{items:list<array<string,mixed>>,nextAfterId:?int} */
++    public function listForWorkspace(int $workspaceId, string $userId, ?string $status = null, int $afterId = 0, int $limit = 30): array
++    {
++        $this->ensureAccess($workspaceId, $userId, false);
++        if ($afterId < 0 || $limit < 1 || $limit > 100 || !in_array($status, [null, 'open', 'settled', 'cancelled'], true)) {
++            throw new \InvalidArgumentException('Invalid internal debt page.');
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::DEBTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)));
++        if ($status === 'cancelled') {
++            $qb->andWhere($qb->expr()->isNotNull('cancelled_at'));
++        } elseif ($status !== null) {
++            $qb->andWhere($qb->expr()->isNull('cancelled_at'));
++            $qb->andWhere($status === 'open'
++                ? $qb->expr()->lt('settled_minor', 'amount_minor')
++                : $qb->expr()->eq('settled_minor', 'amount_minor'));
++        }
++        $result = $qb->orderBy('id', 'ASC')->setMaxResults($limit + 1)->executeQuery();
++        try {
++            $rows = $result->fetchAll();
++        } finally {
++            $result->closeCursor();
++        }
++        $next = null;
++        if (count($rows) > $limit) {
++            array_pop($rows);
++            $next = (int)$rows[$limit - 1]['id'];
++        }
++        return ['items' => array_map($this->hydrate(...), $rows), 'nextAfterId' => $next];
++    }
++
++    /** @return array{debt:array<string,mixed>,settlements:list<array<string,mixed>>,nextAfterId:?int} */
++    public function readForWorkspace(int $workspaceId, int $debtId, string $userId, int $afterId = 0, int $limit = 30): array
++    {
++        $this->ensureAccess($workspaceId, $userId, false);
++        $debt = $this->loadDebt($workspaceId, $debtId);
++        if ($afterId < 0 || $limit < 1 || $limit > 100) {
++            throw new \InvalidArgumentException('Invalid settlement page.');
++        }
++        [$settlements, $next] = $this->settlementPage($debtId, $afterId, $limit);
++        return ['debt' => $this->hydrate($debt), 'settlements' => $settlements, 'nextAfterId' => $next];
++    }
++
++    /** @param array{title:string,debtorId:string,creditorId:string,amountMinor:int,incurredOn:string} $input */
++    public function createForWorkspace(int $workspaceId, string $userId, array $input): array
++    {
++        $workspace = $this->ensureAccess($workspaceId, $userId, true);
++        $title = $this->normaliseText((string)($input['title'] ?? ''), 200);
++        $debtor = $this->normaliseUid((string)($input['debtorId'] ?? ''));
++        $creditor = $this->normaliseUid((string)($input['creditorId'] ?? ''));
++        if ($debtor === $creditor) {
++            throw new \InvalidArgumentException('Choose two different members of the workspace.');
++        }
++        $this->assertParticipants($workspaceId, $debtor, $creditor);
++        $balance = InternalDebt::record((int)($input['amountMinor'] ?? 0), (string)($input['incurredOn'] ?? ''));
++        return $this->atomic($workspaceId, function () use ($workspace, $userId, $title, $debtor, $creditor, $balance): array {
++            $now = $this->utcNow();
++            $id = $this->insert(self::DEBTS, [
++                'workspace_id' => (int)$workspace['id'], 'title' => $title,
++                'debtor_uid' => $debtor, 'creditor_uid' => $creditor,
++                'currency_code' => (string)$workspace['currency_code'], 'currency_decimals' => (int)$workspace['currency_decimals'],
++                'amount_minor' => $balance->amountMinor(), 'settled_minor' => 0,
++                'incurred_on' => $balance->incurredOn(), 'created_by' => $userId, 'created_at' => $now,
++                'cancelled_by' => null, 'cancelled_at' => null, 'cancel_reason' => null,
++                'legacy_mcp_id' => null,
++            ]);
++            $this->audit->record($userId, 'internal_debt_created', 'internal_debt', (string)$id,
++                ['amountMinor' => $balance->amountMinor()], (int)$workspace['id']);
++            return $this->hydrate($this->loadDebt((int)$workspace['id'], $id));
++        });
++    }
++
++    /** Validate and snapshot a debt write without changing native state. */
++    public function prepareCreate(int $workspaceId, string $userId, array $input): array
++    {
++        $workspace = $this->ensureAccess($workspaceId, $userId, true);
++        $title = $this->normaliseText((string)($input['title'] ?? ''), 200);
++        $debtor = $this->normaliseUid((string)($input['debtorId'] ?? ''));
++        $creditor = $this->normaliseUid((string)($input['creditorId'] ?? ''));
++        if ($debtor === $creditor) { throw new \InvalidArgumentException('Choose two different members of the workspace.'); }
++        $this->assertParticipants($workspaceId, $debtor, $creditor);
++        $balance = InternalDebt::record((int)($input['amountMinor'] ?? 0), (string)($input['incurredOn'] ?? ''));
++        return ['target' => $workspace, 'after' => ['title' => $title, 'debtorId' => $debtor,
++            'creditorId' => $creditor, 'amountMinor' => $balance->amountMinor(), 'incurredOn' => $balance->incurredOn()]];
++    }
++
++    /** Validate a proposed payment and expose its exact before/after balance for confirmation. */
++    public function prepareSettlement(int $workspaceId, int $debtId, string $userId, int $amountMinor, string $paidOn, string $settlementType = 'payment', ?string $concept = null): array
++    {
++        $workspace = $this->ensureAccess($workspaceId, $userId, true);
++        $row = $this->loadDebt($workspaceId, $debtId);
++        [$settlementType, $concept] = $this->settlementDetails($settlementType, $concept);
++        $before = $this->hydrate($row);
++        $after = InternalDebt::restore((int)$row['amount_minor'], (int)$row['settled_minor'], (string)$row['incurred_on'], $row['cancelled_at'] !== null)
++            ->settle($amountMinor, $paidOn);
++        return ['target' => $workspace, 'before' => $before, 'after' => ['paidOn' => $paidOn,
++            'amountMinor' => $amountMinor, 'settlementType' => $settlementType, 'concept' => $concept,
++            'settledMinor' => $after->settledMinor(), 'outstandingMinor' => $after->outstandingMinor()]];
++    }
++
++    public function prepareReversal(int $workspaceId, int $debtId, int $settlementId, string $userId, string $reason): array
++    {
++        $workspace = $this->ensureAccess($workspaceId, $userId, true);
++        $row = $this->loadDebt($workspaceId, $debtId);
++        $payment = $this->loadSettlement($debtId, $settlementId);
++        if ($payment['reversal_reason'] !== null) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This settlement has already been reversed.');
++        }
++        $reason = $this->normaliseText($reason, 500);
++        $after = InternalDebt::restore((int)$row['amount_minor'], (int)$row['settled_minor'], (string)$row['incurred_on'], $row['cancelled_at'] !== null)
++            ->reverseSettlement((int)$payment['amount_minor']);
++        return ['target' => $workspace, 'before' => $this->hydrate($row), 'settlement' => $this->hydrateSettlement($payment),
++            'after' => ['reason' => $reason, 'settledMinor' => $after->settledMinor(),
++                'outstandingMinor' => $after->outstandingMinor(), 'status' => $after->status()]];
++    }
++
++    public function prepareCancellation(int $workspaceId, int $debtId, string $userId, string $reason): array
++    {
++        $workspace = $this->ensureAccess($workspaceId, $userId, true);
++        $row = $this->loadDebt($workspaceId, $debtId);
++        $reason = $this->normaliseText($reason, 500);
++        $after = InternalDebt::restore((int)$row['amount_minor'], (int)$row['settled_minor'], (string)$row['incurred_on'], $row['cancelled_at'] !== null)->cancel();
++        return ['target' => $workspace, 'before' => $this->hydrate($row),
++            'after' => ['reason' => $reason, 'status' => $after->status(), 'outstandingMinor' => $after->outstandingMinor()]];
++    }
++
++    public function settleForWorkspace(int $workspaceId, int $debtId, string $userId, int $amountMinor, string $paidOn, string $settlementType = 'payment', ?string $concept = null): array
++    {
++        $this->ensureAccess($workspaceId, $userId, true);
++        [$settlementType, $concept] = $this->settlementDetails($settlementType, $concept);
++        return $this->atomic($workspaceId, function () use ($workspaceId, $debtId, $userId, $amountMinor, $paidOn, $settlementType, $concept): array {
++            $row = $this->loadDebt($workspaceId, $debtId);
++            $balance = InternalDebt::restore((int)$row['amount_minor'], (int)$row['settled_minor'], (string)$row['incurred_on'], $row['cancelled_at'] !== null)
++                ->settle($amountMinor, $paidOn);
++            $this->updateBalance($row, $balance->settledMinor());
++            $now = $this->utcNow();
++            $settlementId = $this->insert(self::SETTLEMENTS, [
++                'debt_id' => $debtId, 'amount_minor' => $amountMinor, 'paid_on' => $paidOn,
++                'settlement_type' => $settlementType, 'concept' => $concept,
++                'created_by' => $userId, 'created_at' => $now, 'legacy_mcp_id' => null,
++            ]);
++            $this->audit->record($userId, 'internal_debt_settled', 'internal_debt', (string)$debtId,
++                ['settlementId' => $settlementId, 'amountMinor' => $amountMinor, 'settlementType' => $settlementType], $workspaceId);
++            return ['debt' => $this->hydrate($this->loadDebt($workspaceId, $debtId)),
++                'settlement' => $this->hydrateSettlement($this->loadSettlement($debtId, $settlementId))];
++        });
++    }
++
++    public function reverseSettlementForWorkspace(int $workspaceId, int $debtId, int $settlementId, string $userId, string $reason): array
++    {
++        $this->ensureAccess($workspaceId, $userId, true);
++        $reason = $this->normaliseText($reason, 500);
++        return $this->atomic($workspaceId, function () use ($workspaceId, $debtId, $settlementId, $userId, $reason): array {
++            $row = $this->loadDebt($workspaceId, $debtId);
++            $settlement = $this->loadSettlement($debtId, $settlementId);
++            if ($settlement['reversal_reason'] !== null) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This settlement has already been reversed.');
++            }
++            $balance = InternalDebt::restore((int)$row['amount_minor'], (int)$row['settled_minor'], (string)$row['incurred_on'], $row['cancelled_at'] !== null)
++                ->reverseSettlement((int)$settlement['amount_minor']);
++            $this->updateBalance($row, $balance->settledMinor());
++            $now = $this->utcNow();
++            $this->insert(self::REVERSALS, ['settlement_id' => $settlementId, 'reason' => $reason,
++                'reversed_by' => $userId, 'reversed_at' => $now]);
++            $this->audit->record($userId, 'internal_debt_settlement_reversed', 'internal_debt', (string)$debtId,
++                ['settlementId' => $settlementId], $workspaceId);
++            return ['debt' => $this->hydrate($this->loadDebt($workspaceId, $debtId)),
++                'reversal' => ['settlementId' => $settlementId, 'amountMinor' => (int)$settlement['amount_minor'],
++                    'reason' => $reason, 'reversedBy' => $userId, 'reversedAt' => $now]];
++        });
++    }
++
++    public function cancelForWorkspace(int $workspaceId, int $debtId, string $userId, string $reason): array
++    {
++        $this->ensureAccess($workspaceId, $userId, true);
++        $reason = $this->normaliseText($reason, 500);
++        return $this->atomic($workspaceId, function () use ($workspaceId, $debtId, $userId, $reason): array {
++            $row = $this->loadDebt($workspaceId, $debtId);
++            $balance = InternalDebt::restore((int)$row['amount_minor'], (int)$row['settled_minor'], (string)$row['incurred_on'], $row['cancelled_at'] !== null)->cancel();
++            $now = $this->utcNow();
++            $qb = $this->db->getQueryBuilder();
++            $qb->update(self::DEBTS)->set('cancelled_by', $qb->createNamedParameter($userId))
++                ->set('cancelled_at', $qb->createNamedParameter($now))->set('cancel_reason', $qb->createNamedParameter($reason))
++                ->where($qb->expr()->eq('id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->eq('settled_minor', $qb->createNamedParameter($balance->settledMinor(), IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->isNull('cancelled_at'));
++            if ($qb->executeStatement() !== 1) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The debt changed; reload and try again.');
++            }
++            $this->audit->record($userId, 'internal_debt_cancelled', 'internal_debt', (string)$debtId, [], $workspaceId);
++            return $this->hydrate($this->loadDebt($workspaceId, $debtId));
++        });
++    }
++
++    /** Return a verified status for one immutable source record without writing. */
++    public function legacyImportStatus(int $workspaceId, string $actorUid, array $legacy): string
++    {
++        $this->ensureAccess($workspaceId, $actorUid, false);
++        $legacyId = (int)($legacy['legacyId'] ?? 0);
++        if ($legacyId < 1) { throw new \InvalidArgumentException('A positive legacy debt id is required.'); }
++        $existing = $this->findLegacyDebt($legacyId);
++        if ($existing === null) {
++            $this->validateLegacyRecord($legacy);
++            return 'ready';
++        }
++        if ((int)$existing['workspace_id'] !== $workspaceId || !$this->legacyMatches($existing, $legacy)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Legacy internal debt changed after its native migration.');
++        }
++        return 'alreadyMigrated';
++    }
++
++    /** @return array{legacyDebtId:int,nativeDebtId:int,settlements:list<array{legacySettlementId:int,nativeSettlementId:int}>}|null */
++    public function legacyImportMapping(int $workspaceId, string $actorUid, array $legacy): ?array
++    {
++        if ($this->legacyImportStatus($workspaceId, $actorUid, $legacy) !== 'alreadyMigrated') { return null; }
++        $debt = $this->findLegacyDebt((int)$legacy['legacyId']);
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('id', 'legacy_mcp_id')->from(self::SETTLEMENTS)
++            ->where($qb->expr()->eq('debt_id', $qb->createNamedParameter((int)$debt['id'], IQueryBuilder::PARAM_INT)))
++            ->orderBy('legacy_mcp_id', 'ASC')->executeQuery();
++        try { $rows = $result->fetchAll(); } finally { $result->closeCursor(); }
++        $settlements = [];
++        foreach ($rows as $row) {
++            if ($row['legacy_mcp_id'] !== null) {
++                $settlements[] = ['legacySettlementId' => (int)$row['legacy_mcp_id'], 'nativeSettlementId' => (int)$row['id']];
++            }
++        }
++        return ['legacyDebtId' => (int)$legacy['legacyId'], 'nativeDebtId' => (int)$debt['id'], 'settlements' => $settlements];
++    }
++
++    /**
++     * Idempotent import from MCP's read-only legacy tables. Native primary keys
++     * are allocated normally; legacy IDs live only in unique origin columns.
++     * @param array<string,mixed> $legacy normalized record with legacyId and settlements
++     */
++    public function importLegacy(int $workspaceId, string $actorUid, array $legacy): array
++    {
++        $workspace = $this->ensureAccess($workspaceId, $actorUid, false);
++        $legacyId = (int)($legacy['legacyId'] ?? 0);
++        if ($legacyId < 1) {
++            throw new \InvalidArgumentException('A positive legacy debt id is required.');
++        }
++        if ($this->legacyImportStatus($workspaceId, $actorUid, $legacy) === 'alreadyMigrated') {
++            return ['debt' => $this->hydrate($this->findLegacyDebt($legacyId)),
++                'mapping' => $this->legacyImportMapping($workspaceId, $actorUid, $legacy)];
++        }
++        [$title, $debtor, $creditor, $balance] = $this->validateLegacyRecord($legacy);
++        return $this->atomic($workspaceId, function () use ($workspaceId, $actorUid, $workspace, $legacy, $legacyId, $title, $debtor, $creditor, $balance): array {
++            $raced = $this->findLegacyDebt($legacyId);
++            if ($raced !== null) {
++                if (!$this->legacyMatches($raced, $legacy)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Legacy internal debt changed after its native migration.');
++                }
++                return ['debt' => $this->hydrate($raced), 'mapping' => $this->legacyImportMapping($workspaceId, $actorUid, $legacy)];
++            }
++            $id = $this->insert(self::DEBTS, [
++                'workspace_id' => $workspaceId, 'title' => $title,
++                'debtor_uid' => $debtor, 'creditor_uid' => $creditor,
++                'currency_code' => (string)$legacy['currency'], 'currency_decimals' => (int)$legacy['currencyDecimals'],
++                'amount_minor' => $balance->amountMinor(), 'settled_minor' => $balance->settledMinor(),
++                'incurred_on' => $balance->incurredOn(), 'created_by' => (string)$legacy['createdBy'],
++                'created_at' => $this->timestamp((int)$legacy['createdAt']),
++                'cancelled_by' => $legacy['cancelledBy'],
++                'cancelled_at' => $legacy['cancelledAt'] === null ? null : $this->timestamp((int)$legacy['cancelledAt']),
++                'cancel_reason' => $legacy['cancelReason'], 'legacy_mcp_id' => $legacyId,
++                'legacy_mcp_hash' => $this->legacyHash($legacy),
++            ]);
++            $settlementMap = [];
++            foreach ($legacy['settlements'] as $item) {
++                $sid = (int)$item['id'];
++                $nativeSid = $this->insert(self::SETTLEMENTS, [
++                    'debt_id' => $id, 'amount_minor' => (int)$item['amountMinor'],
++                    'paid_on' => (string)$item['paidOn'], 'created_by' => (string)$item['createdBy'],
++                    'settlement_type' => 'payment', 'concept' => null,
++                    'created_at' => $this->timestamp((int)$item['createdAt']), 'legacy_mcp_id' => $sid,
++                ]);
++                $settlementMap[$sid] = $nativeSid;
++                if (isset($item['reversal'])) {
++                    $reversal = $item['reversal'];
++                    $this->insert(self::REVERSALS, [
++                        'settlement_id' => $nativeSid, 'reason' => (string)$reversal['reason'],
++                        'reversed_by' => (string)$reversal['reversedBy'],
++                        'reversed_at' => $this->timestamp((int)$reversal['reversedAt']),
++                    ]);
++                }
++            }
++            $this->audit->record($actorUid, 'internal_debt_legacy_imported', 'internal_debt', (string)$id,
++                ['legacyId' => $legacyId, 'settlementCount' => count($settlementMap)], $workspaceId);
++            return ['debt' => $this->hydrate($this->loadDebt($workspaceId, $id)),
++                'mapping' => $this->legacyImportMapping($workspaceId, $actorUid, $legacy)];
++        });
++    }
++
++    private function ensureAccess(int $workspaceId, string $userId, bool $write): array
++    {
++        if ($workspaceId < 1 || $userId === '' || !$this->access->canUseApp($userId)) {
++            throw new AccessDeniedException();
++        }
++        // Debt balances and participant relationships are manager-only, matching the prior MCP ACL.
++        $this->access->ensureMinimumRole($workspaceId, $userId, self::MANAGER);
++        $workspace = $this->workspaces->getForUser($workspaceId, $userId);
++        if ($write && (!(bool)$workspace['isActive'] || (bool)$workspace['isClosed'])) {
++            throw new AccessDeniedException();
++        }
++        return ['id' => $workspaceId, 'currency_code' => $workspace['currencyCode'],
++            'currency_decimals' => $workspace['currencyDecimals'], 'is_active' => $workspace['isActive'],
++            'is_closed' => $workspace['isClosed']];
++    }
++
++    private function assertParticipants(int $workspaceId, string $debtor, string $creditor): void
++    {
++        foreach ([$debtor, $creditor] as $uid) {
++            $this->access->ensureMembership($workspaceId, $uid);
++            if (!$this->access->canUseApp($uid)) {
++                throw new \InvalidArgumentException('Both parties must be active BudgetCheck workspace members.');
++            }
++            $user = $this->users->get($uid);
++            if ($user === null || !$user->isEnabled() || $user->getUID() !== $uid) {
++                throw new \InvalidArgumentException('Both parties must be active BudgetCheck workspace members.');
++            }
++        }
++    }
++
++    private function loadDebt(int $workspaceId, int $debtId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $cursor = $qb->select('*')->from(self::DEBTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $cursor->fetch(); } finally { $cursor->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function loadSettlement(int $debtId, int $settlementId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $cursor = $qb->select('s.*', 'r.reason AS reversal_reason', 'r.reversed_by', 'r.reversed_at')
++            ->from(self::SETTLEMENTS, 's')->leftJoin('s', self::REVERSALS, 'r', $qb->expr()->eq('r.settlement_id', 's.id'))
++            ->where($qb->expr()->eq('s.debt_id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('s.id', $qb->createNamedParameter($settlementId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $cursor->fetch(); } finally { $cursor->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function settlementPage(int $debtId, int $afterId, int $limit): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('s.id', 's.amount_minor', 's.paid_on', 's.settlement_type', 's.concept', 's.created_by', 's.created_at',
++            'r.reason AS reversal_reason', 'r.reversed_by', 'r.reversed_at')
++            ->from(self::SETTLEMENTS, 's')->leftJoin('s', self::REVERSALS, 'r', $qb->expr()->eq('r.settlement_id', 's.id'))
++            ->where($qb->expr()->eq('s.debt_id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gt('s.id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)))
++            ->orderBy('s.id', 'ASC')->setMaxResults($limit + 1)->executeQuery();
++        try { $rows = $result->fetchAll(); } finally { $result->closeCursor(); }
++        $next = null;
++        if (count($rows) > $limit) { array_pop($rows); $next = (int)$rows[$limit - 1]['id']; }
++        return [array_map($this->hydrateSettlement(...), $rows), $next];
++    }
++
++    private function updateBalance(array $row, int $settledMinor): void
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->update(self::DEBTS)->set('settled_minor', $qb->createNamedParameter($settledMinor, IQueryBuilder::PARAM_INT))
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter((int)$row['id'], IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('workspace_id', $qb->createNamedParameter((int)$row['workspace_id'], IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('settled_minor', $qb->createNamedParameter((int)$row['settled_minor'], IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->isNull('cancelled_at'));
++        if ($qb->executeStatement() !== 1) { throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The debt changed; reload and try again.'); }
++    }
++
++    private function atomic(int $workspaceId, callable $operation): mixed
++    {
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $result = $operation();
++            $this->db->commit();
++            return $result;
++        } catch (\Throwable $e) {
++            $this->db->rollBack();
++            throw $e;
++        }
++    }
++
++    private function findLegacyDebt(int $legacyId): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $cursor = $qb->select('*')->from(self::DEBTS)
++            ->where($qb->expr()->eq('legacy_mcp_id', $qb->createNamedParameter($legacyId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $cursor->fetch(); } finally { $cursor->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    /** Validate all import invariants during both dry-run and apply, without writing. */
++    private function validateLegacyRecord(array $legacy): array
++    {
++        $title = $this->normaliseText((string)($legacy['title'] ?? ''), 200);
++        $debtor = $this->normaliseUid((string)($legacy['debtorId'] ?? ''));
++        $creditor = $this->normaliseUid((string)($legacy['creditorId'] ?? ''));
++        if ($debtor === $creditor) { throw new \InvalidArgumentException('Legacy debt has the same debtor and creditor.'); }
++        // Historical MCP debts may refer to participants who have since left
++        // the workspace or had their accounts removed; preserve those labels.
++        $balance = InternalDebt::restore((int)$legacy['amountMinor'], (int)$legacy['settledMinor'], (string)$legacy['incurredOn'], $legacy['cancelledAt'] !== null);
++        $settled = 0;
++        foreach (($legacy['settlements'] ?? []) as $item) {
++            // A reversed settlement contributes zero to the stored settled balance.
++            if (!isset($item['reversal'])) { $settled += (int)$item['amountMinor']; }
++        }
++        if ($settled !== $balance->settledMinor()) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Legacy settlement history does not reconcile to the stored debt balance.');
++        }
++        return [$title, $debtor, $creditor, $balance];
++    }
++
++    private function legacyMatches(array $row, array $legacy): bool
++    {
++        return (int)$row['workspace_id'] === (int)$legacy['workspaceId']
++            && hash_equals((string)$row['legacy_mcp_hash'], $this->legacyHash($legacy));
++    }
++
++    private function hydrate(array $row): array
++    {
++        $amount = (int)$row['amount_minor'];
++        $settled = (int)$row['settled_minor'];
++        $cancelled = $row['cancelled_at'] !== null;
++        $debt = InternalDebt::restore($amount, $settled, (string)$row['incurred_on'], $cancelled);
++        return [
++            'id' => (int)$row['id'], 'workspaceId' => (int)$row['workspace_id'], 'title' => (string)$row['title'],
++            'debtorId' => (string)$row['debtor_uid'], 'debtorName' => $this->displayName((string)$row['debtor_uid']),
++            'creditorId' => (string)$row['creditor_uid'], 'creditorName' => $this->displayName((string)$row['creditor_uid']),
++            'currency' => (string)$row['currency_code'], 'currencyDecimals' => (int)$row['currency_decimals'],
++            'amountMinor' => $debt->amountMinor(), 'settledMinor' => $debt->settledMinor(),
++            'outstandingMinor' => $debt->outstandingMinor(), 'status' => $debt->status(),
++            'incurredOn' => $debt->incurredOn(), 'createdBy' => (string)$row['created_by'], 'createdAt' => $this->epoch((string)$row['created_at']),
++            'cancelledBy' => $row['cancelled_by'] === null ? null : (string)$row['cancelled_by'],
++            'cancelledAt' => $row['cancelled_at'] === null ? null : $this->epoch((string)$row['cancelled_at']),
++            'cancelReason' => $row['cancel_reason'] === null ? null : (string)$row['cancel_reason'],
++        ];
++    }
++
++    private function hydrateSettlement(array $row): array
++    {
++        $settlement = ['id' => (int)$row['id'], 'amountMinor' => (int)$row['amount_minor'],
++            'paidOn' => (string)$row['paid_on'], 'type' => (string)($row['settlement_type'] ?? 'payment'),
++            'concept' => $row['concept'] === null ? null : (string)$row['concept'],
++            'createdBy' => (string)$row['created_by'],
++            'createdAt' => $this->epoch((string)$row['created_at'])];
++        if ($row['reversal_reason'] !== null) {
++            $settlement['reversal'] = ['reason' => (string)$row['reversal_reason'], 'reversedBy' => (string)$row['reversed_by'],
++                'reversedAt' => $this->epoch((string)$row['reversed_at'])];
++        }
++        return $settlement;
++    }
++
++    private function displayName(string $uid): string
++    {
++        $user = $this->users->get($uid);
++        return $user === null ? $uid : ($user->getDisplayName() ?: $uid);
++    }
++
++    private function insert(string $table, array $values): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert($table);
++        foreach ($values as $column => $value) {
++            $type = match (true) { is_int($value) => IQueryBuilder::PARAM_INT, $value === null => IQueryBuilder::PARAM_NULL, default => IQueryBuilder::PARAM_STR };
++            $qb->setValue($column, $qb->createNamedParameter($value, $type));
++        }
++        $qb->executeStatement();
++        return isset($values['id']) ? (int)$values['id'] : (int)$this->db->lastInsertId($table);
++    }
++
++    private function legacyHash(array $legacy): string
++    {
++        return hash('sha256', json_encode($legacy, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++    }
++
++    private function normaliseText(string $value, int $maxLength): string
++    {
++        $value = trim($value);
++        if ($value === '' || mb_strlen($value) > $maxLength || preg_match('/[\p{Cc}\p{Cf}]/u', $value) === 1) {
++            throw new \InvalidArgumentException('Use non-empty text without control characters.');
++        }
++        return $value;
++    }
++
++    /** @return array{string,?string} */
++    private function settlementDetails(string $type, ?string $concept): array
++    {
++        if (!in_array($type, ['payment', 'expense_compensation'], true)) {
++            throw new \InvalidArgumentException('Use payment or expense_compensation as the settlement type.');
++        }
++        $concept = $concept === null || trim($concept) === '' ? null : $this->normaliseText($concept, 180);
++        if ($type === 'expense_compensation' && $concept === null) {
++            throw new \InvalidArgumentException('Describe the advanced expense being compensated.');
++        }
++        return [$type, $concept];
++    }
++
++    private function normaliseUid(string $uid): string
++    {
++        $uid = trim($uid);
++        if ($uid === '' || mb_strlen($uid) > 64 || preg_match('/[\p{Cc}\p{Cf}]/u', $uid) === 1) {
++            throw new \InvalidArgumentException('Use a valid workspace member id.');
++        }
++        return $uid;
++    }
++
++    private function utcNow(): string
++    {
++        return (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s');
++    }
++
++    private function timestamp(int $epoch): string
++    {
++        return (new \DateTimeImmutable('@' . $epoch))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
++    }
++
++    private function epoch(string $timestamp): int
++    {
++        return (new \DateTimeImmutable($timestamp, new \DateTimeZone('UTC')))->getTimestamp();
++    }
++}
+diff -ruN a/lib/Service/WorkspaceDeletionService.php b/lib/Service/WorkspaceDeletionService.php
+--- a/lib/Service/WorkspaceDeletionService.php	2026-11-24 22:27:58.000000000 +0100
++++ b/lib/Service/WorkspaceDeletionService.php	2026-12-09 10:37:53.002324031 +0100
+@@ -110,6 +110,7 @@
+ 			}
+ 
+ 			$attachmentFiles = $this->attachments->collectAndDeleteRowsForWorkspace($workspaceId);
++			$this->deleteInternalDebtsForWorkspace($workspaceId);
+ 
+ 			foreach (self::CHILD_TABLES as $table) {
+ 				$this->deleteByWorkspaceId($table, $workspaceId);
+@@ -302,6 +303,26 @@
+ 		$qb->executeStatement();
+ 	}
+ 
++	/** Delete the native debt history as one workspace-scoped cascade (these tables have no FKs). */
++	private function deleteInternalDebtsForWorkspace(int $workspaceId): void
++	{
++		if (!$this->db->tableExists('bc_internal_debts')) {
++			return;
++		}
++		$this->db->executeStatement(
++			'DELETE FROM *PREFIX*bc_internal_debt_reversals WHERE settlement_id IN ('
++			. 'SELECT s.id FROM *PREFIX*bc_internal_debt_settlements s '
++			. 'INNER JOIN *PREFIX*bc_internal_debts d ON s.debt_id = d.id WHERE d.workspace_id = ?)',
++			[$workspaceId],
++		);
++		$this->db->executeStatement(
++			'DELETE FROM *PREFIX*bc_internal_debt_settlements WHERE debt_id IN '
++			. '(SELECT id FROM *PREFIX*bc_internal_debts WHERE workspace_id = ?)',
++			[$workspaceId],
++		);
++		$this->deleteByWorkspaceId('bc_internal_debts', $workspaceId);
++	}
++
+ 	/**
+ 	 * @param list<string> $userIds
+ 	 */
+diff -ruN a/templates/common/page-start.php b/templates/common/page-start.php
+--- a/templates/common/page-start.php	2026-10-02 14:34:07.000000000 +0200
++++ b/templates/common/page-start.php	2026-12-09 09:59:16.132554081 +0100
+@@ -50,6 +50,7 @@
+ 
+ $pageIcons = [
+ 	'dashboard' => 'layout-grid',
++	'debts' => 'users',
+ 	'transactions' => 'list',
+ 	'import' => 'upload',
+ 	'budgets' => 'wallet',
+diff -ruN a/templates/debts.php b/templates/debts.php
+--- a/templates/debts.php	1970-01-01 01:00:00.000000000 +0100
++++ b/templates/debts.php	2026-12-09 10:33:31.203226693 +0100
+@@ -0,0 +1,74 @@
++<?php
++/** @var array $_ */
++/** @var \OCP\IL10N $l */
++$workspace = $_['workspace'] ?? null;
++$canManage = !empty($_['canManageWorkspace']);
++$workspaceId = is_array($workspace) ? (int)$workspace['id'] : 0;
++$currency = is_array($workspace) ? (string)($workspace['currencyCode'] ?? 'EUR') : 'EUR';
++$decimals = is_array($workspace) ? (int)($workspace['currencyDecimals'] ?? 2) : 2;
++?>
++<?php include __DIR__ . '/common/page-start.php'; ?>
++
++<?php if ($workspace === null): ?>
++	<section class="bc-card bc-empty">
++		<h2><?php p($l->t('Select a workspace')); ?></h2>
++		<p><?php p($l->t('Pick a workspace in the sidebar to review member debts and settlements.')); ?></p>
++	</section>
++<?php elseif (!$canManage): ?>
++	<section class="bc-card bc-empty">
++		<h2><?php p($l->t('Manager access required')); ?></h2>
++		<p><?php p($l->t('Internal debt balances are visible to workspace managers only.')); ?></p>
++	</section>
++<?php else: ?>
++	<div class="bc-debts" data-bc-debts
++		data-workspace-id="<?php p((string)$workspaceId); ?>"
++		data-currency="<?php p($currency); ?>"
++		data-decimals="<?php p((string)$decimals); ?>"
++		data-can-manage="<?php p($canManage ? '1' : '0'); ?>"
++		data-api-base="<?php p((string)($_['urls']['internalDebtApi'] ?? '')); ?>">
++		<section class="bc-card bc-section" aria-labelledby="bc-debts-title">
++			<header class="bc-section__header">
++				<div>
++					<h2 id="bc-debts-title"><?php p($l->t('Member balances')); ?></h2>
++					<p class="bc-section__sub"><?php p($l->t('Obligations and compensations stay separate from income and expenses.')); ?></p>
++				</div>
++			</header>
++			<div class="bc-callout bc-callout--info" role="status" data-bc-debts-status><?php p($l->t('Loading internal debts…')); ?></div>
++			<div class="bc-table-scroll" role="region" aria-label="<?php p($l->t('Internal debts')); ?>" tabindex="0">
++				<table class="bc-table bc-table--cards">
++					<thead><tr>
++						<th scope="col"><?php p($l->t('Concept')); ?></th>
++						<th scope="col"><?php p($l->t('Debtor')); ?></th>
++						<th scope="col"><?php p($l->t('Creditor')); ?></th>
++						<th scope="col"><?php p($l->t('Date')); ?></th>
++						<th scope="col" class="bc-table__col--num"><?php p($l->t('Original')); ?></th>
++						<th scope="col" class="bc-table__col--num"><?php p($l->t('Settled')); ?></th>
++						<th scope="col" class="bc-table__col--num"><?php p($l->t('Outstanding')); ?></th>
++						<th scope="col"><?php p($l->t('Status')); ?></th>
++						<th scope="col"><?php p($l->t('History')); ?></th>
++					</tr></thead>
++					<tbody data-bc-debts-rows><tr><td colspan="9" class="bc-loading"><?php p($l->t('Loading…')); ?></td></tr></tbody>
++				</table>
++			</div>
++		</section>
++
++		<?php if ($canManage): ?>
++			<section class="bc-card bc-section" aria-labelledby="bc-debt-create-title">
++				<header class="bc-section__header"><div>
++					<h2 id="bc-debt-create-title"><?php p($l->t('Record an obligation')); ?></h2>
++					<p class="bc-section__sub"><?php p($l->t('For an expense advanced by one member, record the person who owes and the member to reimburse. This will not create a transaction.')); ?></p>
++				</div></header>
++				<form class="bc-form-grid" data-bc-debt-create>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Concept')); ?></span><input class="bc-input" name="title" maxlength="180" required></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Debtor member ID')); ?></span><input class="bc-input" name="debtorId" maxlength="64" required></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Creditor member ID')); ?></span><input class="bc-input" name="creditorId" maxlength="64" required></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Original amount')); ?> (<?php p($currency); ?>)</span><input class="bc-input" name="amount" type="number" min="0.01" step="<?php p($decimals === 0 ? '1' : '0.' . str_repeat('0', max(0, $decimals - 1)) . '1'); ?>" required></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Date incurred')); ?></span><input class="bc-input" name="incurredOn" type="date" required></label>
++					<div class="bc-form-actions"><button class="button primary" type="submit"><?php p($l->t('Record debt')); ?></button></div>
++				</form>
++			</section>
++		<?php endif; ?>
++	</div>
++<?php endif; ?>
++
++<?php include __DIR__ . '/common/page-end.php'; ?>
+diff -ruN a/tests/internal-debt-domain.php b/tests/internal-debt-domain.php
+--- a/tests/internal-debt-domain.php	1970-01-01 01:00:00.000000000 +0100
++++ b/tests/internal-debt-domain.php	2026-12-09 09:50:32.534132436 +0100
+@@ -0,0 +1,29 @@
++<?php
++declare(strict_types=1);
++
++require_once __DIR__ . '/../lib/Service/InternalDebt.php';
++
++use OCA\BudgetCheck\Service\InternalDebt;
++
++function check(bool $condition, string $message): void {
++    if (!$condition) {
++        throw new RuntimeException($message);
++    }
++}
++function rejects(callable $operation): void {
++    try { $operation(); } catch (InvalidArgumentException) { return; }
++    throw new RuntimeException('Expected validation to reject the operation.');
++}
++
++$debt = InternalDebt::record(10000, '2026-12-01');
++$partial = $debt->settle(2500, '2026-12-02');
++check($partial->settledMinor() === 2500, 'partial settlements accumulate');
++check($partial->outstandingMinor() === 7500, 'outstanding balance is derived');
++check($partial->status() === 'open', 'partial debt remains open');
++$complete = $partial->settle(7500, '2026-12-03');
++check($complete->status() === 'settled', 'fully settled debt closes');
++rejects(static fn () => $partial->settle(7501, '2026-12-03'));
++rejects(static fn () => $debt->settle(100, '2026-11-30'));
++rejects(static fn () => $debt->settle(100, '2026-02-30'));
++check($debt->cancel()->status() === 'cancelled', 'unpaid debt can be cancelled');
++rejects(static fn () => $partial->cancel());

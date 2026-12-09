@@ -16,6 +16,8 @@ use OCP\App\IAppManager;
 use OCP\IUserManager;
 
 final class CustomerCheckAccess {
+    private const SUPPORTED_VERSIONS = [CustomerCheckNativeServices::VERSION, '1.7.0'];
+
     public function __construct(
         private IAppManager $apps,
         private IUserManager $users,
@@ -28,7 +30,7 @@ final class CustomerCheckAccess {
             return $user !== null
                 && $user->isEnabled()
                 && AppEnablement::forUser($this->apps, CustomerCheckNativeServices::APP, $user)
-                && $this->apps->getAppVersion(CustomerCheckNativeServices::APP) === CustomerCheckNativeServices::VERSION
+                && in_array($this->apps->getAppVersion(CustomerCheckNativeServices::APP), self::SUPPORTED_VERSIONS, true)
                 && $this->native->accessControl()->canUseApp($uid);
         } catch (\Throwable) {
             return false;

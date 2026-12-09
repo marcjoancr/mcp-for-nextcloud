@@ -1,4 +1,7 @@
 {"translations": {
+    "Record an expense compensation of %s on %s for internal debt %s (ID %s).": "Einen Auslagenausgleich über %s am %s für die interne Schuld %s (ID %s) erfassen.",
+    "Settlement concept %s.": "Verwendungszweck des Ausgleichs %s.",
+    "ProjectCheck does not allow the status transition from %s to %s.": "ProjectCheck erlaubt den Statuswechsel von %s zu %s nicht.",
     "Reverse settlement %s of %s for internal debt %s (ID %s).": "Abrechnung %s über %s für die interne Schuld %s (ID %s) rückgängig machen.",
     "Reversal reason %s.": "Grund der Korrektur %s.",
     "Update your time entry (ID %s).": "Eigenen Zeiteintrag (ID %s) aktualisieren.",

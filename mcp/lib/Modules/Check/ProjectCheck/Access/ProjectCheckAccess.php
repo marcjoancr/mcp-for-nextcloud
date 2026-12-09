@@ -108,4 +108,14 @@ final class ProjectCheckAccess {
         }
         return $project;
     }
+
+    /** Rechecks the stable creator/admin authority after a status write, including final states. */
+    public function requireStatusReceiptAuthorizer(string $uid, int $projectId): object {
+        $project = $this->project($uid, $projectId);
+        $sessionUser = $this->session?->getUser();
+        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserDeleteProject($uid, $projectId)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+        return $project;
+    }
 }

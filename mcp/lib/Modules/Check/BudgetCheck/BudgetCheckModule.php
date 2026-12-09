@@ -26,11 +26,23 @@ use OCA\Mcp\Modules\Check\BudgetCheck\Presentation\InternalDebtPlanRenderer;
 use Psr\Log\LoggerInterface;
 
 final class BudgetCheckModule implements ToolModule, PreviewsWrites, RendersPlans, RestrictedModule {
+    private const RECEIPT_TOOL = 'budgetcheck_attach_transaction_receipt';
+    private const DEBT_TOOLS = [
+        'budgetcheck_list_internal_debts',
+        'budgetcheck_read_internal_debt',
+        'budgetcheck_record_internal_debt',
+        'budgetcheck_record_internal_settlement',
+        'budgetcheck_reverse_internal_settlement',
+        'budgetcheck_cancel_internal_debt',
+    ];
+
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
         private BudgetCheckAccess $access,
         private ?LoggerInterface $logger = null,
+        private ?Closure $canAttachFiles = null,
+        private ?Closure $canUseDebts = null,
     ) {
         if (array_keys($factories) !== array_keys(BudgetCheckToolCatalog::definitions())) {
             throw new \LogicException('Factories must match the BudgetCheck catalog.');
@@ -43,7 +55,14 @@ final class BudgetCheckModule implements ToolModule, PreviewsWrites, RendersPlan
     }
 
     public function definitions(): array {
-        return array_values(BudgetCheckToolCatalog::definitions());
+        $definitions = BudgetCheckToolCatalog::definitions();
+        if (!$this->available(self::RECEIPT_TOOL)) {
+            unset($definitions[self::RECEIPT_TOOL]);
+        }
+        if (!$this->debtCapability()) {
+            $definitions = array_diff_key($definitions, array_flip(self::DEBT_TOOLS));
+        }
+        return array_values($definitions);
     }
 
     public function permits(string $userId): bool {
@@ -96,7 +115,7 @@ final class BudgetCheckModule implements ToolModule, PreviewsWrites, RendersPlan
     }
 
     private function resolve(string $name): Tool {
-        if (!isset($this->factories[$name])) {
+        if (!isset($this->factories[$name]) || !$this->available($name)) {
             throw new UnknownToolException();
         }
         $tool = ($this->factories[$name])();
@@ -107,5 +126,19 @@ final class BudgetCheckModule implements ToolModule, PreviewsWrites, RendersPlan
             throw new \LogicException('BudgetCheck write tool ' . $tool::class . ' must implement WriteTool.');
         }
         return $tool;
+    }
+
+    private function available(string $name): bool {
+        if ($name === self::RECEIPT_TOOL) {
+            return isset($this->canAttachFiles) && ($this->canAttachFiles)();
+        }
+        if (in_array($name, self::DEBT_TOOLS, true)) {
+            return $this->debtCapability();
+        }
+        return true;
+    }
+
+    private function debtCapability(): bool {
+        return isset($this->canUseDebts) && ($this->canUseDebts)();
     }
 }

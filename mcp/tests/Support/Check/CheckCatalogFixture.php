@@ -106,6 +106,14 @@ final class CheckCatalogFixture {
             $logs->method('permits')->willReturn(true);
             return new $module($factories, new $access($appManager, $users, $logs, $services), canMute: static fn (): bool => true);
         }
+        if ($name === 'BudgetCheck') {
+            return new $module(
+                $factories,
+                new $access($appManager, $users, $services),
+                canAttachFiles: static fn (): bool => true,
+                canUseDebts: static fn (): bool => true,
+            );
+        }
         if ($name === 'WorkTimeCheck') {
             return new $module($factories, new $access($appManager, $users, $services), canCorrect: static fn (): bool => true);
         }

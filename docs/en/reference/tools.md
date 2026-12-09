@@ -50,7 +50,7 @@ Plus:
 
 ### CustomerCheck
 
-CustomerCheck 1.6.193 provides seven reads for workspaces, companies, contacts,
+CustomerCheck 1.6.193 or 1.7.0 provides seven reads for workspaces, companies, contacts,
 opportunities, follow-ups and agreements. The original eight writes can create or update
 companies and contacts, create opportunities and change their stage, and add or
 complete follow-ups. Administrators assign each tool explicitly, users select it
@@ -79,7 +79,7 @@ native access again when a tool is called.
 | --- | --- | --- |
 | AudioCheck 1.3.15 | List your personal playlists and search audio files within your Files scope. | Create or rename a personal playlist and add an accessible track. |
 | BookingCheck 0.10.5 | List upcoming events and availability. Administrators with the waitlist feature can list entries and expiry dates for one target. | Create an unlisted offering draft. Waitlist administrators can decline an entry and may trigger reallocation and the native notification queue.
-| BudgetCheck 1.6.1 | List workspaces, categories, transactions, members, recurring rules and internal debts. Read monthly household totals, forecasts and project workspace summaries. | Create household and project workspaces, add categories, manage members and recurring rules, and record or correct transactions. Link a Nextcloud receipt to a transaction. Workspace managers can record internal debts, settle them, rectify settlements and cancel an unpaid debt. |
+| BudgetCheck 1.6.1 / local companion 1.6.1.1 | List workspaces, categories, transactions, members, recurring rules and internal debts. Read monthly household totals, forecasts and project workspace summaries. | Create household and project workspaces, add categories, manage members and recurring rules, and record or correct transactions. Link a Nextcloud receipt to a transaction. Workspace managers can record internal debts, settle them, rectify settlements and cancel an unpaid debt. |
 | CareCheck 0.4.3 | Read aggregate counts for daily route coverage within the dispatcher’s native scope. Prepare a task catalogue entry for review. | Staff can add an active entry to the shared task catalogue. |
 | ContractCheck 1.0.4 | List visible contracts, read computed deadlines, list accessible documents, and prepare a review task. | Create a restricted fixed-term draft, update a visible contract, or link a file with native access to both resources. |
 | DefectCheck 1.0.2 | List and read published forms as a native app administrator. Read a linked ticket within TicketCheck helpdesk permissions. | Submit a report without contact fields, locations or attachments. Submission requires the native TicketCheck defect intake facade. |
@@ -112,19 +112,23 @@ by each confirmed write in the next tool call.
 - **InventoryCheck.** Create a location and an item, then post a stock receipt
   with both IDs. Use the same records for later movements or a project issue.
 
-Internal debts are a separate MCP record scoped to a BudgetCheck workspace and
-available to its managers. Use two distinct users with access to that workspace,
-and enter amounts in the currency's minor units. Record partial or full
-payments already made. Rectifying a settlement preserves the original payment
-and records the reason, actor and time while reopening the outstanding balance.
-Cancellation is available for debts without active payments. These records
-are stored by the MCP and kept separately from BudgetCheck totals and exports.
+Internal debts use the native BudgetCheck domain in the qualified companion.
+Workspace managers can use the same records in BudgetCheck and MCP. Choose
+two distinct workspace members and use the currency's minor units. Record
+either a payment already made or an expense compensation with a concept.
+A reversal preserves the original settlement and records its reason, actor
+and time. A debt with zero active settlements can be cancelled. The
+BudgetCheck ledger stays separate from internal obligations. Migrate
+historical MCP records through OCC before using debt tools in a workspace
+with a pending import.
 
-To attach a receipt, pass the workspace, transaction and existing file IDs.
-Set `includeReceipts` when listing transactions to retrieve accessible files and
-see if they have changed since linking. The MCP stores the link and uses the
-original file's current permissions. Bank or card evidence can stay in a
-restricted Nextcloud folder that is shared with the relevant reviewers.
+To attach a receipt, install the qualified BudgetCheck Files-reference
+companion and pass the workspace, transaction and existing file IDs.
+Set `includeReceipts` to list native uploads and Files references the caller
+can read. Files references open the original with its current access checks.
+The companion targets BudgetCheck 1.6.1. Before importing legacy receipt
+references, rehearse each workspace with
+`php occ mcp:budgetcheck:migrate-receipts WORKSPACE_ID MANAGER_UID`.
 
 ProjectCheck corrections accept date, hours and description for your own
 entries before invoicing or payment. InventoryCheck movement history supports

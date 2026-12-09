@@ -21,7 +21,7 @@ final class AttachTransactionReceipt implements WriteTool {
     public static function definition(): ToolDefinition {
         return CheckToolDefinition::build(
             'budgetcheck', 'budgetcheck_attach_transaction_receipt', 'edit',
-            'Link an existing Nextcloud file to one BudgetCheck transaction after confirmation. The link does not copy or share the file. Retrieve visible links with includeReceipts in the transaction list.',
+            'Attach an existing Nextcloud file to one transaction in BudgetCheck after confirmation. BudgetCheck opens the original under its current Files permissions.',
             [
                 'workspaceId' => BudgetCheckQuery::workspaceId(),
                 'transactionId' => ['type' => 'integer', 'minimum' => 1],

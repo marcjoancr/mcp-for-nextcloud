@@ -52,7 +52,6 @@ use OCA\Mcp\Migration\Version003000Date20261208001000;
 use OCA\Mcp\Migration\Version003000Date20261208002000;
 use OCA\Mcp\Modules\Check\BudgetCheck\Receipts\BudgetCheckReceiptFiles;
 use OCA\Mcp\Modules\Check\BudgetCheck\Receipts\BudgetCheckReceiptLinks;
-use OCA\Mcp\Modules\Check\BudgetCheck\Receipts\BudgetCheckReceiptStore;
 use OCA\Mcp\Modules\Check\BudgetCheck\Tools\AttachTransactionReceipt;
 use OCA\Mcp\Modules\Check\BudgetCheck\Tools\ReverseInternalSettlement;
 use OCP\Files\File;
@@ -92,10 +91,51 @@ final class BudgetCheckModuleTest extends TestCase {
         ];
         $result = $module->call($tool, $confirmed, 'alice')['structuredContent'];
         self::assertSame(120, $result['receipt']['fileId']);
+        self::assertSame(80, $result['receipt']['id']);
+        self::assertSame(80, $result['operation']['resource_refs']['receipt_id']);
         self::assertSame(120, $result['operation']['resource_refs']['receipt_file_id']);
         self::assertTrue($module->call($tool, $confirmed, 'alice')['structuredContent']['operation']['replayed']);
         $this->expectException(ToolFailure::class);
         $module->preview($tool, $arguments, 'alice');
+    }
+
+    public function testReceiptWriteRequiresNativeReferenceCapability(): void {
+        [$module, $native] = $this->fixture();
+        $native->fileReferenceCapability = false;
+        $tool = 'budgetcheck_attach_transaction_receipt';
+        self::assertNotContains($tool, array_column($module->definitions(), 'name'));
+        $this->expectException(\OCA\Mcp\Mcp\Tools\Validation\UnknownToolException::class);
+        $module->preview($tool, ['workspaceId' => 4, 'transactionId' => 55, 'fileId' => 120], 'alice');
+    }
+
+    public function testDebtToolsRequireNativeDebtCapability(): void {
+        [$module, $native] = $this->fixture();
+        $native->debtCapability = false;
+        $names = array_column($module->definitions(), 'name');
+        self::assertNotContains('budgetcheck_list_internal_debts', $names);
+        self::assertNotContains('budgetcheck_record_internal_settlement', $names);
+        self::assertContains('budgetcheck_list_transactions', $names);
+        $this->expectException(\OCA\Mcp\Mcp\Tools\Validation\UnknownToolException::class);
+        $module->call('budgetcheck_read_internal_debt', ['workspaceId' => 4, 'debtId' => 1], 'alice');
+    }
+
+    public function testTransactionListReturnsNativeAttachmentsWithoutExposingInternalMetadata(): void {
+        [$module, $native] = $this->fixture();
+        $native->attachments = [[
+            'id' => 80, 'transactionId' => 55, 'fileName' => 'uploaded-in-budgetcheck.pdf',
+            'mimeType' => 'application/pdf', 'fileSize' => 900,
+            'createdBy' => 'alice', 'createdAt' => '2026-12-01T10:00:00+00:00',
+            'downloadUrl' => '/index.php/apps/budgetcheck/attachments/80/download',
+            'storedName' => 'internal.pdf',
+        ]];
+        $arguments = ['workspaceId' => 4, 'from' => '2026-12-01', 'to' => '2026-12-02'];
+        $list = $module->call('budgetcheck_list_transactions', $arguments + ['includeReceipts' => true], 'alice');
+        $receipt = $list['structuredContent']['transactions'][0]['receipts'][0];
+        self::assertSame(80, $receipt['id']);
+        self::assertSame('uploaded-in-budgetcheck.pdf', $receipt['name']);
+        self::assertArrayNotHasKey('storedName', $receipt);
+        $list = $module->call('budgetcheck_list_transactions', $arguments, 'alice');
+        self::assertArrayNotHasKey('receipts', $list['structuredContent']['transactions'][0]);
     }
 
     public function testWorkspaceAndCategorySetupToolsAreDiscoverable(): void {
@@ -187,6 +227,13 @@ final class BudgetCheckModuleTest extends TestCase {
         $recordPaymentPlan = $module->preview('budgetcheck_record_internal_settlement', $debtArgs + [
             'paidOn' => '2026-12-02', 'amountMinor' => 702,
         ], 'alice');
+        $compensationPlan = $module->preview('budgetcheck_record_internal_settlement', $debtArgs + [
+            'paidOn' => '2026-12-02', 'amountMinor' => 702, 'settlementType' => 'expense_compensation',
+            'concept' => 'Advance for parts',
+        ], 'alice');
+        $compensationText = $module->renderPlan('budgetcheck_record_internal_settlement', $compensationPlan);
+        self::assertStringContainsString('expense compensation', $compensationText);
+        self::assertStringContainsString('Advance for parts', $compensationText);
         $cancelDebtPlan = $module->preview('budgetcheck_cancel_internal_debt', $debtArgs + [
             'reason' => 'Duplicate recording',
         ], 'alice');
@@ -215,7 +262,7 @@ final class BudgetCheckModuleTest extends TestCase {
             'budgetcheck_create_recurring_expense' => $recurringCreatePlan,
             'budgetcheck_update_recurring_expense' => $recurringUpdatePlan,
             'budgetcheck_record_internal_debt' => $createDebtPlan,
-            'budgetcheck_record_internal_settlement' => $recordPaymentPlan,
+            'budgetcheck_record_internal_settlement' => $compensationPlan,
             'budgetcheck_cancel_internal_debt' => $cancelDebtPlan,
             'budgetcheck_reverse_internal_settlement' => $reversePlan,
             'budgetcheck_attach_transaction_receipt' => $receiptPlan,
@@ -386,7 +433,7 @@ final class BudgetCheckModuleTest extends TestCase {
         $members = new BudgetCheckMembers($access, $native);
         $recurring = new BudgetCheckRecurringRules($access, $native);
         $debtOperations = new InternalDebtOperations(
-            new BudgetCheckDebtAccess($access, $native, $users), new InternalDebtStore($db, $clock), $db, static function (): void {},
+            new BudgetCheckDebtAccess($access, $native), new InternalDebtStore($db, $clock), $db, static function (): void {},
         );
 
         $source = $this->createStub(File::class);
@@ -405,7 +452,7 @@ final class BudgetCheckModuleTest extends TestCase {
         $urls = $this->createStub(IURLGenerator::class);
         $urls->method('linkToRouteAbsolute')->willReturn('https://nextcloud.example/f/120');
         $receipts = new BudgetCheckReceiptLinks(
-            $access, $native, new BudgetCheckReceiptStore($db, $clock), new BudgetCheckReceiptFiles($root, $guard, $urls),
+            $access, $native, new BudgetCheckReceiptFiles($root, $guard, $urls),
             $db, static function (): void {},
         );
 
@@ -429,12 +476,21 @@ final class BudgetCheckModuleTest extends TestCase {
                 RecordInternalSettlement::class => fn () => new RecordInternalSettlement($writes, $debtOperations),
                 CancelInternalDebt::class => fn () => new CancelInternalDebt($writes, $debtOperations),
                 ReverseInternalSettlement::class => fn () => new ReverseInternalSettlement($writes, $debtOperations),
+                \OCA\Mcp\Modules\Check\BudgetCheck\Tools\ListTransactions::class => fn () =>
+                    new \OCA\Mcp\Modules\Check\BudgetCheck\Tools\ListTransactions(
+                        new \OCA\Mcp\Modules\Check\BudgetCheck\Reading\BudgetCheckReader($access, $native),
+                        $receipts,
+                        static fn (): bool => true,
+                    ),
                 AttachTransactionReceipt::class => fn () => new AttachTransactionReceipt($writes, $receipts),
                 default => static fn () => throw new \LogicException('Read factory unused in this test.'),
             };
         }
 
-        return [new BudgetCheckModule($factories, $access), $nativeServices, $lock];
+        return [new BudgetCheckModule(
+            $factories, $access, null, $native->supportsFileReferences(...),
+            static fn (): bool => $nativeServices->debtCapability,
+        ), $nativeServices, $lock];
     }
 }
 
@@ -458,14 +514,19 @@ final class BudgetCheckTestServices {
         'groupKey' => null, 'isActive' => true,
     ];
     public object $budgets;
+    public array $attachments = [];
+    public bool $fileReferenceCapability = true;
+    public bool $debtCapability = true;
     public array $transactionCreates = [];
     public array $transactionUpdates = [];
     private object $snapshots;
     private object $access;
+    private object $debts;
     public bool $existingTarget;
 
     public function __construct(bool $existingTarget, bool $closedMonth) {
         $this->existingTarget = $existingTarget;
+        $this->debts = new BudgetCheckDebtPlanFixture();
         $this->snapshots = new class($closedMonth) {
             public function __construct(private bool $closed) {}
             public function isMonthClosed(int $workspaceId, string $month): bool { return $this->closed; }
@@ -549,6 +610,7 @@ final class BudgetCheckTestServices {
                 }
             },
             'OCA\\BudgetCheck\\Service\\BudgetService' => $this->budgets,
+            'OCA\\BudgetCheck\\Service\\InternalDebtService' => $this->debts,
             'OCA\\BudgetCheck\\Service\\RecurringRuleService' => new class {
                 public function ownerWorkspaceId(int $ruleId): ?int { return $ruleId === 88 ? 4 : null; }
                 public function loadHydrated(int $ruleId, string $currencyCode): array {
@@ -563,12 +625,32 @@ final class BudgetCheckTestServices {
                     return $categoryId === 9 && $workspaceId === 4 ? $this->owner->category : null;
                 }
             },
+            'OCA\\BudgetCheck\\Service\\TransactionAttachmentService' => new class($this) {
+                public function __construct(private BudgetCheckTestServices $owner) {}
+                public function supportsFileReferences(): bool {
+                    return $this->owner->fileReferenceCapability;
+                }
+                public function listForTransaction(int $transactionId, string $uid): array {
+                    return $transactionId === 55 && $uid === 'alice' ? $this->owner->attachments : [];
+                }
+                public function linkExistingFile(int $transactionId, string $uid, int $fileId, string $etag): array {
+                    if ($transactionId !== 55 || $uid !== 'alice' || $fileId !== 120 || $etag !== 'receipt-etag') {
+                        throw new \LogicException('Unexpected file reference.');
+                    }
+                    $attachment = ['id' => 80, 'sourceFileId' => $fileId];
+                    $this->owner->attachments[] = $attachment;
+                    return $attachment;
+                }
+            },
             'OCA\\BudgetCheck\\Service\\TransactionService' => new class($this) {
                 public function __construct(private BudgetCheckTestServices $owner) {}
                 public function validateCreatePayload(int $workspaceId, string $uid, array $payload, array $workspace, array $category, ?array $bookingStatus = null): void {}
                 public function create(int $workspaceId, string $uid, array $payload, array $workspace, array $category, ?array $bookingStatus = null): array {
                     $this->owner->transactionCreates[] = [$workspaceId, $uid, $payload];
                     return ['id' => 55, 'version' => 1, 'direction' => $payload['direction'], 'bookingDate' => $payload['bookingDate'], 'amount' => ['minor' => $payload['amountMinor']]];
+                }
+                public function listForWorkspace(int $workspaceId, string $uid, array $filters, array $workspace): array {
+                    return ['items' => [['id' => 55, 'title' => 'Parts']], 'window' => [], 'total' => 1];
                 }
                 public function loadForWorkspace(int $transactionId, int $workspaceId): ?array {
                     return $transactionId === 55 && $workspaceId === 4 ? [
@@ -585,5 +667,58 @@ final class BudgetCheckTestServices {
             'OCA\\BudgetCheck\\Service\\SnapshotService' => $this->snapshots,
             default => throw new \LogicException('Unexpected BudgetCheck service: ' . $class),
         };
+    }
+}
+
+
+final class BudgetCheckDebtPlanFixture {
+    private array $debt = [
+        'id' => 1, 'title' => 'Advance', 'currency' => 'EUR', 'currencyDecimals' => 2, 'outstandingMinor' => 12005,
+    ];
+    private array $settlement = ['id' => 1, 'amountMinor' => 702];
+
+    public function supportsInternalDebts(): bool { return true; }
+
+    public function legacyImportStatus(int $workspaceId, string $uid, array $legacy): never {
+        throw new \LogicException('The plan fixture contains no legacy debts.');
+    }
+
+    public function importLegacy(int $workspaceId, string $uid, array $legacy): never {
+        throw new \LogicException('The plan fixture contains no legacy debts.');
+    }
+
+    public function prepareCreate(int $workspaceId, string $uid, array $input): array {
+        return ['after' => array_intersect_key($input, array_flip(['title', 'debtorId', 'creditorId', 'amountMinor', 'incurredOn']))];
+    }
+
+    public function createForWorkspace(int $workspaceId, string $uid, array $input): array {
+        return $this->debt;
+    }
+
+    public function readForWorkspace(int $workspaceId, int $debtId, string $uid, int $afterId, int $limit): array {
+        return ['debt' => $this->debt, 'settlements' => [$this->settlement]];
+    }
+
+    public function prepareSettlement(int $workspaceId, int $debtId, string $uid, int $amountMinor, string $paidOn, string $settlementType = 'payment', ?string $concept = null): array {
+        return ['before' => $this->debt, 'after' => [
+            'amountMinor' => $amountMinor, 'outstandingMinor' => 11303, 'paidOn' => $paidOn,
+            'settlementType' => $settlementType, 'concept' => $concept,
+        ]];
+    }
+
+    public function settleForWorkspace(int $workspaceId, int $debtId, string $uid, int $amount, string $paidOn, string $settlementType = 'payment', ?string $concept = null): array {
+        $this->debt['outstandingMinor'] = 11303;
+        return ['debt' => $this->debt, 'settlement' => $this->settlement];
+    }
+
+    public function prepareCancellation(int $workspaceId, int $debtId, string $uid, string $reason): array {
+        return ['before' => $this->debt, 'after' => ['reason' => $reason]];
+    }
+
+    public function prepareReversal(int $workspaceId, int $debtId, int $settlementId, string $uid, string $reason): array {
+        return [
+            'before' => $this->debt, 'settlement' => $this->settlement,
+            'after' => ['reason' => $reason, 'outstandingMinor' => 12005],
+        ];
     }
 }

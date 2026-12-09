@@ -165,7 +165,6 @@ final class CheckRegistration {
             static fn (ContainerInterface $c) => new BudgetCheck\Receipts\BudgetCheckReceiptLinks(
                 $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
                 $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
-                $c->get(BudgetCheck\Receipts\BudgetCheckReceiptStore::class),
                 $c->get(BudgetCheck\Receipts\BudgetCheckReceiptFiles::class),
                 $c->get(IDBConnection::class),
             ));
@@ -185,6 +184,8 @@ final class CheckRegistration {
                 self::factories($c, BudgetCheck\BudgetCheckToolCatalog::classes()),
                 $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
                 $c->get(LoggerInterface::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->supportsFileReferences(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->supportsInternalDebts(...),
             ));
         $context->registerService(MaintenanceCheck\Integration\MaintenanceCheckNativeServices::class,
             static fn (ContainerInterface $c) => new MaintenanceCheck\Integration\MaintenanceCheckNativeServices($c->get(...)));

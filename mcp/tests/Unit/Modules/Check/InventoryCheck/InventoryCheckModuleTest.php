@@ -273,6 +273,23 @@ final class InventoryCheckModuleTest extends TestCase {
         }
     }
 
+    public function testNotificationFailureDoesNotHideCommittedAdjustment(): void {
+        [$module, $native] = $this->writeFixture();
+        $arguments = ['itemId' => 6, 'locationId' => 4, 'delta' => 1, 'reasonCode' => 'correction'];
+        $plan = $module->call('inventorycheck_adjust_stock', $arguments, 'alice')['structuredContent'];
+        $native->failNotification = true;
+
+        $result = $module->call('inventorycheck_adjust_stock', $arguments + [
+            'confirm' => true,
+            'plan_state' => $plan['plan_state'],
+            'operation_id' => $plan['operation_id'],
+        ], 'alice')['structuredContent'];
+
+        self::assertSame('succeeded', $result['operation']['state']);
+        self::assertSame(1, $native->adjustCalls);
+        self::assertSame(1, $native->notifications);
+    }
+
     public function testAdjustmentUsesWholeUnitStorageWhenFractionalScaleIsDisabled(): void {
         [$module, $native] = $this->writeFixture(scale: 0);
         $arguments = ['itemId' => 6, 'locationId' => 4, 'delta' => 1, 'reasonCode' => 'correction'];
@@ -516,6 +533,7 @@ final class InventoryCheckFakeServices {
     public array $transferArguments = [];
     public array $adjustArguments = [];
     public bool $failAdjustment = false;
+    public bool $failNotification = false;
 
     public function __construct(public bool $allowed = true, public bool $office = true) {}
 
@@ -596,6 +614,9 @@ final class InventoryCheckFakeServices {
                 }
                 public function notifyLowStockAfterChange(int $itemId): void {
                     ++$this->owner->notifications;
+                    if ($this->owner->failNotification) {
+                        throw new \RuntimeException('notification delivery failed');
+                    }
                 }
                 public function transfer(string $actorUid, int $itemId, int $fromLocationId, int $toLocationId, int $qty, ?string $reason, ?string $lotCode = null, ?string $locationCode = null, ?string $toLocationCode = null): array {
                     ++$this->owner->transferCalls;

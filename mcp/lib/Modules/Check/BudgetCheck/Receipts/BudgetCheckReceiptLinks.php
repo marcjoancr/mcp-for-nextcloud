@@ -14,14 +14,12 @@ use OCA\Mcp\Modules\Check\BudgetCheck\Integration\BudgetCheckNativeServices;
 use OCP\IDBConnection;
 
 final class BudgetCheckReceiptLinks {
-    private const MAX_PER_TRANSACTION = 10;
     private Closure $lockWorkspace;
 
     /** @param (Closure(IDBConnection,int):void)|null $lockWorkspace */
     public function __construct(
         private BudgetCheckAccess $access,
         private BudgetCheckNativeServices $native,
-        private BudgetCheckReceiptStore $store,
         private BudgetCheckReceiptFiles $files,
         private IDBConnection $db,
         ?Closure $lockWorkspace = null,
@@ -47,24 +45,20 @@ final class BudgetCheckReceiptLinks {
             || $this->native->snapshots()->isMonthClosed($workspaceId, substr($transaction['booking_date'], 0, 7))) {
             throw new ToolFailure(ToolFailure::CONFLICT);
         }
-        $workspaceKey = self::workspaceKey($workspace);
-        $transactionKey = self::transactionKey($transaction);
-        $existing = array_filter(
-            $this->store->receiptLinks($workspaceKey, [$transactionId]),
-            static fn (array $row): bool => $row['transaction_key'] === $transactionKey,
-        );
-        if (count($existing) >= self::MAX_PER_TRANSACTION || in_array($file['fileId'], array_map('intval', array_column($existing, 'file_id')), true)) {
-            throw new ToolFailure(ToolFailure::CONFLICT);
+        foreach ($this->native->attachments()->listForTransaction($transactionId, $uid) as $attachment) {
+            if (($attachment['sourceFileId'] ?? null) === $file['fileId']) {
+                throw new ToolFailure(ToolFailure::CONFLICT);
+            }
         }
         return [
             'target' => [
                 'workspaceId' => $workspaceId,
                 'workspaceName' => $workspace['name'],
-                'workspaceKey' => $workspaceKey,
+                'workspaceKey' => self::workspaceKey($workspace),
                 'transactionId' => $transactionId,
                 'transactionTitle' => $transaction['title'],
                 'transactionVersion' => (int)$transaction['version'],
-                'transactionKey' => $transactionKey,
+                'transactionKey' => self::transactionKey($transaction),
             ],
             'after' => ['receipt' => $file],
         ];
@@ -73,10 +67,8 @@ final class BudgetCheckReceiptLinks {
     public function apply(array $state, string $uid): array {
         $target = $state['target'];
         $receipt = $state['after']['receipt'];
-        $this->store->add(
-            $target['workspaceKey'], $target['transactionId'], $target['transactionKey'],
-            $receipt['fileId'], $receipt['etag'], $uid,
-        );
+        $attachment = $this->link($target['transactionId'], $receipt['fileId'], $receipt['etag'], $uid);
+        $receipt['id'] = $attachment['id'];
         unset($receipt['etag']);
         return ['workspaceId' => $target['workspaceId'], 'transactionId' => $target['transactionId'], 'receipt' => $receipt];
     }
@@ -87,12 +79,13 @@ final class BudgetCheckReceiptLinks {
                 throw new ToolFailure(ToolFailure::NOT_FOUND);
             }
         }
-        $workspace = $this->workspace($arguments['workspaceId'], $uid);
-        $transaction = $this->transaction($arguments['workspaceId'], $arguments['transactionId']);
+        $this->workspace($arguments['workspaceId'], $uid);
+        $this->transaction($arguments['workspaceId'], $arguments['transactionId']);
         $this->file($uid, $arguments['fileId']);
         if ($refs !== []) {
-            foreach ($this->store->receiptLinks(self::workspaceKey($workspace), [$arguments['transactionId']]) as $row) {
-                if ($row['transaction_key'] === self::transactionKey($transaction) && (int)$row['file_id'] === $arguments['fileId']) {
+            foreach ($this->native->attachments()->listForTransaction($arguments['transactionId'], $uid) as $attachment) {
+                if (($attachment['sourceFileId'] ?? null) === $arguments['fileId']
+                    && ($refs['budgetcheck_receipt_id'] ?? $attachment['id']) === $attachment['id']) {
                     return;
                 }
             }
@@ -105,38 +98,85 @@ final class BudgetCheckReceiptLinks {
             'budgetcheck_workspace_id' => $result['workspaceId'],
             'budgetcheck_transaction_id' => $result['transactionId'],
             'budgetcheck_receipt_file_id' => $result['receipt']['fileId'],
+            'budgetcheck_receipt_id' => $result['receipt']['id'],
         ];
     }
 
     /** @param list<int> $transactionIds @return array<int,list<array>> */
     public function readVisible(int $workspaceId, array $transactionIds, string $uid): array {
-        $workspace = $this->access->workspace($workspaceId, $uid);
+        $this->access->workspace($workspaceId, $uid);
         $this->files->refreshScope();
         $visible = [];
-        $transactions = [];
         $files = [];
-        foreach ($this->store->receiptLinks(self::workspaceKey($workspace), $transactionIds) as $row) {
-            $transactionId = (int)$row['transaction_id'];
-            if (!array_key_exists($transactionId, $transactions)) {
-                $transactions[$transactionId] = $this->native->transactions()->loadForWorkspace($transactionId, $workspaceId);
+        foreach ($transactionIds as $transactionId) {
+            try {
+                $attachments = $this->native->attachments()->listForTransaction($transactionId, $uid);
+            } catch (\Throwable $failure) {
+                if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                    continue;
+                }
+                throw $failure;
             }
-            $transaction = $transactions[$transactionId];
-            if ($transaction === null || $transaction['deleted_at'] !== null || $row['transaction_key'] !== self::transactionKey($transaction)) {
-                continue;
-            }
-            $fileId = (int)$row['file_id'];
-            if (!array_key_exists($fileId, $files)) {
-                $files[$fileId] = $this->files->find($uid, $fileId);
-            }
-            $file = $files[$fileId];
-            if ($file !== null) {
-                $file['changedSinceLink'] = $file['etag'] !== $row['file_etag'];
-                $file['linkedAt'] = (int)$row['linked_at'];
-                unset($file['etag']);
-                $visible[$transactionId][] = $file;
+            foreach ($attachments as $attachment) {
+                $sourceId = $attachment['sourceFileId'] ?? null;
+                if ($sourceId !== null) {
+                    if (!array_key_exists($sourceId, $files)) {
+                        $files[$sourceId] = $this->files->find($uid, $sourceId);
+                    }
+                    if ($files[$sourceId] === null) {
+                        continue;
+                    }
+                    $file = $files[$sourceId];
+                    unset($file['etag']);
+                    $visible[$transactionId][] = ['id' => $attachment['id']] + $file;
+                    continue;
+                }
+                $visible[$transactionId][] = [
+                    'id' => $attachment['id'],
+                    'name' => $attachment['fileName'],
+                    'mimeType' => $attachment['mimeType'],
+                    'size' => $attachment['fileSize'],
+                    'createdAt' => $attachment['createdAt'],
+                    'url' => $attachment['downloadUrl'],
+                ];
             }
         }
         return $visible;
+    }
+
+    /** Recheck a legacy identity and file under the original actor's current authorization. */
+    public function rehearseLegacyReference(int $workspaceId, string $workspaceKey, array $row, bool $apply): array {
+        $uid = $row['linked_by'];
+        $transactionId = (int)$row['transaction_id'];
+        $fileId = (int)$row['file_id'];
+        $workspace = $this->workspace($workspaceId, $uid);
+        if ($apply) {
+            ($this->lockWorkspace)($this->db, $workspaceId);
+            $workspace = $this->workspace($workspaceId, $uid);
+        }
+        $transaction = $this->transaction($workspaceId, $transactionId);
+        $expectedEtag = $row['file_etag'];
+        if (!hash_equals($workspaceKey, self::workspaceKey($workspace))
+            || !hash_equals($row['transaction_key'], self::transactionKey($transaction))
+            || !$this->native->attachments()->canReferenceExistingFile($uid, $fileId, $expectedEtag)
+            || !$workspace['isActive'] || $workspace['isClosed']
+            || $this->native->snapshots()->isMonthClosed($workspaceId, substr($transaction['booking_date'], 0, 7))) {
+            throw new ToolFailure(ToolFailure::CONFLICT);
+        }
+        return $apply ? $this->link($transactionId, $fileId, $expectedEtag, $uid) : [];
+    }
+
+    private function link(int $transactionId, int $fileId, string $etag, string $uid): array {
+        try {
+            return $this->native->attachments()->linkExistingFile($transactionId, $uid, $fileId, $etag);
+        } catch (\InvalidArgumentException $failure) {
+            throw new ToolFailure($failure->getMessage());
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
     }
 
     private function workspace(int $id, string $uid): array {
@@ -160,7 +200,7 @@ final class BudgetCheckReceiptLinks {
         return $this->files->find($uid, $id) ?? throw new ToolFailure(ToolFailure::NOT_FOUND);
     }
 
-    private static function workspaceKey(array $workspace): string {
+    public static function workspaceKey(array $workspace): string {
         return hash('sha256', json_encode([$workspace['id'], $workspace['createdBy'], $workspace['createdAt']], JSON_THROW_ON_ERROR));
     }
 
