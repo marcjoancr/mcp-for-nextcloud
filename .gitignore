@@ -69,4 +69,5 @@ AGENTS.md
 !/mcp/src/admin/logs/
 /mcp/js/admin.js
 /mcp/js/personal.js
+/mcp/css/personal-ui.css
 /mcp/js/files.js

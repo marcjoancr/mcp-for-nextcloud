@@ -3,6 +3,7 @@
 import { createNextcloud } from '../platform/nextcloud.js'
 import { createRequest } from '../platform/http.js'
 import { mountPersonalScope } from '../settings/resource-scope.js'
+import { mountConnectionTools } from '../settings/connection-tools.js'
 import { mountConnections } from '../settings/connections.js'
 import { mountConsent } from '../settings/consent.js'
 
@@ -12,6 +13,8 @@ if (consent) mountConsent(consent)
 const root = document.getElementById('mcp-personal')
 if (root) {
     const host = createNextcloud()
-    mountPersonalScope({ root, ...host, request: createRequest(host) })
-    mountConnections({ root: root.querySelector('#mcp-connections'), pageRoot: root, mode: 'personal', ...host, request: createRequest(host) })
+    const request = createRequest(host)
+    const toolSelector = mountConnectionTools(root.querySelector('#mcp-connection-tools'), request, host.t)
+    mountPersonalScope({ root, ...host, request })
+    mountConnections({ root: root.querySelector('#mcp-connections'), pageRoot: root, mode: 'personal', ...host, request, toolSelector })
 }

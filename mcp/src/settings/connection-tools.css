@@ -1,0 +1,76 @@
+/*
+ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+.mcp-connection-tools .mcp-connection-tools__content {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.mcp-connection-tools__hint {
+    margin-block: 0 12px;
+}
+
+.mcp-connection-tools__search {
+    flex-shrink: 0;
+    margin-block: 4px 8px;
+}
+
+#mcp-tool-selection-status:not(:empty) {
+    margin-block: 4px 8px;
+}
+
+#mcp-tool-selection-list {
+    overflow: auto;
+    overscroll-behavior: contain;
+    min-block-size: 0;
+}
+
+#mcp-tool-selection-list > details {
+    border-block-start: 1px solid var(--color-border);
+}
+
+#mcp-tool-selection-list summary {
+    cursor: pointer;
+    padding-block: 12px;
+    font-weight: 600;
+}
+
+#mcp-tool-selection-list ul {
+    list-style: disc;
+    padding-inline-start: 24px;
+}
+
+.mcp-connection-tools__row {
+    padding: 4px;
+    border-block-start: 1px solid var(--color-border);
+    overflow-wrap: anywhere;
+}
+
+.mcp-connection-tools__variants {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    min-inline-size: 0;
+    margin-inline-start: 28px;
+}
+
+.mcp-connection-tools .dialog__actions {
+    flex-wrap: wrap;
+    align-items: center;
+    border-block-start: 1px solid var(--color-border);
+    padding-block-start: 8px;
+}
+
+.mcp-connection-tools__count {
+    flex: 1 1 12rem;
+    color: var(--color-text-maxcontrast);
+}
+
+.mcp-connection-tools__buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}

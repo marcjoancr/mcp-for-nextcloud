@@ -1765,30 +1765,6 @@ body[data-themes*="dark"] #mcp-admin {
 	#mcp-admin .mcp-compare-service-block { grid-column: 1 / -1; }
 }
 /* Tool permissions use one assignment control and one visible effective result per catalog row. */
-.mcp-tool-selection-dialog {
-	width: min(680px, calc(100vw - 32px));
-	max-height: min(80vh, 820px);
-	padding: 24px;
-	border: 1px solid var(--color-border);
-	border-radius: var(--border-radius, 12px);
-	background: var(--color-main-background);
-	color: var(--color-main-text);
-}
-.mcp-tool-selection-dialog::backdrop { background: rgb(0 0 0 / 45%); }
-.mcp-tool-selection-dialog h2 { margin-block: 0 8px; }
-.mcp-tool-selection-close { display: flex; justify-content: flex-end; }
-.mcp-tool-selection-group { display: grid; }
-.mcp-tool-selection-group details,
-.mcp-tool-selection-list > details { border-top: 1px solid var(--color-border); }
-.mcp-tool-selection-group summary,
-.mcp-tool-selection-list > details > summary { padding-block: 12px; font-weight: 700; cursor: pointer; }
-.mcp-tool-selection-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 4px; border-top: 1px solid var(--color-border); }
-.mcp-tool-selection-row > span { display: grid; gap: 3px; }
-.mcp-tool-variants { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 8px 0 2px 28px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--border-radius); }
-.mcp-tool-variants legend { padding: 0 4px; color: var(--color-text-maxcontrast); font-size: 13px; }
-.mcp-tool-variants label { display: inline-flex; align-items: center; gap: 7px; }
-.mcp-tool-selection-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--color-border); }
-
 .mcp-tool-permissions { min-inline-size: 0; }
 #mcp-admin .mcp-tool-permissions [hidden] { display: none; }
 .mcp-tabs-on .mcp-tools-advanced:not([open]) { display: none; }
