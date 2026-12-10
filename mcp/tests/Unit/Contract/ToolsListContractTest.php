@@ -118,6 +118,11 @@ final class ToolsListContractTest extends TestCase {
             return new CustomerCheck\CustomerCheckModule(
                 array_fill_keys(array_keys(CustomerCheck\CustomerCheckToolCatalog::definitions()), static fn () => throw new \LogicException('Metadata only')),
                 new CustomerCheck\Access\CustomerCheckAccess($apps, $users, new CustomerCheck\Integration\CustomerCheckNativeServices($native->service(...))),
+                proposalsAvailable: static fn (): bool => true,
+                evidenceAvailable: static fn (): bool => true,
+                acceptedProjectLinksAvailable: static fn (): bool => true,
+                dossierLinksAvailable: static fn (): bool => true,
+                dossierContractsAvailable: static fn (): bool => true,
             );
         }
         if (in_array($class, \OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES, true)) {
@@ -230,7 +235,7 @@ final class ToolsListContractTest extends TestCase {
         $this->assertSame(count($names), count(array_unique($names)), 'tool names must be unique');
         $this->assertContains('logs_list', $names);
         $this->assertContains('logs_analyze', $names);
-        foreach (['customercheck' => 16, 'projectcheck' => 11, 'contractcheck' => 8, 'inventorycheck' => 13, 'budgetcheck' => 29, 'maintenancecheck' => 7, 'worktimecheck' => 6, 'defectcheck' => 4, 'ticketcheck' => 6, 'expensecheck' => 4, 'dutycheck' => 3, 'nachweischeck' => 7, 'bookingcheck' => 4, 'kanzleicheck' => 3, 'healthcheck' => 3, 'surveycheck' => 2, 'audiocheck' => 5, 'homecheck' => 3, 'tourcheck' => 3, 'snackcheck' => 3, 'carecheck' => 3] as $app => $count) {
+        foreach (['customercheck' => 40, 'projectcheck' => 22, 'contractcheck' => 25, 'inventorycheck' => 38, 'budgetcheck' => 97, 'maintenancecheck' => 7, 'worktimecheck' => 6, 'defectcheck' => 4, 'ticketcheck' => 6, 'expensecheck' => 5, 'dutycheck' => 3, 'nachweischeck' => 7, 'bookingcheck' => 4, 'kanzleicheck' => 3, 'healthcheck' => 3, 'surveycheck' => 2, 'audiocheck' => 5, 'homecheck' => 3, 'tourcheck' => 3, 'snackcheck' => 3, 'carecheck' => 3] as $app => $count) {
             $this->assertCount($count, array_filter($names, static fn (string $name): bool => str_starts_with($name, $app . '_')), $app);
         }
     }

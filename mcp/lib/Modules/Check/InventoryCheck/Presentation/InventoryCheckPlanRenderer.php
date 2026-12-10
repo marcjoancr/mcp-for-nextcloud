@@ -20,7 +20,11 @@ final class InventoryCheckPlanRenderer {
         $fields = $plan['after'] ?? [];
         if (!is_array($target) || !is_array($fields) || $fields === []) { return null; }
         $lines = [$verb . ' InventoryCheck ' . $subject . ($verb === 'Create' ? '' : ' ' . PlanText::quoted((string)($target['name'] ?? $target['code'] ?? '')))];
-        foreach (['code', 'sku', 'name', 'kind', 'uom', 'trackMode', 'description', 'scanCode', 'parentId', 'notes'] as $field) {
+        foreach ([
+            'code', 'sku', 'name', 'kind', 'uom', 'trackMode', 'description', 'scanCode', 'parentId', 'notes',
+            'reorderLevel', 'targetStock', 'orderPackQty', 'orderPackPriceMinor', 'lastPriceMinor',
+            'supplierName', 'supplierSku', 'supplierNote', 'supplierLeadDays', 'category', 'criticality',
+        ] as $field) {
             if (array_key_exists($field, $fields)) {
                 $value = $fields[$field];
                 $lines[] = $field . ' · ' . PlanText::quoted($value === null ? 'none' : (string)$value);
@@ -61,8 +65,13 @@ final class InventoryCheckPlanRenderer {
                 . ' at location ' . PlanText::quoted((string)$movement['locationName']),
             'Quantity · ' . PlanText::inline((string)$movement['quantity']),
         ];
+        if (isset($movement['orderSheetId'])) {
+            $lines[] = 'Order sheet #' . (int)$movement['orderSheetId'];
+        }
         if (($movement['reason'] ?? null) !== null) { $lines[] = 'Reason · ' . PlanText::quoted((string)$movement['reason']); }
-        if (($movement['lotCode'] ?? null) !== null) { $lines[] = 'Lot or serial · ' . PlanText::quoted((string)$movement['lotCode']); }
+        if (($movement['lotCode'] ?? null) !== null) {
+            $lines[] = 'Tracking · ' . PlanText::inline((string)($movement['trackMode'] ?? '')) . ' · ' . PlanText::quoted((string)$movement['lotCode']);
+        }
         $operation = $plan['operation_id'] ?? '';
         if (is_string($operation) && preg_match('/^[a-f0-9]{32}\\.[0-9]{1,12}\\.[a-f0-9]{64}$/D', $operation) === 1) {
             $lines[] = 'When confirming, repeat operation_id ' . PlanText::code($operation) . '.';
@@ -82,7 +91,9 @@ final class InventoryCheckPlanRenderer {
             'Quantity · ' . PlanText::inline((string)$transfer['quantity']),
         ];
         if (($transfer['reason'] ?? null) !== null) { $lines[] = 'Reason · ' . PlanText::quoted((string)$transfer['reason']); }
-        if (($transfer['lotCode'] ?? null) !== null) { $lines[] = 'Lot or serial · ' . PlanText::quoted((string)$transfer['lotCode']); }
+        if (($transfer['lotCode'] ?? null) !== null) {
+            $lines[] = 'Tracking · ' . PlanText::inline((string)($transfer['trackMode'] ?? '')) . ' · ' . PlanText::quoted((string)$transfer['lotCode']);
+        }
         $operation = $plan['operation_id'] ?? '';
         if (is_string($operation) && preg_match('/^[a-f0-9]{32}\\.[0-9]{1,12}\\.[a-f0-9]{64}$/D', $operation) === 1) {
             $lines[] = 'When confirming, repeat operation_id ' . PlanText::code($operation) . '.';

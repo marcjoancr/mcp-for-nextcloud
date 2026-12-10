@@ -1,0 +1,277 @@
+--- a/lib/Service/CostService.php
++++ b/lib/Service/CostService.php
+@@ -14,6 +14,7 @@
+ use OCA\ContractCheck\Domain\CostRollup;
+ use OCA\ContractCheck\Domain\DateMath;
+ use OCA\ContractCheck\Exception\NotFoundException;
++use OCA\ContractCheck\Exception\ConflictException;
+ use OCA\ContractCheck\Exception\ValidationException;
+ 
+ /**
+@@ -32,6 +33,36 @@
+ 	public function listForContract(int $contractId): array
+ 	{
+ 		return $this->costs->findByContract($contractId);
++	}
++
++	/** Bounded stable-ID page for MCP and other callers that must not load every cost line. */
++	public function listPageForContract(int $contractId, int $afterId = 0, int $limit = 50): array
++	{
++		if ($afterId < 0 || $limit < 1 || $limit > 100) {
++			throw new ValidationException('COST_PAGE_INVALID', 'Invalid cost page cursor or size.');
++		}
++		$rows = $this->costs->findPageByContract($contractId, $afterId, $limit);
++		$hasMore = count($rows) > $limit;
++		$items = array_slice($rows, 0, $limit);
++		return [
++			'items' => $items,
++			'limit' => $limit,
++			'nextAfterId' => $hasMore && $items !== [] ? $items[count($items) - 1]->getId() : null,
++		];
++	}
++
++	public function getForContract(int $contractId, int $costId): Cost
++	{
++		return $this->costs->findForContract($costId, $contractId);
++	}
++
++	/** Requires the caller's transaction; keeps the row locked through its outer commit. */
++	public function getForContractForUpdate(int $contractId, int $costId): Cost
++	{
++		if (!$this->costs->inTransaction()) {
++			throw new \LogicException('A transaction is required before locking a contract cost.');
++		}
++		return $this->costs->findForContract($costId, $contractId, true);
+ 	}
+ 
+ 	/**
+@@ -127,18 +158,19 @@
+ 	}
+ 
+ 	/** @param array<string, mixed> $data */
+-	public function update(int $contractId, int $costId, array $data, string $actorUid): Cost
+-	{
+-		$cost = $this->costs->find($costId);
+-		if ($cost->getContractId() !== $contractId) {
+-			throw new NotFoundException('Cost not found'); // foreign-contract id → uniform 404
+-		}
++	public function update(int $contractId, int $costId, array $data, string $actorUid, ?array $expectedBefore = null): Cost
++	{
+ 		$v = self::validate($data);
+-		$this->apply($cost, $v);
+-		$cost = $this->costs->update($cost);
+-		$this->audit->record($contractId, 'cost_updated', $actorUid, ['costId' => $costId]);
+-
+-		return $cost;
++		return $this->costs->transaction(function () use ($contractId, $costId, $actorUid, $expectedBefore, $v): Cost {
++			$cost = $this->costs->findForContract($costId, $contractId, true);
++			if ($expectedBefore !== null && $cost->toArray() !== $expectedBefore) {
++				throw new ConflictException();
++			}
++			$this->apply($cost, $v);
++			$cost = $this->costs->update($cost);
++			$this->audit->record($contractId, 'cost_updated', $actorUid, ['costId' => $costId]);
++			return $cost;
++		});
+ 	}
+ 
+ 	public function delete(int $contractId, int $costId, string $actorUid): void
+--- a/lib/Service/PartyService.php
++++ b/lib/Service/PartyService.php
+@@ -42,6 +42,15 @@
+ 		return $this->parties->find($id);
+ 	}
+ 
++	/** Requires the caller's transaction; keeps this row locked until outer commit. */
++	public function getForUpdate(int $id): Party
++	{
++		if (!$this->parties->inTransaction()) {
++			throw new \LogicException('A transaction is required before locking a party.');
++		}
++		return $this->parties->findForUpdate($id);
++	}
++
+ 	/** @param array<string, mixed> $data */
+ 	public function create(array $data, string $actorUid): Party
+ 	{
+@@ -62,18 +71,24 @@
+ 	}
+ 
+ 	/** @param array<string, mixed> $data */
+-	public function update(int $id, array $data, string $actorUid): Party
++	public function update(int $id, array $data, string $actorUid, ?array $expectedBefore = null): Party
+ 	{
+ 		$this->requireManager($actorUid);
+-		$p = $this->parties->find($id);
+ 		$v = self::validate($data);
+ 		if ($v['contactUid'] !== null && !$this->userManager->userExists($v['contactUid'])) {
+ 			throw new NotFoundException('Contact user not found');
+ 		}
+-		$this->apply($p, $v);
+-		$p->setUpdatedAt($this->clock->now());
+-
+-		return $this->parties->update($p);
++		return $this->parties->transaction(function () use ($id, $actorUid, $expectedBefore, $v): Party {
++			$p = $this->parties->findForUpdate($id);
++			// Recheck manager authority after acquiring the row lock.
++			$this->requireManager($actorUid);
++			if ($expectedBefore !== null && $p->toArray() !== $expectedBefore) {
++				throw new \OCA\ContractCheck\Exception\ConflictException();
++			}
++			$this->apply($p, $v);
++			$p->setUpdatedAt($this->clock->now());
++			return $this->parties->update($p);
++		});
+ 	}
+ 
+ 	public function archive(int $id, string $actorUid): Party
+@@ -89,11 +104,13 @@
+ 	private function setArchived(int $id, bool $archived, string $actorUid): Party
+ 	{
+ 		$this->requireManager($actorUid);
+-		$p = $this->parties->find($id);
+-		$p->setArchived($archived ? 1 : 0);
+-		$p->setUpdatedAt($this->clock->now());
+-
+-		return $this->parties->update($p);
++		return $this->parties->transaction(function () use ($id, $archived, $actorUid): Party {
++			$p = $this->parties->findForUpdate($id);
++			$this->requireManager($actorUid);
++			$p->setArchived($archived ? 1 : 0);
++			$p->setUpdatedAt($this->clock->now());
++			return $this->parties->update($p);
++		});
+ 	}
+ 
+ 	private function requireManager(string $uid): void
+--- a/lib/Db/CostMapper.php
++++ b/lib/Db/CostMapper.php
+@@ -33,6 +33,54 @@
+ 		} catch (\Throwable) {
+ 			throw new NotFoundException('Cost not found');
+ 		}
++	}
++
++	public function inTransaction(): bool
++	{
++		return $this->db->inTransaction();
++	}
++
++	/** @template T @param \Closure():T $work @return T */
++	public function transaction(\Closure $work): mixed
++	{
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) { $this->db->beginTransaction(); }
++		try {
++			$result = $work();
++			if ($ownsTransaction) { $this->db->commit(); }
++			return $result;
++		} catch (\Throwable $failure) {
++			if ($ownsTransaction && $this->db->inTransaction()) { $this->db->rollBack(); }
++			throw $failure;
++		}
++	}
++
++	/** Find a cost only through its owning contract, preserving the API's uniform not-found behavior. */
++	public function findForContract(int $id, int $contractId, bool $forUpdate = false): Cost
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from($this->getTableName())
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('contract_id', $qb->createNamedParameter($contractId, IQueryBuilder::PARAM_INT)));
++		if ($forUpdate) {
++			$qb->forUpdate();
++		}
++		try {
++			return $this->findEntity($qb);
++		} catch (\Throwable) {
++			throw new NotFoundException('Cost not found');
++		}
++	}
++
++	/** @return list<Cost> */
++	public function findPageByContract(int $contractId, int $afterId, int $limit): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from($this->getTableName())
++			->where($qb->expr()->eq('contract_id', $qb->createNamedParameter($contractId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)))
++			->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++		return $this->findEntities($qb);
+ 	}
+ 
+ 	/** @return list<Cost> */
+--- a/lib/Db/PartyMapper.php
++++ b/lib/Db/PartyMapper.php
+@@ -28,6 +28,40 @@
+ 		$qb->select('*')->from($this->getTableName())
+ 			->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)));
+ 
++		try {
++			return $this->findEntity($qb);
++		} catch (\Throwable) {
++			throw new NotFoundException('Party not found');
++		}
++	}
++
++	public function inTransaction(): bool
++	{
++		return $this->db->inTransaction();
++	}
++
++	/** @template T @param \Closure():T $work @return T */
++	public function transaction(\Closure $work): mixed
++	{
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) { $this->db->beginTransaction(); }
++		try {
++			$result = $work();
++			if ($ownsTransaction) { $this->db->commit(); }
++			return $result;
++		} catch (\Throwable $failure) {
++			if ($ownsTransaction && $this->db->inTransaction()) { $this->db->rollBack(); }
++			throw $failure;
++		}
++	}
++
++	/** Must be called in a transaction; the row remains locked through the outer commit. */
++	public function findForUpdate(int $id): Party
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from($this->getTableName())
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
++			->forUpdate();
+ 		try {
+ 			return $this->findEntity($qb);
+ 		} catch (\Throwable) {
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -63,7 +63,7 @@
+ - MySQL oder PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.0.4.1</version>
++	<version>1.0.4.2</version>
+ 	<licence>agpl</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de/">Software by Design GbR</author>
+ 	<namespace>ContractCheck</namespace>
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.0.4
++1.0.4.2
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,12 @@
+ 
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
++
++## 1.0.4.2 - 2026-12-10
++
++- Add bounded stable-ID cost paging for MCP reads.
++- Serialize native cost and party updates with row locks and transactions; optional expected snapshots reject stale confirmed updates while preserving existing caller signatures.
++- No database migration required.
+ 
+ ## 1.0.4 - 2026-11-25
+ 

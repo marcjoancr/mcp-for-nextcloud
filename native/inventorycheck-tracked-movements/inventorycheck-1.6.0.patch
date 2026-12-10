@@ -1,0 +1,204 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index 429fbd0..3e37cc2 100644
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -317,7 +317,7 @@ Vi forbedrer denne appen med bruk i praksis. Feilrapporter, friksjon og idéer h
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/04.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+-	<version>1.6.0.2</version>
++	<version>1.6.0.3</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>InventoryCheck</namespace>
+diff --git a/appinfo/version b/appinfo/version
+index cc5202e..dd23255 100644
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.6.0.2
++1.6.0.3
+diff --git a/lib/Db/MovementMapper.php b/lib/Db/MovementMapper.php
+index 5fc1fd3..6393dec 100644
+--- a/lib/Db/MovementMapper.php
++++ b/lib/Db/MovementMapper.php
+@@ -216,6 +216,43 @@ class MovementMapper extends QBMapper
+ 		return $out;
+ 	}
+ 
++	/**
++	 * Lock and sum current exact-code ledger rows after the caller has locked
++	 * the corresponding balance row. An optional location narrows ordinary lot
++	 * checks; serial callers omit it and already hold the exclusive item lock.
++	 * Same-location writers serialize on the balance row, so no new matching
++	 * row can be inserted while the availability decision is made.
++	 *
++	 * @return array<int, int> locationId → signed net qty
++	 */
++	public function sumQtyDeltaByItemLotPerLocationForUpdate(
++		int $itemId,
++		string $lotCode,
++		?int $locationId = null,
++	): array {
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('location_id', 'qty_delta')
++			->from($this->getTableName())
++			->where($qb->expr()->eq('item_id', $qb->createNamedParameter($itemId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('lot_code', $qb->createNamedParameter($lotCode)))
++			->orderBy('id', 'ASC');
++		if ($locationId !== null) {
++			$qb->andWhere($qb->expr()->eq('location_id', $qb->createNamedParameter($locationId, \PDO::PARAM_INT)));
++		}
++		$sql = $qb->getSQL();
++		if ($this->db->getDatabaseProvider() !== IDBConnection::PLATFORM_SQLITE) {
++			$sql .= ' FOR UPDATE';
++		}
++		$result = $this->db->executeQuery($sql, $qb->getParameters(), $qb->getParameterTypes());
++		$out = [];
++		while ($row = $result->fetch()) {
++			$location = (int)$row['location_id'];
++			$out[$location] = ($out[$location] ?? 0) + (int)$row['qty_delta'];
++		}
++		$result->closeCursor();
++		return $out;
++	}
++
+ 	/**
+ 	 * IV-LOT-EXPIRY-PACK: remaining qty per lot of one item — the single
+ 	 * aggregate behind the FEFO picker (one query, never per-lot loops).
+diff --git a/lib/Service/MovementService.php b/lib/Service/MovementService.php
+index fc2b008..9d3cc22 100644
+--- a/lib/Service/MovementService.php
++++ b/lib/Service/MovementService.php
+@@ -199,6 +199,9 @@ class MovementService
+ 				['itemId' => $itemId, 'locationId' => $locationId],
+ 			]);
+ 			$bal = $locked[$itemId . ':' . $locationId];
++			if ($lockedLot !== null) {
++				$this->assertTrackedSourceAvailability($item, $itemId, $locationId, $lockedLot, $qty, $loc->getCode());
++			}
+ 			$qtyAfter = MovementMath::applyDelta($bal->getQty(), $delta);
+ 
+ 			// SPEC NN-01: force allowNeg=false — custody can never create
+@@ -273,16 +276,15 @@ class MovementService
+ 					]);
+ 				}
+ 			}
+-			if ($trackMode === 'serial') {
+-				$this->checkSerialCapacity($itemId, $lockedLot, $delta);
+-			}
+-
+ 			$this->locations->lockById($locationId, false);
+ 			$this->balances->ensureZeroRow($itemId, $locationId, $now);
+ 			$locked = $this->balances->lockPairs([
+ 				['itemId' => $itemId, 'locationId' => $locationId],
+ 			]);
+ 			$bal = $locked[$itemId . ':' . $locationId];
++			if ($trackMode === 'serial') {
++				$this->checkSerialCapacity($itemId, $lockedLot, $delta);
++			}
+ 			$qtyAfter = MovementMath::applyDelta($bal->getQty(), $delta);
+ 			if (!MovementMath::isValidBalance($qtyAfter)) {
+ 				throw new ValidationException('qty_out_of_range');
+@@ -359,6 +361,9 @@ class MovementService
+ 			]);
+ 			$fromBal = $locked[$itemId . ':' . $fromLocationId];
+ 			$toBal = $locked[$itemId . ':' . $toLocationId];
++			if ($lockedLot !== null) {
++				$this->assertTrackedSourceAvailability($item, $itemId, $fromLocationId, $lockedLot, $qty, $fromLoc->getCode());
++			}
+ 
+ 			$outAfter = MovementMath::applyDelta($fromBal->getQty(), -$qty);
+ 			$inAfter = MovementMath::applyDelta($toBal->getQty(), $qty);
+@@ -417,7 +422,7 @@ class MovementService
+ 		): array {
+ 			$item = $this->lockActiveItemForMovement($itemId);
+ 			$lockedLot = $this->enforceTrackMode($item, $lotCode, 'adjust', 0);
+-			$this->lockActiveLocations([$locationId]);
++			$loc = $this->lockActiveLocations([$locationId])[$locationId];
+ 			$this->balances->ensureZeroRow($itemId, $locationId, $now);
+ 			$locked = $this->balances->lockPairs([
+ 				['itemId' => $itemId, 'locationId' => $locationId],
+@@ -441,6 +446,15 @@ class MovementService
+ 			}
+ 
+ 			$reasonCode = ReasonCodes::requireForAdjust($this->config, $reasonCode);
++			if ($computed['delta'] < 0 && $lockedLot !== null) {
++				$this->assertTrackedSourceAvailability($item, $itemId, $locationId, $lockedLot, -$computed['delta'], $loc->getCode());
++			}
++			if ($item->getTrackMode() === 'serial' && $computed['delta'] !== 0
++				&& abs($computed['delta']) !== QtyScale::serialUnit($this->config)) {
++				throw new ValidationException('serial_qty_must_be_one', '', [
++					['field' => 'qty', 'code' => 'serial_qty_must_be_one'],
++				]);
++			}
+ 
+ 			// An adjust can increase on-hand qty exactly like a receive (e.g.
+ 			// a cycle-count correction) — the serial uniqueness invariant
+@@ -780,6 +794,9 @@ class MovementService
+ 				['itemId' => $itemId, 'locationId' => $locationId],
+ 			]);
+ 			$bal = $locked[$itemId . ':' . $locationId];
++			if ($kind === 'issue' && $lockedLot !== null) {
++				$this->assertTrackedSourceAvailability($item, $itemId, $locationId, $lockedLot, $qty, $loc->getCode());
++			}
+ 			$qtyAfter = MovementMath::applyDelta($bal->getQty(), $delta);
+ 
+ 			if ($kind === 'receive' && $item->getTrackMode() === 'serial' && $lockedLot !== null) {
+@@ -1060,10 +1077,40 @@ class MovementService
+ 	}
+ 
+ 	/**
+-	 * Wave C2: a serial number must never exist more than once across every
+-	 * location at the same time. Capacity is one *display* unit in storage
+-	 * ints ({@see QtyScale::serialUnit}) so scale=3 still allows exactly one
+-	 * physical serial. Called only for qty-increasing operations.
++	 * Require the exact tracked code at the source location before any outbound
++	 * effect. Call only after item/location/balance locks, in the global lock
++	 * order above: same-location writers serialize on the locked balance row;
++	 * serial items additionally hold their exclusive item row.
++	 */
++	private function assertTrackedSourceAvailability(
++		Item $item,
++		int $itemId,
++		int $locationId,
++		string $lotCode,
++		int $qty,
++		string $locationLabel,
++	): void {
++		$perLocation = $this->movements->sumQtyDeltaByItemLotPerLocationForUpdate(
++			$itemId,
++			$lotCode,
++			$item->getTrackMode() === 'serial' ? null : $locationId,
++		);
++		$available = (int)($perLocation[$locationId] ?? 0);
++		if ($item->getTrackMode() === 'serial') {
++			$unit = QtyScale::serialUnit($this->config);
++			if ($qty !== $unit || array_filter($perLocation) !== [$locationId => $unit]) {
++				throw new ConflictException('serial_location_conflict');
++			}
++			return;
++		}
++		if ($available < $qty) {
++			throw new InsufficientStockException(max(0, $available), $locationLabel);
++		}
++	}
++
++	/**
++	 * A serialized receive/return/positive adjustment may add exactly one
++	 * physical unit, and only when its current global net is zero.
+ 	 */
+ 	private function checkSerialCapacity(int $itemId, string $lotCode, int $incomingDelta): void
+ 	{
+@@ -1071,8 +1118,9 @@ class MovementService
+ 			return;
+ 		}
+ 		$unit = QtyScale::serialUnit($this->config);
+-		$current = $this->movements->sumQtyDeltaByItemAndLot($itemId, $lotCode);
+-		if ($current + $incomingDelta > $unit) {
++		$currentByLocation = $this->movements->sumQtyDeltaByItemLotPerLocationForUpdate($itemId, $lotCode);
++		$current = array_filter($currentByLocation);
++		if ($incomingDelta !== $unit || $current !== []) {
+ 			throw new ConflictException('serial_exists');
+ 		}
+ 	}

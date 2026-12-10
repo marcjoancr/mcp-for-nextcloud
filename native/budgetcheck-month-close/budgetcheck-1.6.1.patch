@@ -1,0 +1,227 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.7</version>
++	<version>1.6.1.8</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/lib/Service/SnapshotService.php
++++ b/lib/Service/SnapshotService.php
+@@ -34,98 +34,128 @@
+ 	) {
+ 	}
+ 
+-	public function close(int $workspaceId, string $userId, string $yearMonth): array
++	public function reviewMonth(int $workspaceId, string $userId, string $yearMonth): array
+ 	{
+-		$workspace = $this->workspaces->getForUser($workspaceId, $userId);
+-		if ($workspace['type'] !== WorkspaceService::TYPE_HOUSEHOLD) {
+-			throw new WorkspaceTypeMismatchException('household', $workspace['type'], 'monthly_close');
+-		}
+-		$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
++		$workspace = $this->requireHouseholdManager($workspaceId, $userId, 'monthly_review');
+ 		$ym = $this->validateYearMonth($yearMonth);
++		$existing = $this->loadSnapshotRow($workspaceId, $ym);
++		$summary = $existing === null
++			? $this->summary->household($workspaceId, $userId, $ym, false)
++			: json_decode((string)$existing['snapshot_json'], true, flags: JSON_THROW_ON_ERROR);
++		return [
++			'workspaceId' => $workspaceId,
++			'workspaceName' => (string)$workspace['name'],
++			'yearMonth' => $ym,
++			'currencyCode' => (string)$workspace['currencyCode'],
++			'closed' => $existing !== null,
++			'snapshotId' => $existing === null ? null : (int)$existing['id'],
++			'calcHash' => $existing['calc_hash'] ?? $this->financialHash($summary),
++			'generatedBy' => $existing['generated_by'] ?? null,
++			'generatedAt' => $existing['generated_at'] ?? null,
++			'totals' => array_intersect_key($summary['totals'], array_flip(['income', 'expense', 'netResult'])),
++		];
++	}
+ 
+-		// Serialize against ledger writers via an exclusive workspace row lock.
+-		// Summary + hash MUST be computed under that lock so evidence matches
+-		// the ledger that writers can no longer mutate for this month once
+-		// the snapshot row is inserted (unique index still blocks double-close).
+-		// Snapshots stay canonical and user-independent: specials excluded.
+-		$now = $this->utcNow();
+-		$hash = '';
+-		$this->db->beginTransaction();
+-		try {
++	public function close(int $workspaceId, string $userId, string $yearMonth, ?string $expectedHash = null): array
++	{
++		$this->requireHouseholdManager($workspaceId, $userId, 'monthly_close');
++		$ym = $this->validateYearMonth($yearMonth);
++		return $this->transaction(function () use ($workspaceId, $userId, $ym, $expectedHash): array {
+ 			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			$this->requireHouseholdManager($workspaceId, $userId, 'monthly_close');
+ 			if ($this->loadSnapshotRow($workspaceId, $ym) !== null) {
+ 				throw new \InvalidArgumentException('Month is already closed.');
+ 			}
+ 			$summary = $this->summary->household($workspaceId, $userId, $ym, false);
+-			$canonical = $this->canonicaliseForHash($summary);
+-			$hash = hash('sha256', $canonical);
++			$hash = $this->financialHash($summary);
++			if ($expectedHash !== null && !hash_equals($expectedHash, $hash)) {
++				throw new \InvalidArgumentException('Monthly close figures changed. Review them again.');
++			}
++			$now = $this->utcNow();
+ 			$qb = $this->db->getQueryBuilder();
+-			$qb->insert('bc_monthly_snapshots')
+-				->values([
+-					'workspace_id' => $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT),
+-					'year_month' => $qb->createNamedParameter($ym),
+-					'snapshot_json' => $qb->createNamedParameter(json_encode($summary, JSON_THROW_ON_ERROR)),
+-					'calc_hash' => $qb->createNamedParameter($hash),
+-					'generated_by' => $qb->createNamedParameter($userId),
+-					'generated_at' => $qb->createNamedParameter($now),
+-				]);
++			$qb->insert('bc_monthly_snapshots')->values([
++				'workspace_id' => $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT),
++				'year_month' => $qb->createNamedParameter($ym),
++				'snapshot_json' => $qb->createNamedParameter(json_encode($summary, JSON_THROW_ON_ERROR)),
++				'calc_hash' => $qb->createNamedParameter($hash),
++				'generated_by' => $qb->createNamedParameter($userId),
++				'generated_at' => $qb->createNamedParameter($now),
++			]);
+ 			try {
+ 				$qb->executeStatement();
+-			} catch (\Throwable $e) {
+-				if (!$this->isUniqueConstraintViolation($e)) {
+-					throw $e;
++			} catch (\Throwable $failure) {
++				if (!$this->isUniqueConstraintViolation($failure)) {
++					throw $failure;
+ 				}
+ 				throw new \InvalidArgumentException('Month is already closed.');
+ 			}
+-			$this->db->commit();
+-		} catch (\Throwable $e) {
+-			if ($this->db->inTransaction()) {
+-				$this->db->rollBack();
+-			}
+-			if ($this->isUniqueConstraintViolation($e)) {
+-				throw new \InvalidArgumentException('Month is already closed.');
+-			}
+-			throw $e;
+-		}
+-		$this->audit->record($userId, 'monthly_close', 'monthly_snapshot', $ym, ['hash' => $hash], $workspaceId);
+-		return [
+-			'workspaceId' => $workspaceId,
+-			'yearMonth' => $ym,
+-			'calcHash' => $hash,
+-			'generatedBy' => $userId,
+-		];
++			$id = (int)$this->db->lastInsertId('bc_monthly_snapshots');
++			$this->audit->record($userId, 'monthly_close', 'monthly_snapshot', $ym, ['hash' => $hash], $workspaceId);
++			return [
++				'workspaceId' => $workspaceId, 'yearMonth' => $ym, 'snapshotId' => $id,
++				'calcHash' => $hash, 'generatedBy' => $userId,
++			];
++		});
+ 	}
+ 
+-	public function reopen(int $workspaceId, string $userId, string $yearMonth): array
++	public function reopen(int $workspaceId, string $userId, string $yearMonth, ?int $expectedSnapshotId = null): array
+ 	{
+-		$workspace = $this->workspaces->getForUser($workspaceId, $userId);
+-		if ($workspace['type'] !== WorkspaceService::TYPE_HOUSEHOLD) {
+-			throw new WorkspaceTypeMismatchException('household', $workspace['type'], 'monthly_reopen');
+-		}
+-		$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
++		$this->requireHouseholdManager($workspaceId, $userId, 'monthly_reopen');
+ 		$ym = $this->validateYearMonth($yearMonth);
+-		$existingHash = '';
+-		$this->db->beginTransaction();
+-		try {
++		return $this->transaction(function () use ($workspaceId, $userId, $ym, $expectedSnapshotId): array {
+ 			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			$this->requireHouseholdManager($workspaceId, $userId, 'monthly_reopen');
+ 			$existing = $this->loadSnapshotRow($workspaceId, $ym);
+ 			if ($existing === null) {
+ 				throw new \InvalidArgumentException('Month is not closed.');
+ 			}
+-			$existingHash = (string)$existing['calc_hash'];
++			$id = (int)$existing['id'];
++			if ($expectedSnapshotId !== null && $id !== $expectedSnapshotId) {
++				throw new \InvalidArgumentException('The closed month snapshot changed. Review it again.');
++			}
+ 			$qb = $this->db->getQueryBuilder();
+ 			$qb->delete('bc_monthly_snapshots')
+-				->where($qb->expr()->eq('id', $qb->createNamedParameter((int)$existing['id'], \PDO::PARAM_INT)));
++				->where($qb->expr()->eq('id', $qb->createNamedParameter($id, \PDO::PARAM_INT)));
+ 			$qb->executeStatement();
+-			$this->db->commit();
+-		} catch (\Throwable $e) {
+-			if ($this->db->inTransaction()) {
++			$this->audit->record($userId, 'monthly_reopen', 'monthly_snapshot', $ym, ['hash' => (string)$existing['calc_hash']], $workspaceId);
++			return ['workspaceId' => $workspaceId, 'yearMonth' => $ym, 'snapshotId' => $id, 'reopened' => true];
++		});
++	}
++
++	private function requireHouseholdManager(int $workspaceId, string $userId, string $operation): array
++	{
++		$workspace = $this->workspaces->getForUser($workspaceId, $userId);
++		if ($workspace['type'] !== WorkspaceService::TYPE_HOUSEHOLD) {
++			throw new WorkspaceTypeMismatchException('household', $workspace['type'], $operation);
++		}
++		$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
++		return $workspace;
++	}
++
++	private function financialHash(array $summary): string
++	{
++		return hash('sha256', $this->canonicaliseForHash($summary));
++	}
++
++	/** @param \Closure():array $effect */
++	private function transaction(\Closure $effect): array
++	{
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
++		try {
++			$result = $effect();
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
++			return $result;
++		} catch (\Throwable $failure) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
+ 				$this->db->rollBack();
+ 			}
+-			throw $e;
++			throw $failure;
+ 		}
+-		$this->audit->record($userId, 'monthly_reopen', 'monthly_snapshot', $ym, ['hash' => $existingHash], $workspaceId);
+-		return ['workspaceId' => $workspaceId, 'yearMonth' => $ym, 'reopened' => true];
+ 	}
+ 
+ 	/**
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -378,7 +378,7 @@
+ 				$appManager = $c->query(\OCP\App\IAppManager::class);
+ 				$actor = $c->query(\OCP\IUserManager::class)->get($actorUid);
+ 				if ($actor === null || !$actor->isEnabled() || !$appManager->isEnabledForUser('projectcheck', $actor)
+-					|| $appManager->getAppVersion('projectcheck') !== '2.0.108.2') {
++					|| !in_array($appManager->getAppVersion('projectcheck'), ['2.0.108.2', '2.0.108.3'], true)) {
+ 					throw new \OCA\BudgetCheck\Exception\AccessDeniedException();
+ 				}
+ 				$projectAccess = \OCP\Server::get(\OCA\ProjectCheck\Service\AccessControlService::class);
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -564,7 +564,7 @@
+ 			'canManageWorkspace' => $canManage,
+ 			'showProjectWorkspaceLink' => $template === 'dashboard' && ($selected['type'] ?? null) === 'project'
+ 				&& \OCP\Server::get(\OCP\App\IAppManager::class)->isEnabledForUser('projectcheck')
+-				&& \OCP\Server::get(\OCP\App\IAppManager::class)->getAppVersion('projectcheck') === '2.0.108.2',
++				&& in_array(\OCP\Server::get(\OCP\App\IAppManager::class)->getAppVersion('projectcheck'), ['2.0.108.2', '2.0.108.3'], true),
+ 			'debtMembers' => $ctx['debtMembers'] ?? [],
+ 			'treasuryApi' => $ctx['treasuryApi'] ?? '',
+ 			'treasuryCurrencies' => $ctx['treasuryCurrencies'] ?? [],

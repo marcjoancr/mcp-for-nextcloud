@@ -1,0 +1,535 @@
+diff --git a/lib/Service/EconomicDocumentFiles.php b/lib/Service/EconomicDocumentFiles.php
+index f055e13..d14e28e 100644
+--- a/lib/Service/EconomicDocumentFiles.php
++++ b/lib/Service/EconomicDocumentFiles.php
+@@ -32,4 +32,18 @@ final class EconomicDocumentFiles {
+ 		}
+ 		return null;
+ 	}
++
++	/** Compare an actor-readable original against the reviewed ETag without exposing the ETag in document reads. */
++	public function matchesEtag(int $fileId, string $uid, string $expectedEtag): bool {
++		try {
++			foreach ($this->root->getUserFolder($uid)->getById($fileId) as $node) {
++				if ($node instanceof File && $node->getId() === $fileId && $node->isReadable()) {
++					return $expectedEtag !== '' && hash_equals($expectedEtag, (string)$node->getEtag());
++				}
++			}
++		} catch (NotFoundException|NotPermittedException|ForbiddenException) {
++			return false;
++		}
++		return false;
++	}
+ }
+diff --git a/lib/Service/EconomicDocumentService.php b/lib/Service/EconomicDocumentService.php
+index 2108393..66951ae 100644
+--- a/lib/Service/EconomicDocumentService.php
++++ b/lib/Service/EconomicDocumentService.php
+@@ -52,13 +52,22 @@ final class EconomicDocumentService
+             && $this->db->tableExists('bc_treasury_events');
+     }
+ 
++    public function supportsEconomicDocumentIntakeAllocation(): bool
++    {
++        return $this->supportsEconomicDocuments()
++            && method_exists($this, 'previewDocumentIntakeWithAllocation')
++            && method_exists($this, 'confirmDocumentIntakeWithAllocation');
++    }
++
+     /** Build the immutable, bounded preview for a document-create intent. */
+     public function previewDocument(int $workspaceId, string $actorUid, array $payload): array
+     {
+         $this->assertManager($workspaceId, $actorUid, true);
+         $this->assertStorage();
+         $normal = $this->normaliseDocument($workspaceId, $actorUid, $payload);
+-        $candidates = $this->duplicateCandidates($workspaceId, (int)$normal['counterpartyPayeeId'], $normal['reference']);
++        $existing = $this->findDocumentByRequestKey($workspaceId, (string)$normal['requestKey']);
++        $candidates = $this->duplicateCandidates($workspaceId, (int)$normal['counterpartyPayeeId'], $normal['reference'],
++            $existing === null ? null : (int)$existing['id']);
+         $normal['possibleDuplicateIds'] = array_column($candidates['items'], 'id');
+         $normal['duplicateCandidatesTruncated'] = $candidates['truncated'];
+         $hash = hash('sha256', $this->canonicalJson($normal));
+@@ -67,13 +76,168 @@ final class EconomicDocumentService
+             'ledgerMovementCreated' => false];
+     }
+ 
++    /**
++     * Preview one source-file-backed document and an optional reference from
++     * one submitted line position to an existing booked split share.
++     * The preview contains no generated document or line IDs.
++     * @return array<string,mixed>
++     */
++    public function previewDocumentIntakeWithAllocation(int $workspaceId, string $actorUid, array $payload,
++        ?int $duplicateDocumentId, ?string $duplicateReason, array $allocationIntent, string $expectedSourceFileEtag): array
++    {
++        $documentPreview = $this->previewDocument($workspaceId, $actorUid, $payload);
++        $this->assertSourceFileEtag($documentPreview, $actorUid, $expectedSourceFileEtag);
++        $this->validateDuplicateDecision($documentPreview, $duplicateDocumentId, $duplicateReason);
++        $this->assertDocumentRequestReplayIntent($workspaceId, $actorUid, $payload, $documentPreview, $duplicateDocumentId, $duplicateReason);
++        $linePosition = $allocationIntent['linePosition'] ?? null;
++        if (!is_int($linePosition) || $linePosition < 1 || $linePosition > count($documentPreview['document']['lines'])) {
++            throw new \InvalidArgumentException('linePosition must select one submitted document line.');
++        }
++        $review = $this->buildIntakeAllocationReview($workspaceId, $actorUid, $documentPreview, $linePosition, $allocationIntent);
++        $hash = $review['replayPreviewHash'] ?? hash('sha256', $this->canonicalJson([
++            'documentPreviewHash' => $documentPreview['previewHash'],
++            'sourceFileEtag' => $expectedSourceFileEtag,
++            'duplicateDocumentId' => $duplicateDocumentId,
++            'duplicateReason' => $this->optionalText($duplicateReason, 500, 'duplicateReason'),
++            'allocationReviewHash' => $review['previewHash'],
++        ]));
++        return [
++            'workspaceId' => $workspaceId,
++            'previewHash' => $hash,
++            'documentPreviewHash' => $documentPreview['previewHash'],
++            'sourceFileEtag' => $expectedSourceFileEtag,
++            'document' => $documentPreview['document'],
++            'possibleDuplicates' => $documentPreview['possibleDuplicates'],
++            'possibleDuplicatesTruncated' => $documentPreview['possibleDuplicatesTruncated'],
++            'duplicateDocumentId' => $duplicateDocumentId,
++            'duplicateReason' => $this->optionalText($duplicateReason, 500, 'duplicateReason'),
++            'allocation' => $review['allocation'],
++            'remainingLineMinor' => $review['remainingLineMinor'],
++            'remainingShareMinor' => $review['remainingShareMinor'],
++            'ledgerMovementCreated' => false,
++        ];
++    }
++
++    /**
++     * Create the document and its one reviewed split reference atomically.
++     * Both manager-authorized workspace rows are locked in ascending order
++     * before document or reference rows are written.
++     * @return array<string,mixed>
++     */
++    public function confirmDocumentIntakeWithAllocation(int $workspaceId, string $actorUid, array $payload,
++        ?int $duplicateDocumentId, ?string $duplicateReason, array $allocationIntent, string $expectedSourceFileEtag,
++        string $expectedPreviewHash): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $expenseWorkspaceId = $allocationIntent['expenseWorkspaceId'] ?? null;
++        if (!is_int($expenseWorkspaceId) || $expenseWorkspaceId < 1) {
++            throw new \InvalidArgumentException('expenseWorkspaceId must be a positive integer.');
++        }
++        $workspaceIds = array_values(array_unique([$workspaceId, $expenseWorkspaceId]));
++        sort($workspaceIds, SORT_NUMERIC);
++        $this->db->beginTransaction();
++        try {
++            foreach ($workspaceIds as $id) { WorkspaceRowLock::acquire($this->db, $id); }
++            $this->assertManager($workspaceId, $actorUid, true);
++            $this->assertManager($expenseWorkspaceId, $actorUid, false);
++
++            // All file, payee, duplicate and allocation reads are refreshed after
++            // the common lock set is held and before either native insert.
++            $documentPreview = $this->previewDocument($workspaceId, $actorUid, $payload);
++            $this->assertSourceFileEtag($documentPreview, $actorUid, $expectedSourceFileEtag);
++            $this->validateDuplicateDecision($documentPreview, $duplicateDocumentId, $duplicateReason);
++            $this->assertDocumentRequestReplayIntent($workspaceId, $actorUid, $payload, $documentPreview, $duplicateDocumentId, $duplicateReason);
++            $linePosition = $allocationIntent['linePosition'] ?? null;
++            if (!is_int($linePosition) || $linePosition < 1 || $linePosition > count($documentPreview['document']['lines'])) {
++                throw new \InvalidArgumentException('linePosition must select one submitted document line.');
++            }
++            $review = $this->buildIntakeAllocationReview($workspaceId, $actorUid, $documentPreview, $linePosition, $allocationIntent);
++            $duplicateReason = $this->optionalText($duplicateReason, 500, 'duplicateReason');
++            $combinedHash = $review['replayPreviewHash'] ?? hash('sha256', $this->canonicalJson([
++                'documentPreviewHash' => $documentPreview['previewHash'],
++                'sourceFileEtag' => $expectedSourceFileEtag,
++                'duplicateDocumentId' => $duplicateDocumentId,
++                'duplicateReason' => $duplicateReason,
++                'allocationReviewHash' => $review['previewHash'],
++            ]));
++            if (!is_string($expectedPreviewHash) || preg_match('/^[a-f0-9]{64}$/D', $expectedPreviewHash) !== 1
++                || !hash_equals($expectedPreviewHash, $combinedHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The composed intake preview changed; review it again.');
++            }
++
++            $normal = $this->normaliseDocument($workspaceId, $actorUid, $payload);
++            $documentId = $this->persistDocumentLocked($workspaceId, $actorUid, $normal, (string)$documentPreview['previewHash'],
++                $duplicateDocumentId, $duplicateReason);
++
++            $line = $this->loadLineAtPosition($workspaceId, $documentId, $linePosition);
++            $normalizedLine = $normal['lines'][$linePosition - 1];
++            if ((int)$line['total_minor'] !== (int)$normalizedLine['totalMinor']
++                || (string)$line['description'] !== (string)$normalizedLine['description']) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The selected submitted line no longer matches the document.');
++            }
++            $allocationInput = $allocationIntent;
++            unset($allocationInput['linePosition']);
++            $allocationInput['lineId'] = (int)$line['id'];
++            $allocation = $review['allocation'] + ['lineId' => (int)$line['id']];
++            $allocationIntentHash = hash('sha256', $this->canonicalJson([
++                'workspaceId' => $workspaceId, 'documentId' => $documentId,
++                'lineId' => (int)$line['id'], 'expenseWorkspaceId' => $allocation['expenseWorkspaceId'],
++                'transactionId' => $allocation['transactionId'], 'splitId' => $allocation['splitId'],
++                'splitAllocationId' => $allocation['splitAllocationId'], 'amountMinor' => $allocation['amountMinor'],
++                'requestKey' => $allocation['requestKey'],
++            ]));
++            $existingAllocation = $this->findAllocationByRequestKey($workspaceId, $allocation['requestKey']);
++            if ($existingAllocation !== null) {
++                if (!hash_equals((string)$existingAllocation['intent_hash'], $allocationIntentHash)
++                    || !hash_equals((string)$existingAllocation['preview_hash'], $combinedHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The allocation request key was already used with different intake details.');
++                }
++                $allocationId = (int)$existingAllocation['id'];
++                $replayed = true;
++            } else {
++                $allocationReview = $this->buildAllocationPreview($workspaceId, $documentId, $actorUid, $allocationInput);
++                if ((int)$allocationReview['remainingLineMinor'] !== (int)$review['remainingLineMinor']
++                    || (int)$allocationReview['remainingShareMinor'] !== (int)$review['remainingShareMinor']) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The selected split share or line capacity changed; review the intake again.');
++                }
++                $allocationId = $this->insert(self::ALLOCS, [
++                    'workspace_id' => $workspaceId, 'document_line_id' => (int)$line['id'],
++                    'expense_workspace_id' => $allocation['expenseWorkspaceId'], 'transaction_id' => $allocation['transactionId'],
++                    'split_id' => $allocation['splitId'], 'split_allocation_id' => $allocation['splitAllocationId'],
++                    'amount_minor' => $allocation['amountMinor'], 'request_key' => $allocation['requestKey'],
++                    'intent_hash' => $allocationIntentHash, 'preview_hash' => $combinedHash,
++                    'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++                ]);
++                $this->audit->record($actorUid, 'economic_document_expense_reference_created', 'economic_document_line', (string)$line['id'],
++                    ['allocationId' => $allocationId, 'transactionId' => $allocation['transactionId'], 'amountMinor' => $allocation['amountMinor']], $workspaceId);
++                $replayed = false;
++            }
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return [
++            'document' => $this->readDocument($workspaceId, $documentId, $actorUid),
++            'allocationId' => $allocationId,
++            'lineId' => (int)$line['id'],
++            'linePosition' => $linePosition,
++            'expenseWorkspaceId' => (int)$allocation['expenseWorkspaceId'],
++            'transactionId' => (int)$allocation['transactionId'],
++            'splitId' => (int)$allocation['splitId'],
++            'splitAllocationId' => (int)$allocation['splitAllocationId'],
++            'amountMinor' => (int)$allocation['amountMinor'],
++            'ledgerMovementCreated' => false,
++            'replayed' => $replayed,
++        ];
++    }
++
+     /** Confirm exactly the reviewed document intent. Duplicate override requires a reviewed candidate and reason. */
+     public function confirmDocument(int $workspaceId, string $actorUid, array $payload, string $expectedPreviewHash,
+         ?int $duplicateDocumentId = null, ?string $duplicateReason = null): array
+     {
+         $this->assertManager($workspaceId, $actorUid, true);
+         $this->assertStorage();
+-        $requestKey = $this->normaliseRequestKey((string)($payload['requestKey'] ?? ''));
+         $reason = $this->optionalText($duplicateReason, 500, 'duplicateReason');
+         if ($duplicateDocumentId !== null && $reason === null) {
+             throw new \InvalidArgumentException('A duplicate reason is required when confirming a possible duplicate.');
+@@ -83,55 +247,8 @@ final class EconomicDocumentService
+             WorkspaceRowLock::acquire($this->db, $workspaceId);
+             $this->assertManager($workspaceId, $actorUid, true);
+             $normal = $this->normaliseDocument($workspaceId, $actorUid, $payload);
+-            $intent = array_diff_key($normal, ['counterpartyName' => true, 'collectorName' => true]) + [
+-                'duplicateDocumentId' => $duplicateDocumentId, 'duplicateReason' => $reason,
+-            ];
+-            $intentHash = hash('sha256', $this->canonicalJson($intent));
+-            $existing = $this->findDocumentByRequestKey($workspaceId, $requestKey);
+-            if ($existing !== null) {
+-                if (!hash_equals((string)$existing['intent_hash'], $intentHash)
+-                    || !hash_equals((string)$existing['preview_hash'], $expectedPreviewHash)) {
+-                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document request key was already used with different details.');
+-                }
+-                $documentId = (int)$existing['id'];
+-            } else {
+-                $candidates = $this->duplicateCandidates($workspaceId, (int)$normal['counterpartyPayeeId'], $normal['reference']);
+-                $normal['possibleDuplicateIds'] = array_column($candidates['items'], 'id');
+-                $normal['duplicateCandidatesTruncated'] = $candidates['truncated'];
+-                $actualHash = hash('sha256', $this->canonicalJson($normal));
+-                if (!hash_equals($expectedPreviewHash, $actualHash)) {
+-                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document preview changed; review it again.');
+-                }
+-                if ($normal['possibleDuplicateIds'] !== [] && !in_array($duplicateDocumentId, $normal['possibleDuplicateIds'], true)) {
+-                    throw new \InvalidArgumentException('Select a reviewed possible duplicate and provide a reason to keep both documents.');
+-                }
+-                if ($duplicateDocumentId !== null && $normal['possibleDuplicateIds'] === []) {
+-                    throw new \InvalidArgumentException('The selected possible duplicate is unavailable.');
+-                }
+-                $workspace = $this->assertManager($workspaceId, $actorUid, true);
+-                $documentId = $this->insert(self::DOCS, [
+-                    'workspace_id' => $workspaceId, 'direction' => $normal['direction'], 'reference' => $normal['reference'],
+-                    'source_file_id' => $normal['sourceFileId'], 'preview_hash' => $actualHash,
+-                    'counterparty_payee_id' => $normal['counterpartyPayeeId'], 'counterparty_name_snapshot' => $normal['counterpartyName'],
+-                    'collector_payee_id' => $normal['collectorPayeeId'], 'collector_name_snapshot' => $normal['collectorName'],
+-                    'payer_uid' => $normal['payerId'], 'currency_code' => (string)$workspace['currencyCode'],
+-                    'currency_decimals' => (int)$workspace['currencyDecimals'], 'issue_date' => $normal['issueDate'],
+-                    'service_date' => $normal['serviceDate'], 'service_period_start' => $normal['servicePeriodStart'],
+-                    'service_period_end' => $normal['servicePeriodEnd'], 'due_date' => $normal['dueDate'],
+-                    'total_minor' => $normal['totalMinor'], 'request_key' => $requestKey, 'intent_hash' => $intentHash,
+-                    'duplicate_of_document_id' => $duplicateDocumentId, 'duplicate_reason' => $reason,
+-                    'created_by' => $actorUid, 'created_at' => $this->utcNow(),
+-                ]);
+-                foreach ($normal['lines'] as $position => $line) {
+-                    $this->insert(self::LINES, ['workspace_id' => $workspaceId, 'document_id' => $documentId,
+-                        'position' => $position + 1, 'description' => $line['description'], 'base_minor' => $line['baseMinor'],
+-                        'tax_minor' => $line['taxMinor'], 'total_minor' => $line['totalMinor']]);
+-                }
+-                $this->audit->record($actorUid, 'economic_document_created', 'economic_document', (string)$documentId,
+-                    ['direction' => $normal['direction'], 'lineCount' => count($normal['lines']), 'totalMinor' => $normal['totalMinor'],
+-                        'counterpartyPayeeId' => $normal['counterpartyPayeeId'], 'duplicateOfDocumentId' => $duplicateDocumentId,
+-                        'duplicateReason' => $reason], $workspaceId);
+-            }
++            $documentId = $this->persistDocumentLocked($workspaceId, $actorUid, $normal, $expectedPreviewHash,
++                $duplicateDocumentId, $reason);
+             $this->db->commit();
+         } catch (\Throwable $error) {
+             if ($this->db->inTransaction()) { $this->db->rollBack(); }
+@@ -631,6 +748,235 @@ final class EconomicDocumentService
+         ];
+     }
+ 
++    /** Re-check duplicate choice against the complete candidate set returned in the document preview. */
++    private function validateDuplicateDecision(array $documentPreview, ?int $duplicateDocumentId, ?string $duplicateReason): void
++    {
++        $reason = $this->optionalText($duplicateReason, 500, 'duplicateReason');
++        $candidateIds = $documentPreview['possibleDuplicates'] === [] ? [] : array_column($documentPreview['possibleDuplicates'], 'id');
++        if ($candidateIds !== [] && ($duplicateDocumentId === null || !in_array($duplicateDocumentId, $candidateIds, true))) {
++            throw new \InvalidArgumentException('Select one reviewed possible duplicate and provide a reason to keep both documents.');
++        }
++        if ($duplicateDocumentId !== null && ($reason === null || !in_array($duplicateDocumentId, $candidateIds, true))) {
++            throw new \InvalidArgumentException('The duplicate choice is unavailable or has no reason.');
++        }
++    }
++
++    private function assertSourceFileEtag(array $documentPreview, string $actorUid, string $expectedEtag): void
++    {
++        $fileId = (int)($documentPreview['document']['sourceFileId'] ?? 0);
++        if ($fileId < 1 || trim($expectedEtag) === '' || strlen($expectedEtag) > 255) {
++            throw new \InvalidArgumentException('A source file and its exact current ETag are required for composed intake.');
++        }
++        if (!$this->sourceFiles->matchesEtag($fileId, $actorUid, $expectedEtag)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The original Files file changed or is no longer readable; review the intake again.');
++        }
++    }
++
++    private function assertDocumentRequestReplayIntent(int $workspaceId, string $actorUid, array $payload,
++        array $documentPreview, ?int $duplicateDocumentId, ?string $duplicateReason): void
++    {
++        $requestKey = $this->normaliseRequestKey((string)($payload['requestKey'] ?? ''));
++        $existing = $this->findDocumentByRequestKey($workspaceId, $requestKey);
++        if ($existing === null) { return; }
++        $normal = $this->normaliseDocument($workspaceId, $actorUid, $payload);
++        $intent = array_diff_key($normal, ['counterpartyName' => true, 'collectorName' => true]) + [
++            'duplicateDocumentId' => $duplicateDocumentId,
++            'duplicateReason' => $this->optionalText($duplicateReason, 500, 'duplicateReason'),
++        ];
++        $intentHash = hash('sha256', $this->canonicalJson($intent));
++        if (!hash_equals((string)$existing['intent_hash'], $intentHash)
++            || !hash_equals((string)$existing['preview_hash'], (string)$documentPreview['previewHash'])) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document request key was already used with different details.');
++        }
++    }
++
++    /** Persist the already-normalized reviewed document intent while workspace locks are held. */
++    private function persistDocumentLocked(int $workspaceId, string $actorUid, array $normal, string $expectedPreviewHash,
++        ?int $duplicateDocumentId, ?string $duplicateReason): int
++    {
++        $reason = $this->optionalText($duplicateReason, 500, 'duplicateReason');
++        if ($duplicateDocumentId !== null && $reason === null) {
++            throw new \InvalidArgumentException('A duplicate reason is required when confirming a possible duplicate.');
++        }
++        $requestKey = $this->normaliseRequestKey((string)$normal['requestKey']);
++        $intent = array_diff_key($normal, ['counterpartyName' => true, 'collectorName' => true]) + [
++            'duplicateDocumentId' => $duplicateDocumentId,
++            'duplicateReason' => $reason,
++        ];
++        $intentHash = hash('sha256', $this->canonicalJson($intent));
++        $existing = $this->findDocumentByRequestKey($workspaceId, $requestKey);
++        if ($existing !== null) {
++            if (!hash_equals((string)$existing['intent_hash'], $intentHash)
++                || !hash_equals((string)$existing['preview_hash'], $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document request key was already used with different details.');
++            }
++            return (int)$existing['id'];
++        }
++
++        $candidates = $this->duplicateCandidates($workspaceId, (int)$normal['counterpartyPayeeId'], $normal['reference']);
++        $normal['possibleDuplicateIds'] = array_column($candidates['items'], 'id');
++        $normal['duplicateCandidatesTruncated'] = $candidates['truncated'];
++        $actualHash = hash('sha256', $this->canonicalJson($normal));
++        if (!hash_equals($expectedPreviewHash, $actualHash)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document preview changed; review it again.');
++        }
++        if ($normal['possibleDuplicateIds'] !== [] && !in_array($duplicateDocumentId, $normal['possibleDuplicateIds'], true)) {
++            throw new \InvalidArgumentException('Select a reviewed possible duplicate and provide a reason to keep both documents.');
++        }
++        if ($duplicateDocumentId !== null && $normal['possibleDuplicateIds'] === []) {
++            throw new \InvalidArgumentException('The selected possible duplicate is unavailable.');
++        }
++        $workspace = $this->assertManager($workspaceId, $actorUid, true);
++        $documentId = $this->insert(self::DOCS, [
++            'workspace_id' => $workspaceId, 'direction' => $normal['direction'], 'reference' => $normal['reference'],
++            'source_file_id' => $normal['sourceFileId'], 'preview_hash' => $actualHash,
++            'counterparty_payee_id' => $normal['counterpartyPayeeId'], 'counterparty_name_snapshot' => $normal['counterpartyName'],
++            'collector_payee_id' => $normal['collectorPayeeId'], 'collector_name_snapshot' => $normal['collectorName'],
++            'payer_uid' => $normal['payerId'], 'currency_code' => (string)$workspace['currencyCode'],
++            'currency_decimals' => (int)$workspace['currencyDecimals'], 'issue_date' => $normal['issueDate'],
++            'service_date' => $normal['serviceDate'], 'service_period_start' => $normal['servicePeriodStart'],
++            'service_period_end' => $normal['servicePeriodEnd'], 'due_date' => $normal['dueDate'],
++            'total_minor' => $normal['totalMinor'], 'request_key' => $requestKey, 'intent_hash' => $intentHash,
++            'duplicate_of_document_id' => $duplicateDocumentId, 'duplicate_reason' => $reason,
++            'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++        ]);
++        foreach ($normal['lines'] as $position => $line) {
++            $this->insert(self::LINES, ['workspace_id' => $workspaceId, 'document_id' => $documentId,
++                'position' => $position + 1, 'description' => $line['description'], 'base_minor' => $line['baseMinor'],
++                'tax_minor' => $line['taxMinor'], 'total_minor' => $line['totalMinor']]);
++        }
++        $this->audit->record($actorUid, 'economic_document_created', 'economic_document', (string)$documentId,
++            ['direction' => $normal['direction'], 'lineCount' => count($normal['lines']), 'totalMinor' => $normal['totalMinor'],
++                'counterpartyPayeeId' => $normal['counterpartyPayeeId'], 'duplicateOfDocumentId' => $duplicateDocumentId,
++                'duplicateReason' => $reason], $workspaceId);
++        return $documentId;
++    }
++
++    /**
++     * Review the new submitted line against an existing booked split share. If
++     * an exact prior composed request exists, restore its amount to the
++     * pre-write capacity so preview and confirmation are replay-stable.
++     * @return array<string,mixed>
++     */
++    private function buildIntakeAllocationReview(int $workspaceId, string $actorUid, array $documentPreview,
++        int $linePosition, array $input): array
++    {
++        foreach (['expenseWorkspaceId', 'transactionId', 'splitId', 'splitAllocationId', 'amountMinor'] as $field) {
++            if (!is_int($input[$field] ?? null) || $input[$field] < 1) {
++                throw new \InvalidArgumentException($field . ' must be a positive integer.');
++            }
++        }
++        if (!is_string($input['requestKey'] ?? null)) { throw new \InvalidArgumentException('allocation requestKey is required.'); }
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertManager($input['expenseWorkspaceId'], $actorUid, false);
++        $this->assertStorage();
++        $amount = $input['amountMinor'];
++        $this->assertAmount($amount, 'amountMinor');
++        $requestKey = $this->normaliseRequestKey($input['requestKey']);
++        $document = $documentPreview['document'];
++        if ($document['direction'] !== TransactionService::DIRECTION_EXPENSE || $document['payerId'] === null) {
++            throw new \InvalidArgumentException('An intake allocation requires an expense document with a documented internal payer.');
++        }
++        $line = $document['lines'][$linePosition - 1] ?? null;
++        if (!is_array($line)) { throw new \InvalidArgumentException('linePosition must select one submitted document line.'); }
++        $docWorkspace = $this->assertManager($workspaceId, $actorUid, true);
++        $expenseWorkspaceId = $input['expenseWorkspaceId'];
++        $expenseWorkspace = $this->assertManager($expenseWorkspaceId, $actorUid, false);
++        if ((string)$expenseWorkspace['currencyCode'] !== (string)$docWorkspace['currencyCode']
++            || (int)$expenseWorkspace['currencyDecimals'] !== (int)$docWorkspace['currencyDecimals']) {
++            throw new \InvalidArgumentException('Document and expense workspaces must use the same currency.');
++        }
++        $transactionId = $input['transactionId'];
++        if ($this->transactions->ownerWorkspaceId($transactionId) !== $expenseWorkspaceId) { throw new AccessDeniedException(); }
++        $transaction = $this->transactions->loadHydrated($transactionId, (string)$expenseWorkspace['currencyCode']);
++        if (($transaction['deletedAt'] ?? null) !== null || (bool)$transaction['isPlanned']
++            || $transaction['direction'] !== TransactionService::DIRECTION_EXPENSE) {
++            throw new \InvalidArgumentException('Only an existing live, booked expense can be referenced.');
++        }
++        $split = $this->loadSplit($expenseWorkspaceId, $transactionId, $input['splitId']);
++        $share = $this->loadSplitAllocation($expenseWorkspaceId, $input['splitId'], $input['splitAllocationId']);
++        if ((int)$transaction['version'] !== (int)$split['expense_version']
++            || (string)$split['payer_uid'] !== (string)$document['payerId']) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The referenced expense or split no longer matches.');
++        }
++
++        $existingDocument = $this->findDocumentByRequestKey($workspaceId, (string)$document['requestKey']);
++        $lineId = null;
++        $lineAllocated = 0;
++        if ($existingDocument !== null) {
++            if (!hash_equals((string)$existingDocument['preview_hash'], (string)$documentPreview['previewHash'])) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document request key was already used with different details.');
++            }
++            $persistedLine = $this->loadLineAtPosition($workspaceId, (int)$existingDocument['id'], $linePosition);
++            if ((int)$persistedLine['total_minor'] !== (int)$line['totalMinor']
++                || (string)$persistedLine['description'] !== (string)$line['description']) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The submitted line differs from the persisted document line.');
++            }
++            $lineId = (int)$persistedLine['id'];
++            $lineAllocated = $this->sumLineAllocations($workspaceId, $lineId);
++        }
++        $existingAllocation = $this->findAllocationByRequestKey($workspaceId, $requestKey);
++        $shareAllocated = $this->sumSplitAllocations($expenseWorkspaceId, $input['splitAllocationId']);
++        if ($existingAllocation !== null) {
++            $expectedLineId = $lineId;
++            if ($expectedLineId === null
++                || (int)$existingAllocation['document_line_id'] !== $expectedLineId
++                || (int)$existingAllocation['expense_workspace_id'] !== $expenseWorkspaceId
++                || (int)$existingAllocation['transaction_id'] !== $transactionId
++                || (int)$existingAllocation['split_id'] !== $input['splitId']
++                || (int)$existingAllocation['split_allocation_id'] !== $input['splitAllocationId']
++                || (int)$existingAllocation['amount_minor'] !== $amount) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The allocation request key was already used with different details.');
++            }
++            $lineAllocated -= $amount;
++            $shareAllocated -= $amount;
++        }
++        if ($lineAllocated < 0 || $shareAllocated < 0) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The recorded allocation no longer matches the line or split share.');
++        }
++        $remainingLine = (int)$line['totalMinor'] - $lineAllocated;
++        $remainingShare = (int)$share['amount_minor'] - $shareAllocated;
++        if ($remainingLine < 0 || $remainingShare < 0
++            || ($existingAllocation === null && ($remainingLine < $amount || $remainingShare < $amount))) {
++            throw new \InvalidArgumentException('Expense references cannot exceed the remaining submitted line or existing split allocation.');
++        }
++        $stable = [
++            'documentPreviewHash' => $documentPreview['previewHash'], 'linePosition' => $linePosition,
++            'line' => ['description' => $line['description'], 'baseMinor' => $line['baseMinor'], 'taxMinor' => $line['taxMinor'], 'totalMinor' => $line['totalMinor']],
++            'expenseWorkspaceId' => $expenseWorkspaceId, 'transactionId' => $transactionId,
++            'splitId' => $input['splitId'], 'splitAllocationId' => $input['splitAllocationId'],
++            'amountMinor' => $amount, 'requestKey' => $requestKey,
++            'documentCurrencyCode' => (string)$docWorkspace['currencyCode'],
++            'documentCurrencyDecimals' => (int)$docWorkspace['currencyDecimals'],
++            'expenseCurrencyCode' => (string)$expenseWorkspace['currencyCode'],
++            'expenseCurrencyDecimals' => (int)$expenseWorkspace['currencyDecimals'],
++            'transactionVersion' => (int)$transaction['version'], 'splitVersion' => (int)$split['expense_version'],
++            'shareAmountMinor' => (int)$share['amount_minor'],
++            'remainingLineMinor' => $remainingLine, 'remainingShareMinor' => $remainingShare,
++        ];
++        return [
++            'previewHash' => hash('sha256', $this->canonicalJson($stable)),
++            'replayPreviewHash' => $existingAllocation === null ? null : (string)$existingAllocation['preview_hash'],
++            'allocation' => ['linePosition' => $linePosition, 'expenseWorkspaceId' => $expenseWorkspaceId,
++                'transactionId' => $transactionId, 'splitId' => $input['splitId'],
++                'splitAllocationId' => $input['splitAllocationId'], 'amountMinor' => $amount, 'requestKey' => $requestKey],
++            'remainingLineMinor' => $remainingLine, 'remainingShareMinor' => $remainingShare,
++        ];
++    }
++
++    private function loadLineAtPosition(int $workspaceId, int $documentId, int $position): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::LINES)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('position', $qb->createNamedParameter($position, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
+     private function buildAllocationPreview(int $workspaceId, int $documentId, string $actorUid, array $input): array
+     {
+         foreach (['lineId', 'expenseWorkspaceId', 'transactionId', 'splitId', 'splitAllocationId', 'amountMinor'] as $field) {
+@@ -703,11 +1049,16 @@ final class EconomicDocumentService
+         return $payee;
+     }
+ 
+-    private function duplicateCandidates(int $workspaceId, int $counterpartyId, ?string $reference): array
++    private function duplicateCandidates(int $workspaceId, int $counterpartyId, ?string $reference, ?int $excludeId = null): array
+     {
+         if ($reference === null) { return ['items' => [], 'truncated' => false]; }
+-        $rows = $this->fetchAll('SELECT id,direction,reference,issue_date,total_minor,counterparty_name_snapshot FROM *PREFIX*bc_economic_docs WHERE workspace_id = ? AND counterparty_payee_id = ? AND reference = ? ORDER BY id DESC LIMIT 21',
+-            [$workspaceId, $counterpartyId, $reference]);
++        $sql = 'SELECT id,direction,reference,issue_date,total_minor,counterparty_name_snapshot FROM *PREFIX*bc_economic_docs WHERE workspace_id = ? AND counterparty_payee_id = ? AND reference = ?';
++        $params = [$workspaceId, $counterpartyId, $reference];
++        if ($excludeId !== null) {
++            $sql .= ' AND id <> ?';
++            $params[] = $excludeId;
++        }
++        $rows = $this->fetchAll($sql . ' ORDER BY id DESC LIMIT 21', $params);
+         $truncated = count($rows) > 20;
+         if ($truncated) { array_pop($rows); }
+         return ['items' => array_map(static fn(array $r): array => ['id' => (int)$r['id'], 'direction' => (string)$r['direction'],

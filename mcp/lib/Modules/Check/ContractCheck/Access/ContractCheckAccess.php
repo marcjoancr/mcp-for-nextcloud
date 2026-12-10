@@ -27,7 +27,7 @@ final class ContractCheckAccess {
             return $user !== null
                 && $user->isEnabled()
                 && AppEnablement::forUser($this->apps, ContractCheckNativeServices::APP, $user)
-                && $this->apps->getAppVersion(ContractCheckNativeServices::APP) === ContractCheckNativeServices::VERSION
+                && in_array($this->apps->getAppVersion(ContractCheckNativeServices::APP), ContractCheckNativeServices::QUALIFIED_VERSIONS, true)
                 && $this->native->access()->hasAppAccess($uid);
         } catch (\Throwable) {
             return false;

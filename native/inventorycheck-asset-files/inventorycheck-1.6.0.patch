@@ -1,0 +1,401 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -317,7 +317,7 @@
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/04.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+-	<version>1.6.0.5</version>
++	<version>1.6.0.6</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>InventoryCheck</namespace>
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.6.0.5
++1.6.0.6
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -237,6 +237,7 @@
+ 				$c->get(\OCA\InventoryCheck\Db\PersonMapper::class),
+ 				$c->get(LocationService::class),
+ 				$c->get(ILockingProvider::class),
++				$c->get(IRootFolder::class),
+ 			);
+ 		});
+ 		$context->registerService(\OCA\InventoryCheck\Service\LoanService::class, static function ($c): \OCA\InventoryCheck\Service\LoanService {
+--- /dev/null
++++ b/lib/Migration/Version1025Date20261210160000.php
+@@ -0,0 +1,45 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\InventoryCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Exact Files references for serialized asset acquisition and warranty evidence. */
++final class Version1025Date20261210160000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		if ($schema->hasTable('iv_asset_files')) { return $schema; }
++		$table = $schema->createTable('iv_asset_files');
++		$table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++		$table->addColumn('asset_id', Types::BIGINT, ['notnull' => true]);
++		$table->addColumn('file_id', Types::BIGINT, ['notnull' => true]);
++		$table->addColumn('role', Types::STRING, ['length' => 32, 'notnull' => true]);
++		$table->addColumn('state', Types::STRING, ['length' => 12, 'notnull' => true, 'default' => 'linked']);
++		$table->addColumn('file_name_snapshot', Types::STRING, ['length' => 255, 'notnull' => true]);
++		$table->addColumn('mime_type_snapshot', Types::STRING, ['length' => 255, 'notnull' => true]);
++		$table->addColumn('etag_snapshot', Types::STRING, ['length' => 255, 'notnull' => true]);
++		$table->addColumn('revision', Types::INTEGER, ['notnull' => true, 'default' => 1]);
++		$table->addColumn('linked_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++		$table->addColumn('linked_at', Types::INTEGER, ['unsigned' => true, 'notnull' => true]);
++		$table->addColumn('detached_by', Types::STRING, ['length' => 64, 'notnull' => false]);
++		$table->addColumn('detached_at', Types::INTEGER, ['unsigned' => true, 'notnull' => false]);
++		$table->addColumn('detach_reason', Types::STRING, ['length' => 500, 'notnull' => false]);
++		$table->setPrimaryKey(['id']);
++		$table->addIndex(['asset_id', 'state', 'id'], 'iv_af_asset_state_idx');
++		$table->addIndex(['file_id', 'id'], 'iv_af_file_idx');
++		$table->addForeignKeyConstraint($schema->getTable('iv_assets'), ['asset_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_af_asset_fk');
++		return $schema;
++	}
++}
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -22,6 +22,7 @@
+ 	/** @var list<string> */
+ 	public const EXPECTED_TABLES = [
+ 		'iv_asset_events',
++		'iv_asset_files',
+ 		'iv_asset_loans',
+ 		'iv_asset_owner_revs',
+ 		'iv_asset_shares',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -46,6 +46,7 @@
+ 	 */
+ 	public const TABLES = [
+ 		'iv_asset_events',
++		'iv_asset_files',
+ 		'iv_asset_loans',
+ 		'iv_asset_owner_revs',
+ 		'iv_asset_shares',
+--- a/lib/Service/AssetService.php
++++ b/lib/Service/AssetService.php
+@@ -15,6 +15,8 @@
+ use OCA\InventoryCheck\Exception\NotFoundException;
+ use OCA\InventoryCheck\Exception\ValidationException;
+ use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\Files\File;
++use OCP\Files\IRootFolder;
+ use OCP\IDBConnection;
+ use OCP\Lock\ILockingProvider;
+ use OCP\Lock\LockedException;
+@@ -23,6 +25,7 @@
+ final class AssetService
+ {
+ 	private const STATUSES = ['active', 'lost', 'retired'];
++	private const FILE_ROLES = ['acquisition_invoice', 'warranty'];
+ 
+ 	public function __construct(
+ 		private readonly IDBConnection $db,
+@@ -31,6 +34,7 @@
+ 		private readonly PersonMapper $people,
+ 		private readonly LocationService $locations,
+ 		private readonly ILockingProvider $locking,
++		private readonly IRootFolder $rootFolder,
+ 	) {
+ 	}
+ 
+@@ -50,6 +54,11 @@
+ 		return $this->supportsAssets() && $this->db->tableExists('iv_asset_loans');
+ 	}
+ 
++	public function supportsAssetFiles(): bool
++	{
++		return $this->supportsAssets() && $this->db->tableExists('iv_asset_files');
++	}
++
+ 	/** @param array<string,mixed> $input */
+ 	public function previewCreate(string $actorUid, array $input): array
+ 	{
+@@ -226,6 +235,151 @@
+ 		return $this->shape($row);
+ 	}
+ 
++	/** Review one exact readable Nextcloud file as acquisition or warranty evidence. */
++	public function previewFileLink(string $actorUid, string $assetKey, int $expectedRevision, int $fileId, string $role): array
++	{
++		$this->assertFilesAvailable($actorUid);
++		$this->assertFileRole($role);
++		$row = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $row);
++		if ((int)$row['revision'] !== $expectedRevision) { throw new ConflictException('asset_revision_conflict'); }
++		$file = $this->resolveReadableFile($actorUid, $fileId);
++		if ($this->findActiveFileLink((int)$row['id'], $fileId, $role) !== null) {
++			throw new ConflictException('asset_file_link_exists');
++		}
++		$asset = $this->shape($row);
++		return ['assetId' => (int)$row['id'], 'assetKey' => $assetKey, 'revision' => $expectedRevision,
++			'fileId' => $fileId, 'role' => $role, 'fileName' => $file['name'], 'mimeType' => $file['mimeType'],
++			'etag' => $file['etag'], 'previewHash' => $this->fileLinkPreviewHash($asset, $fileId, $role, $file['etag'], $actorUid),
++			'bytesCopied' => false, 'stockMovementCreated' => false];
++	}
++
++	/** Confirm a reviewed source file reference and append a serialized-asset history event. */
++	public function confirmFileLink(string $actorUid, string $assetKey, int $expectedRevision, int $fileId, string $role, string $expectedPreviewHash): array
++	{
++		$this->assertFilesAvailable($actorUid);
++		$this->assertPreviewHash($expectedPreviewHash);
++		$this->assertFileRole($role);
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'asset_file_linked', function (array $row) use ($actorUid, $fileId, $role, $expectedPreviewHash): array {
++			if ($this->findActiveFileLink((int)$row['id'], $fileId, $role) !== null) { throw new ConflictException('asset_file_link_exists'); }
++			$file = $this->resolveReadableFile($actorUid, $fileId);
++			$asset = $this->shape($row);
++			if (!hash_equals($expectedPreviewHash, $this->fileLinkPreviewHash($asset, $fileId, $role, $file['etag'], $actorUid))) {
++				throw new ConflictException('asset_file_preview_changed');
++			}
++			$now = $this->clock->now();
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('iv_asset_files')->values([
++				'asset_id' => $qb->createNamedParameter((int)$row['id'], IQueryBuilder::PARAM_INT),
++				'file_id' => $qb->createNamedParameter($fileId, IQueryBuilder::PARAM_INT),
++				'role' => $qb->createNamedParameter($role),
++				'state' => $qb->createNamedParameter('linked'),
++				'file_name_snapshot' => $qb->createNamedParameter($file['name']),
++				'mime_type_snapshot' => $qb->createNamedParameter($file['mimeType']),
++				'etag_snapshot' => $qb->createNamedParameter($file['etag']),
++				'revision' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT),
++				'linked_by' => $qb->createNamedParameter($actorUid),
++				'linked_at' => $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT),
++			]);
++			$qb->executeStatement();
++			$link = $this->findFileLinkById((int)$this->db->lastInsertId('iv_asset_files'));
++			$view = $this->shapeFileLink($link, $file);
++			return ['_event' => ['fileReference' => ['id' => (int)$link['id'], 'role' => $role, 'state' => 'linked']],
++				'_response' => ['fileLink' => $view, 'bytesCopied' => false, 'stockMovementCreated' => false]];
++		});
++	}
++
++	/** Exact link read requires current Files readability; ETag changes are reported as stale. */
++	public function readFileLink(string $actorUid, int $linkId): array
++	{
++		$this->assertFilesAvailable($actorUid);
++		$link = $this->findFileLinkById($linkId);
++		$asset = $this->findById((int)$link['asset_id']);
++		$this->assertAssetLocationAccess($actorUid, $asset);
++		$file = $this->resolveReadableFile($actorUid, (int)$link['file_id']);
++		return ['fileLink' => $this->shapeFileLink($link, $file), 'asset' => $this->shape($asset),
++			'bytesCopied' => false, 'stockMovementCreated' => false];
++	}
++
++	/** Bounded link history. Inaccessible Files originals are omitted without leaking their IDs. */
++	public function listFileLinks(string $actorUid, string $assetKey, ?int $afterId = null, int $limit = 50): array
++	{
++		$this->assertFilesAvailable($actorUid);
++		$asset = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $asset);
++		if ($afterId !== null && $afterId < 1) { throw new ValidationException('invalid_cursor'); }
++		$limit = max(1, min(100, $limit));
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_asset_files')
++			->where($qb->expr()->eq('asset_id', $qb->createNamedParameter((int)$asset['id'], IQueryBuilder::PARAM_INT)));
++		if ($afterId !== null) { $qb->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT))); }
++		$qb->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$rows = [];
++		while (($row = $result->fetch()) !== false) { $rows[] = $row; }
++		$result->closeCursor();
++		$hasMore = count($rows) > $limit;
++		if ($hasMore) { array_pop($rows); }
++		$items = [];
++		foreach ($rows as $row) {
++			try {
++				$file = $this->resolveReadableFile($actorUid, (int)$row['file_id']);
++				$items[] = $this->shapeFileLink($row, $file);
++			} catch (NotFoundException) {
++				// The page cursor still advances, but no inaccessible source IDs escape.
++			}
++		}
++		return ['assetId' => (int)$asset['id'], 'items' => $items,
++			'nextAfterId' => $hasMore && $rows !== [] ? (int)$rows[count($rows) - 1]['id'] : null];
++	}
++
++	/** Preview detaching an exact relation; asset office/location access authorizes cleanup. */
++	public function previewFileDetach(string $actorUid, string $assetKey, int $linkId, int $expectedRevision, string $reason): array
++	{
++		$this->assertFilesAvailable($actorUid);
++		$reason = $this->fileDetachReason($reason);
++		$asset = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $asset);
++		if ((int)$asset['revision'] !== $expectedRevision) { throw new ConflictException('asset_revision_conflict'); }
++		$link = $this->findFileLinkById($linkId);
++		if ((int)$link['asset_id'] !== (int)$asset['id'] || (string)$link['state'] !== 'linked') { throw new NotFoundException('asset_file_link_not_found'); }
++		$view = $this->shapeFileLinkMinimal($link);
++		return ['assetId' => (int)$asset['id'], 'assetKey' => $assetKey, 'revision' => $expectedRevision,
++			'fileLink' => $view, 'reason' => $reason,
++			'previewHash' => $this->fileDetachPreviewHash($asset, $link, $reason, $actorUid),
++			'bytesCopied' => false, 'stockMovementCreated' => false];
++	}
++
++	/** Confirm a tombstone; the original file is never deleted or modified. */
++	public function detachFile(string $actorUid, string $assetKey, int $linkId, int $expectedRevision, string $reason, string $expectedPreviewHash): array
++	{
++		$this->assertFilesAvailable($actorUid);
++		$this->assertPreviewHash($expectedPreviewHash);
++		$reason = $this->fileDetachReason($reason);
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'asset_file_detached', function (array $asset) use ($actorUid, $linkId, $reason, $expectedPreviewHash): array {
++			$link = $this->findFileLinkById($linkId);
++			if ((int)$link['asset_id'] !== (int)$asset['id'] || (string)$link['state'] !== 'linked') { throw new NotFoundException('asset_file_link_not_found'); }
++			if (!hash_equals($expectedPreviewHash, $this->fileDetachPreviewHash($asset, $link, $reason, $actorUid))) {
++				throw new ConflictException('asset_file_detach_preview_changed');
++			}
++			$qb = $this->db->getQueryBuilder();
++			$qb->update('iv_asset_files')
++				->set('state', $qb->createNamedParameter('detached'))
++				->set('detached_by', $qb->createNamedParameter($actorUid))
++				->set('detached_at', $qb->createNamedParameter($this->clock->now(), IQueryBuilder::PARAM_INT))
++				->set('detach_reason', $qb->createNamedParameter($reason))
++				->set('revision', $qb->createNamedParameter((int)$link['revision'] + 1, IQueryBuilder::PARAM_INT))
++				->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('revision', $qb->createNamedParameter((int)$link['revision'], IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('linked')));
++			if ($qb->executeStatement() !== 1) { throw new ConflictException('asset_file_detach_conflict'); }
++			$after = $this->findFileLinkById($linkId);
++			return ['_event' => ['fileReference' => ['id' => $linkId, 'role' => (string)$link['role'], 'state' => 'detached']],
++				'_response' => ['fileLink' => $this->shapeFileLinkMinimal($after), 'originalFilePreserved' => true,
++					'bytesCopied' => false, 'stockMovementCreated' => false]];
++		});
++	}
++
+ 	public function readOpenLoan(string $actorUid, string $assetKey): ?array
+ 	{
+ 		$this->assertLoanAvailable($actorUid);
+@@ -610,6 +764,115 @@
+ 		return $row === false ? null : $row;
+ 	}
+ 
++	private function assertFilesAvailable(string $actorUid): void
++	{
++		$this->assertAvailable($actorUid);
++		if (!$this->supportsAssetFiles()) {
++			throw new ConflictException('asset_file_support_migration_pending');
++		}
++	}
++
++	private function assertFileRole(string $role): void
++	{
++		if (!in_array($role, self::FILE_ROLES, true)) { throw new ValidationException('asset_file_role_invalid'); }
++	}
++
++	/** @return array{fileId:int,name:string,mimeType:string,etag:string} */
++	private function resolveReadableFile(string $actorUid, int $fileId): array
++	{
++		if ($fileId < 1) { throw new NotFoundException('asset_file_not_found'); }
++		try {
++			$folder = $this->rootFolder->getUserFolder($actorUid);
++			foreach ($folder->getById($fileId) as $node) {
++				if (!$node instanceof File || (int)$node->getId() !== $fileId || !$node->isReadable()) { continue; }
++				$etag = (string)$node->getEtag();
++				if ($etag === '' || strlen($etag) > 255) { throw new NotFoundException('asset_file_not_found'); }
++				return ['fileId' => $fileId, 'name' => (string)$node->getName(),
++					'mimeType' => (string)$node->getMimetype(), 'etag' => $etag];
++			}
++		} catch (NotFoundException $error) {
++			throw $error;
++		} catch (\Throwable) {
++			throw new NotFoundException('asset_file_not_found');
++		}
++		throw new NotFoundException('asset_file_not_found');
++	}
++
++	private function findActiveFileLink(int $assetId, int $fileId, string $role): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_asset_files')
++			->where($qb->expr()->eq('asset_id', $qb->createNamedParameter($assetId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('file_id', $qb->createNamedParameter($fileId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('role', $qb->createNamedParameter($role)))
++			->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('linked')))
++			->orderBy('id', 'DESC')->setMaxResults(1);
++		$result = $qb->executeQuery();
++		try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++		return $row === false ? null : $row;
++	}
++
++	private function findFileLinkById(int $linkId): array
++	{
++		if ($linkId < 1) { throw new NotFoundException('asset_file_link_not_found'); }
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_asset_files')->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++		if ($row === false) { throw new NotFoundException('asset_file_link_not_found'); }
++		return $row;
++	}
++
++	private function shapeFileLink(array $row, array $file): array
++	{
++		return $this->shapeFileLinkMinimal($row) + [
++			'fileId' => (int)$row['file_id'],
++			'fileName' => (string)$row['file_name_snapshot'],
++			'mimeType' => (string)$row['mime_type_snapshot'],
++			'etagSnapshot' => (string)$row['etag_snapshot'],
++			'freshness' => hash_equals((string)$row['etag_snapshot'], (string)$file['etag']) ? 'fresh' : 'stale',
++			'currentFileName' => (string)$file['name'],
++			'currentMimeType' => (string)$file['mimeType'],
++		];
++	}
++
++	private function shapeFileLinkMinimal(array $row): array
++	{
++		return [
++			'id' => (int)$row['id'], 'assetId' => (int)$row['asset_id'], 'role' => (string)$row['role'],
++			'state' => (string)$row['state'], 'revision' => (int)$row['revision'],
++			'linkedBy' => (string)$row['linked_by'], 'linkedAt' => (int)$row['linked_at'],
++			'detachedBy' => $row['detached_by'] === null ? null : (string)$row['detached_by'],
++			'detachedAt' => $row['detached_at'] === null ? null : (int)$row['detached_at'],
++			'detachReason' => $row['detach_reason'] === null ? null : (string)$row['detach_reason'],
++		];
++	}
++
++	private function fileLinkPreviewHash(array $asset, int $fileId, string $role, string $etag, string $actorUid): string
++	{
++		$intent = ['assetId' => $asset['id'], 'assetKey' => $asset['assetKey'], 'revision' => $asset['revision'],
++			'fileId' => $fileId, 'role' => $role, 'etag' => $etag, 'actorUid' => $actorUid];
++		return hash('sha256', json_encode($intent, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++	}
++
++	private function fileDetachPreviewHash(array $assetRow, array $link, string $reason, string $actorUid): string
++	{
++		$intent = ['assetId' => (int)$assetRow['id'], 'assetKey' => (string)$assetRow['asset_key'],
++			'assetRevision' => (int)$assetRow['revision'], 'linkId' => (int)$link['id'],
++			'linkRevision' => (int)$link['revision'], 'state' => (string)$link['state'],
++			'reason' => $reason, 'actorUid' => $actorUid];
++		return hash('sha256', json_encode($intent, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++	}
++
++	private function fileDetachReason(string $reason): string
++	{
++		$reason = trim($reason);
++		if ($reason === '' || mb_strlen($reason) > 500 || preg_match('/[\p{Cc}\p{Cf}]/u', $reason) === 1) {
++			throw new ValidationException('asset_file_detach_reason_invalid');
++		}
++		return $reason;
++	}
++
+ 	private function findLoanById(int $loanId): array
+ 	{
+ 		if ($loanId < 1) { throw new NotFoundException('asset_loan_not_found'); }

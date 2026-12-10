@@ -20,13 +20,23 @@ final class UpdateTransaction implements WriteTool {
 
     public static function definition(): ToolDefinition {
         return CheckToolDefinition::build('budgetcheck', 'budgetcheck_update_transaction', 'edit',
-            'Correct the title, notes or exact minor-unit amount of one BudgetCheck transaction after confirmation and optimistic version validation.', [
+            'Correct fields accepted by the native BudgetCheck transaction service after confirmation and optimistic version validation.', [
                 'workspaceId' => BudgetCheckQuery::workspaceId(),
                 'transactionId' => ['type' => 'integer', 'minimum' => 1],
                 'version' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Version returned by BudgetCheck transaction search.'],
-                'title' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
-                'notes' => ['type' => 'string', 'maxLength' => 2000],
+                'title' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 180],
+                'notes' => ['type' => 'string', 'maxLength' => 4000],
                 'amountMinor' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 9999999999999],
+                'categoryId' => ['type' => 'integer', 'minimum' => 1],
+                'direction' => ['type' => 'string', 'enum' => ['income', 'expense']],
+                'bookingDate' => ['type' => 'string', 'pattern' => '^\\d{4}-\\d{2}-\\d{2}$'],
+                'isSpecial' => ['type' => 'boolean'],
+                'externalRef' => ['type' => 'string', 'maxLength' => 128],
+                'payeeId' => ['type' => 'integer', 'minimum' => 1],
+                'payeeName' => ['type' => 'string', 'maxLength' => 180],
+                'bookingStatusId' => ['type' => ['integer', 'null'], 'minimum' => 1],
+                'entryAmountBasis' => ['type' => 'string', 'enum' => ['simple', 'net', 'gross']],
+                'vatRateBp' => ['type' => ['integer', 'null'], 'minimum' => 0, 'maximum' => 10000],
             ], ['workspaceId', 'transactionId', 'version']);
     }
 

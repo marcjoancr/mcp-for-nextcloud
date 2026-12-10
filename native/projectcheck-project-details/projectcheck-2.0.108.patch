@@ -1,0 +1,830 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -230,7 +230,7 @@
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-projectcheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-projectcheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+ 
+-	<version>2.0.108</version>
++	<version>2.0.108.1</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 
+--- a/js/project-form.js
++++ b/js/project-form.js
+@@ -381,6 +381,29 @@
+ 			}, true);
+ 		}
+ 
++		const projectType = document.getElementById('project_type');
++		const customer = document.getElementById('customer_id');
++		if (projectType && customer) {
++			const setCustomerRequired = function () {
++				customer.required = projectType.value !== 'internal';
++			};
++			projectType.addEventListener('change', setCustomerRequired);
++			setCustomerRequired();
++		}
++		const priceStatus = document.getElementById('price_intent_status');
++		if (priceStatus) {
++			const fields = ['price_intent_type', 'price_intent_amount', 'price_intent_currency']
++				.map((id) => document.getElementById(id));
++			const renderPriceFields = function () {
++				const needsPrice = priceStatus.value === 'agreed' || priceStatus.value === 'estimated';
++				for (const field of fields) {
++					field.disabled = !needsPrice;
++					field.required = needsPrice;
++				}
++			};
++			priceStatus.addEventListener('change', renderPriceFields);
++			renderPriceFields();
++		}
+ 		initializeQuickCustomer();
+ 	}
+ 
+--- a/lib/Controller/ProjectController.php
++++ b/lib/Controller/ProjectController.php
+@@ -861,7 +861,8 @@
+ 		}
+ 
+ 		// Get customer name from the project data
+-		$customerName = $project->getCustomerName() ?: 'Customer #' . $project->getCustomerId();
++		$customerName = $project->getCustomerId() === null ? $this->l->t('No customer')
++			: ($project->getCustomerName() ?: $this->l->t('Customer #%s', [$project->getCustomerId()]));
+ 		$createdBy = $project->getCreatedBy();
+ 		$teamMembersCount = count($teamMembers) > 0 ? count($teamMembers) : 1;
+ 
+@@ -918,7 +919,7 @@
+ 		$invoicingCheckUnpaid = null;
+ 		try {
+ 			$appManager = \OCP\Server::get(\OCP\App\IAppManager::class);
+-			if ($appManager->isEnabledForUser('invoicecheck')) {
++			if ($project->getCustomerId() !== null && $appManager->isEnabledForUser('invoicecheck')) {
+ 				$invoicingCheckCreateUrl = $this->urlGenerator->linkToRoute('invoicecheck.page.createForm', [
+ 					'customerId' => (int) $project->getCustomerId(),
+ 					'projectId' => $id,
+@@ -2358,6 +2359,13 @@
+ 			return new DataResponse([
+ 				'success' => true,
+ 				'project' => $project,
++				'customerId' => $project->getCustomerId(),
++				'commercialPrice' => [
++					'status' => $project->getPriceIntentStatus(),
++					'type' => $project->getPriceIntentType(),
++					'amount' => $project->getPriceIntentAmount(),
++					'currency' => $project->getPriceIntentCurrency(),
++				],
+ 				'teamMembers' => $teamMembers,
+ 			]);
+ 		} catch (\Exception $e) {
+--- a/lib/Db/Project.php
++++ b/lib/Db/Project.php
+@@ -24,8 +24,8 @@
+  * @method void setShortDescription(string $shortDescription)
+  * @method string getDetailedDescription()
+  * @method void setDetailedDescription(string $detailedDescription)
+- * @method int getCustomerId()
+- * @method void setCustomerId(int $customerId)
++ * @method ?int getCustomerId()
++ * @method void setCustomerId(?int $customerId)
+  * @method float getHourlyRate()
+  * @method void setHourlyRate(float $hourlyRate)
+  * @method float getTotalBudget()
+@@ -56,6 +56,14 @@
+  * @method void setProjectType(string $projectType)
+  * @method string getCostRateMode()
+  * @method void setCostRateMode(string $costRateMode)
++ * @method string getPriceIntentStatus()
++ * @method void setPriceIntentStatus(string $priceIntentStatus)
++ * @method ?string getPriceIntentType()
++ * @method void setPriceIntentType(?string $priceIntentType)
++ * @method ?string getPriceIntentAmount()
++ * @method void setPriceIntentAmount(?string $priceIntentAmount)
++ * @method ?string getPriceIntentCurrency()
++ * @method void setPriceIntentCurrency(?string $priceIntentCurrency)
+  */
+ class Project extends Entity
+ {
+@@ -79,6 +87,10 @@
+ 	protected $customerName;
+ 	protected $projectType;
+ 	protected $costRateMode;
++	protected $priceIntentStatus;
++	protected $priceIntentType;
++	protected $priceIntentAmount;
++	protected $priceIntentCurrency;
+ 	/** Materialized settlement counters — maintained by ProjectSettlementCounterService only. */
+ 	protected $stlOpenHours;
+ 	protected $stlInvoicedHours;
+@@ -113,6 +125,10 @@
+ 		$this->addType('updatedAt', 'datetime');
+ 		$this->addType('projectType', 'string');
+ 		$this->addType('costRateMode', 'string');
++		$this->addType('priceIntentStatus', 'string');
++		$this->addType('priceIntentType', 'string');
++		$this->addType('priceIntentAmount', 'string');
++		$this->addType('priceIntentCurrency', 'string');
+ 		$this->addType('stlOpenHours', 'float');
+ 		$this->addType('stlInvoicedHours', 'float');
+ 		$this->addType('stlPaidHours', 'float');
+--- a/lib/Db/ProjectMapper.php
++++ b/lib/Db/ProjectMapper.php
+@@ -332,7 +332,7 @@
+ 		$project->setName($row['name']);
+ 		$project->setShortDescription($row['short_description']);
+ 		$project->setDetailedDescription($row['detailed_description']);
+-		$project->setCustomerId((int) $row['customer_id']);
++		$project->setCustomerId(isset($row['customer_id']) ? (int)$row['customer_id'] : null);
+ 		$project->setHourlyRate((float) $row['hourly_rate']);
+ 		$project->setTotalBudget((float) $row['total_budget']);
+ 		$project->setAvailableHours((float) $row['available_hours']);
+--- a/lib/Db/ProjectQueryColumns.php
++++ b/lib/Db/ProjectQueryColumns.php
+@@ -39,6 +39,10 @@
+ 		'updated_at',
+ 		'project_type',
+ 		'cost_rate_mode',
++		'price_intent_status',
++		'price_intent_type',
++		'price_intent_amount',
++		'price_intent_currency',
+ 		'stl_open_hours',
+ 		'stl_invoiced_hours',
+ 		'stl_paid_hours',
+--- a/lib/Db/TimeEntryMapper.php
++++ b/lib/Db/TimeEntryMapper.php
+@@ -458,11 +458,11 @@
+ 	 */
+ 	private function configureFilteredListFrom(IQueryBuilder $qb, array $filters): string
+ 	{
+-		$needsProjectJoin = !empty($filters['project_type']) || !empty($filters['search']);
++		$needsProjectJoin = !empty($filters['project_type']) || !empty($filters['search']) || !empty($filters['require_customer']);
+ 		if ($needsProjectJoin) {
+ 			$qb->from($this->getTableName(), 't')
+ 				->innerJoin('t', 'pc_projects', 'p', $qb->expr()->eq('t.project_id', 'p.id'))
+-				->innerJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'));
++				->leftJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'));
+ 			return 't.';
+ 		}
+ 
+@@ -475,6 +475,10 @@
+ 	 */
+ 	private function applyFilteredListConstraints(IQueryBuilder $qb, array $filters, string $tablePrefix): void
+ 	{
++		if (!empty($filters['require_customer'])) {
++			$qb->andWhere($qb->expr()->isNotNull('p.customer_id'));
++		}
++
+ 		if (!empty($filters['project_id'])) {
+ 			$qb->andWhere($qb->expr()->eq($tablePrefix . 'project_id', $qb->createNamedParameter($filters['project_id'])));
+ 		}
+@@ -719,7 +723,7 @@
+ 		// `project_type_display_name` stays PHP-derived in the row loop below.
+ 		$qb->from($this->getTableName(), 't')
+ 			->innerJoin('t', 'pc_projects', 'p', $qb->expr()->eq('t.project_id', 'p.id'))
+-			->innerJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'))
++			->leftJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'))
+ 			->leftJoin('t', 'pc_user_account_snapshots', 's', $qb->expr()->eq('t.user_id', 's.user_id'))
+ 			->leftJoin('t', 'users', 'u', $qb->expr()->eq('t.user_id', 'u.uid'))
+ 			->select(
+@@ -1017,7 +1021,7 @@
+ 		)
+ 			->from($this->getTableName(), 't')
+ 			->innerJoin('t', 'pc_projects', 'p', $qb->expr()->eq('t.project_id', 'p.id'))
+-			->innerJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'));
++			->leftJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'));
+ 		$this->applyProjectScope($qb, 't.project_id', $projectIds);
+ 		$this->applyUserScope($qb, 't.user_id', $userIds);
+ 		$qb->groupBy($qb->createFunction($yearExpr), 'c.id', 'p.id')
+@@ -1029,14 +1033,15 @@
+ 		$detailedStats = [];
+ 		while ($row = $result->fetch()) {
+ 			$year = (int) $row['year'];
+-			$customerId = (int) $row['customer_id'];
++			$customerId = isset($row['customer_id']) ? (int)$row['customer_id'] : null;
++			$customerKey = $customerId ?? 'no_customer';
+ 			$projectId = (int) $row['project_id'];
+ 
+ 			if (!isset($detailedStats[$year])) {
+ 				$detailedStats[$year] = [];
+ 			}
+-			if (!isset($detailedStats[$year][$customerId])) {
+-				$detailedStats[$year][$customerId] = [
++			if (!isset($detailedStats[$year][$customerKey])) {
++				$detailedStats[$year][$customerKey] = [
+ 					'customer_id' => $customerId,
+ 					'customer_name' => $row['customer_name'],
+ 					'total_hours' => 0,
+@@ -1054,15 +1059,15 @@
+ 				'entry_count' => (int) $row['entry_count']
+ 			];
+ 
+-			$detailedStats[$year][$customerId]['projects'][$projectId] = $projectData;
+-			$detailedStats[$year][$customerId]['total_hours'] = Money::asFloat(
+-				Money::add($detailedStats[$year][$customerId]['total_hours'], $projectData['total_hours'], Money::HOUR_SCALE),
++			$detailedStats[$year][$customerKey]['projects'][$projectId] = $projectData;
++			$detailedStats[$year][$customerKey]['total_hours'] = Money::asFloat(
++				Money::add($detailedStats[$year][$customerKey]['total_hours'], $projectData['total_hours'], Money::HOUR_SCALE),
+ 				Money::HOUR_SCALE
+ 			);
+-			$detailedStats[$year][$customerId]['total_cost'] = Money::asFloat(
+-				Money::add($detailedStats[$year][$customerId]['total_cost'], $projectData['total_cost'])
++			$detailedStats[$year][$customerKey]['total_cost'] = Money::asFloat(
++				Money::add($detailedStats[$year][$customerKey]['total_cost'], $projectData['total_cost'])
+ 			);
+-			$detailedStats[$year][$customerId]['total_entries'] += $projectData['entry_count'];
++			$detailedStats[$year][$customerKey]['total_entries'] += $projectData['entry_count'];
+ 		}
+ 		$result->closeCursor();
+ 
+@@ -1267,7 +1272,7 @@
+ 		)
+ 			->from($this->getTableName(), 't')
+ 			->innerJoin('t', 'pc_projects', 'p', $qb->expr()->eq('t.project_id', 'p.id'))
+-			->innerJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'));
++			->leftJoin('p', 'pc_customers', 'c', $qb->expr()->eq('p.customer_id', 'c.id'));
+ 		$this->applyProjectScope($qb, 't.project_id', $projectIds);
+ 		$this->applyUserScope($qb, 't.user_id', $userIds);
+ 		$qb->groupBy($qb->createFunction($yearExpr), 'p.project_type', 'c.id')
+@@ -1280,7 +1285,8 @@
+ 		while ($row = $result->fetch()) {
+ 			$year = (int) $row['year'];
+ 			$projectType = $row['project_type'] ?: 'client';
+-			$customerId = (int) $row['customer_id'];
++			$customerId = isset($row['customer_id']) ? (int)$row['customer_id'] : null;
++			$customerKey = $customerId ?? 'no_customer';
+ 
+ 			if (!isset($detailedStats[$year])) {
+ 				$detailedStats[$year] = [];
+@@ -1294,8 +1300,8 @@
+ 					'customers' => []
+ 				];
+ 			}
+-			if (!isset($detailedStats[$year][$projectType]['customers'][$customerId])) {
+-				$detailedStats[$year][$projectType]['customers'][$customerId] = [
++			if (!isset($detailedStats[$year][$projectType]['customers'][$customerKey])) {
++				$detailedStats[$year][$projectType]['customers'][$customerKey] = [
+ 					'customer_id' => $customerId,
+ 					'customer_name' => $row['customer_name'],
+ 					'total_hours' => 0,
+@@ -1312,7 +1318,7 @@
+ 				'entry_count' => (int) $row['entry_count']
+ 			];
+ 
+-			$detailedStats[$year][$projectType]['customers'][$customerId] = $customerData;
++			$detailedStats[$year][$projectType]['customers'][$customerKey] = $customerData;
+ 			$detailedStats[$year][$projectType]['total_hours'] = Money::asFloat(
+ 				Money::add($detailedStats[$year][$projectType]['total_hours'], $customerData['total_hours'], Money::HOUR_SCALE),
+ 				Money::HOUR_SCALE
+--- a/lib/Migration/PcCoreSchemaBootstrap.php
++++ b/lib/Migration/PcCoreSchemaBootstrap.php
+@@ -163,9 +163,45 @@
+ 			$changed = true;
+ 		}
+ 
++		$changed = self::ensureCommercialPriceColumns($schema) || $changed;
++		return self::ensureNullableProjectCustomer($schema) || $changed;
++	}
++
++	public static function ensureCommercialPriceColumns(ISchemaWrapper $schema): bool
++	{
++		if (!$schema->hasTable('pc_projects')) {
++			return false;
++		}
++		$table = $schema->getTable('pc_projects');
++		$changed = false;
++		$columns = [
++			'price_intent_status' => [Types::STRING, ['notnull' => true, 'length' => 12, 'default' => 'unknown']],
++			'price_intent_type' => [Types::STRING, ['notnull' => false, 'length' => 12]],
++			'price_intent_amount' => [Types::DECIMAL, ['notnull' => false, 'precision' => 14, 'scale' => 2]],
++			'price_intent_currency' => [Types::STRING, ['notnull' => false, 'length' => 3]],
++		];
++		foreach ($columns as $name => [$type, $options]) {
++			if (!$table->hasColumn($name)) {
++				$table->addColumn($name, $type, $options);
++				$changed = true;
++			}
++		}
+ 		return $changed;
+ 	}
+ 
++	public static function ensureNullableProjectCustomer(ISchemaWrapper $schema): bool
++	{
++		if (!$schema->hasTable('pc_projects')) {
++			return false;
++		}
++		$table = $schema->getTable('pc_projects');
++		if (!$table->hasColumn('customer_id') || !$table->getColumn('customer_id')->getNotnull()) {
++			return false;
++		}
++		$table->getColumn('customer_id')->setNotnull(false);
++		return true;
++	}
++
+ 	/**
+ 	 * Rate history tables from Version2009 — independent of `pc_projects` existing at migration time.
+ 	 */
+@@ -344,7 +380,7 @@
+ 			'notnull' => false,
+ 			]);
+ 			$table->addColumn('customer_id', Types::BIGINT, [
+-			'notnull' => true,
++			'notnull' => false,
+ 			]);
+ 			$table->addColumn('hourly_rate', Types::DECIMAL, [
+ 			'notnull' => true,
+--- /dev/null
++++ b/lib/Migration/Version2017Date20261209140000.php
+@@ -0,0 +1,20 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\ProjectCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Adds explicit commercial price intent without deriving it from legacy budget or rate values. */
++class Version2017Date20261209140000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		return PcCoreSchemaBootstrap::ensureCommercialPriceColumns($schema) ? $schema : null;
++	}
++}
+--- /dev/null
++++ b/lib/Migration/Version2018Date20261209143000.php
+@@ -0,0 +1,22 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\ProjectCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++final class Version2018Date20261209143000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		return PcCoreSchemaBootstrap::ensureNullableProjectCustomer($schema) ? $schema : null;
++	}
++}
+--- a/lib/Public/SettlementReadFacade.php
++++ b/lib/Public/SettlementReadFacade.php
+@@ -255,6 +255,7 @@
+ 	{
+ 		$normalized = [
+ 			'billing_status' => BillingStatus::OPEN,
++			'require_customer' => true,
+ 		];
+ 
+ 		$projectId = (int) ($filters['projectId'] ?? $filters['project_id'] ?? 0);
+@@ -313,7 +314,10 @@
+ 			if ($project === null) {
+ 				return null;
+ 			}
+-			$projectCache[$projectId] = ['customerId' => (int) $project->getCustomerId()];
++			if ($project->getCustomerId() === null) {
++				return null;
++			}
++			$projectCache[$projectId] = ['customerId' => (int)$project->getCustomerId()];
+ 		}
+ 
+ 		$hours = Money::normalize($entry->getHours(), Money::HOUR_SCALE);
+--- a/lib/Service/MobileCatalogService.php
++++ b/lib/Service/MobileCatalogService.php
+@@ -133,7 +133,7 @@
+ 		if (!isset($data['name']) || trim((string)$data['name']) === '') {
+ 			$fields['name'] = 'required';
+ 		}
+-		if (!isset($data['customer_id']) || (int)$data['customer_id'] < 1) {
++		if (($data['project_type'] ?? 'client') !== 'internal' && (!isset($data['customer_id']) || (int)$data['customer_id'] < 1)) {
+ 			$fields['customerId'] = 'required';
+ 		}
+ 		if ($fields !== []) {
+@@ -340,7 +340,7 @@
+ 		return [
+ 			'id' => (int)$project->getId(),
+ 			'name' => (string)$project->getName(),
+-			'customerId' => (int)$project->getCustomerId(),
++			'customerId' => $project->getCustomerId(),
+ 			'customerName' => (string)($project->getCustomerName() ?? ''),
+ 			'status' => strtolower((string)$project->getStatus()) === 'on hold'
+ 				? 'on_hold'
+--- a/lib/Service/ProjectService.php
++++ b/lib/Service/ProjectService.php
+@@ -378,6 +378,10 @@
+ 		$project->setTags($data['tags'] ?? '');
+ 		$project->setProjectType($data['project_type'] ?? 'client');
+ 		$project->setCostRateMode($costRateMode);
++		$project->setPriceIntentStatus((string)$data['price_intent_status']);
++		$project->setPriceIntentType($data['price_intent_type']);
++		$project->setPriceIntentAmount($data['price_intent_amount']);
++		$project->setPriceIntentCurrency($data['price_intent_currency']);
+ 		$project->setCreatedBy($user->getUID());
+ 		$project->setCreatedAt(new \DateTime());
+ 		$project->setUpdatedAt(new \DateTime());
+@@ -387,7 +391,7 @@
+ 			'name' => $qb->createNamedParameter($project->getName()),
+ 			'short_description' => $qb->createNamedParameter($project->getShortDescription()),
+ 			'detailed_description' => $qb->createNamedParameter($project->getDetailedDescription()),
+-			'customer_id' => $qb->createNamedParameter($project->getCustomerId(), IQueryBuilder::PARAM_INT),
++			'customer_id' => $qb->createNamedParameter($project->getCustomerId(), $project->getCustomerId() === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT),
+ 			'hourly_rate' => $qb->createNamedParameter($project->getHourlyRate()),
+ 			'total_budget' => $qb->createNamedParameter($project->getTotalBudget()),
+ 			'available_hours' => $qb->createNamedParameter($project->getAvailableHours()),
+@@ -402,6 +406,10 @@
+ 			'updated_at' => $qb->createNamedParameter($project->getUpdatedAt()->format('Y-m-d H:i:s')),
+ 			'project_type' => $qb->createNamedParameter($project->getProjectType()),
+ 			'cost_rate_mode' => $qb->createNamedParameter($project->getCostRateMode()),
++			'price_intent_status' => $qb->createNamedParameter($project->getPriceIntentStatus()),
++			'price_intent_type' => $qb->createNamedParameter($project->getPriceIntentType(), $project->getPriceIntentType() === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'price_intent_amount' => $qb->createNamedParameter($project->getPriceIntentAmount(), $project->getPriceIntentAmount() === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'price_intent_currency' => $qb->createNamedParameter($project->getPriceIntentCurrency(), $project->getPriceIntentCurrency() === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
+ 		];
+ 
+ 		$qb->insert('pc_projects')->values($values);
+@@ -772,6 +780,17 @@
+ 
+ 		// Merge incoming data with existing project to allow partial updates (e.g. status-only or rate-only changes)
+ 		$data = $this->mergeWithExistingProjectData($project, $staged);
++		if (array_key_exists('price_intent_status', $staged) && in_array($staged['price_intent_status'], ['unknown', 'free'], true)) {
++			foreach (['price_intent_type', 'price_intent_amount', 'price_intent_currency'] as $dependentField) {
++				$submitted = $staged[$dependentField] ?? null;
++				if ($submitted !== null && !(is_string($submitted) && trim($submitted) === '')) {
++					throw new \InvalidArgumentException('Clear commercial price type, amount, and currency when the price is unknown or explicitly free.');
++				}
++			}
++			$data['price_intent_type'] = null;
++			$data['price_intent_amount'] = null;
++			$data['price_intent_currency'] = null;
++		}
+ 
+ 		$this->validateProjectData($data, $id, $pricingTouchedInRequest);
+ 
+@@ -838,6 +857,10 @@
+ 			'tags' => 'tags',
+ 			'project_type' => 'project_type',
+ 			'cost_rate_mode' => 'cost_rate_mode',
++			'price_intent_status' => 'price_intent_status',
++			'price_intent_type' => 'price_intent_type',
++			'price_intent_amount' => 'price_intent_amount',
++			'price_intent_currency' => 'price_intent_currency',
+ 		];
+ 
+ 		foreach ($data as $field => $value) {
+@@ -2099,7 +2122,8 @@
+ 		// detonate on non-string values (TypeError → 500 on crafted input).
+ 		// Reject them as a validation error before any of that runs.
+ 		foreach (['name', 'short_description', 'detailed_description', 'category', 'priority',
+-			'status', 'start_date', 'end_date', 'tags', 'project_type', 'cost_rate_mode'] as $field) {
++			'status', 'start_date', 'end_date', 'tags', 'project_type', 'cost_rate_mode',
++			'price_intent_status', 'price_intent_type', 'price_intent_currency'] as $field) {
+ 			if (array_key_exists($field, $data) && $data[$field] !== null && !is_string($data[$field])) {
+ 				throw new \Exception("Field '{$field}' must be a string");
+ 			}
+@@ -2127,24 +2151,32 @@
+ 			$data['short_description'] = $short;
+ 		}
+ 
+-		$requiredFields = ['name', 'short_description', 'customer_id'];
++		$requiredFields = ['name', 'short_description'];
+ 
+ 		foreach ($requiredFields as $field) {
+ 			if (!isset($data[$field]) || empty($data[$field])) {
+ 				throw new \Exception("Field '{$field}' is required");
+ 			}
+ 		}
+-		if (!is_numeric($data['customer_id']) || (int)$data['customer_id'] <= 0) {
+-			throw new \Exception('Customer is required');
+-		}
+-		$customerId = (int)$data['customer_id'];
+-		$qb = $this->db->getQueryBuilder();
+-		$qb->select('id')
+-			->from('pc_customers')
+-			->where($qb->expr()->eq('id', $qb->createNamedParameter($customerId, IQueryBuilder::PARAM_INT)));
+-		$exists = $qb->executeQuery()->fetchOne();
+-		if ($exists === false) {
+-			throw new \Exception('Customer not found');
++		$customerId = $data['customer_id'] ?? null;
++		if (($customerId === null || $customerId === '') && ($data['project_type'] ?? 'client') === 'internal') {
++			$data['customer_id'] = null;
++		} else {
++			if (!is_numeric($customerId) || (int)$customerId <= 0) {
++				throw new \Exception('Customer is required');
++			}
++			$data['customer_id'] = (int)$customerId;
++			$qb = $this->db->getQueryBuilder();
++			$result = $qb->select('id')->from('pc_customers')
++				->where($qb->expr()->eq('id', $qb->createNamedParameter((int)$customerId, IQueryBuilder::PARAM_INT)))
++				->executeQuery();
++			try {
++				if ($result->fetchOne() === false) {
++					throw new \Exception('Customer not found');
++				}
++			} finally {
++				$result->closeCursor();
++			}
+ 		}
+ 
+ 		if (strlen($data['name']) > 100) {
+@@ -2159,6 +2191,15 @@
+ 			throw new \Exception('Detailed description must be 2000 characters or less');
+ 		}
+ 
++		// Legacy rows and creates without an explicit commercial choice remain unknown.
++		$data['price_intent_status'] = $data['price_intent_status'] ?? 'unknown';
++		$data['price_intent_type'] = isset($data['price_intent_type']) && is_string($data['price_intent_type']) && trim($data['price_intent_type']) !== ''
++			? trim($data['price_intent_type']) : null;
++		$data['price_intent_amount'] = $data['price_intent_amount'] ?? null;
++		$priceCurrency = isset($data['price_intent_currency']) && is_string($data['price_intent_currency'])
++			? strtoupper(trim($data['price_intent_currency'])) : '';
++		$data['price_intent_currency'] = $priceCurrency !== '' ? $priceCurrency : null;
++
+ 		// Validate budget and rate fields (optional but if provided, must be valid)
+ 		foreach (['hourly_rate', 'total_budget'] as $decimalField) {
+ 			if (!array_key_exists($decimalField, $data)) {
+@@ -2175,6 +2216,36 @@
+ 			$data[$decimalField] = $coerced;
+ 		}
+ 
++		$priceStatus = $data['price_intent_status'];
++		if (!in_array($priceStatus, ['unknown', 'estimated', 'agreed', 'free'], true)) {
++			throw new \Exception('Invalid commercial price status');
++		}
++		if ($priceStatus === 'unknown' || $priceStatus === 'free') {
++			if ($data['price_intent_type'] !== null || $data['price_intent_amount'] !== null || $data['price_intent_currency'] !== null) {
++				throw new \Exception('Unknown and explicitly free prices must not include a type, amount, or currency');
++			}
++			// The status carries the distinction; legacy budget/rate fields are untouched.
++			$data['price_intent_type'] = null;
++			$data['price_intent_amount'] = null;
++			$data['price_intent_currency'] = null;
++		} else {
++			if (!in_array($data['price_intent_type'], ['fixed', 'hourly'], true)) {
++				throw new \Exception('Choose a fixed or hourly commercial price type');
++			}
++			$priceAmount = $data['price_intent_amount'];
++			if (!is_string($priceAmount) || preg_match('/^(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,2}))?$/D', $priceAmount, $priceParts) !== 1) {
++				throw new \Exception('Commercial price requires an exact decimal amount with at most two places');
++			}
++			$fraction = str_pad($priceParts[2] ?? '', 2, '0');
++			if ($priceParts[1] === '0' && $fraction === '00') {
++				throw new \Exception('A zero commercial price must be recorded as explicitly free');
++			}
++			if (!is_string($data['price_intent_currency']) || preg_match('/^[A-Z]{3}$/', $data['price_intent_currency']) !== 1) {
++				throw new \Exception('Choose a valid three-letter commercial price currency');
++			}
++			$data['price_intent_amount'] = $priceParts[1] . '.' . $fraction;
++		}
++
+ 		// Minimum capacity check only when a rate is used for estimation (project or planning rate).
+ 		if (
+ 			isset($data['hourly_rate']) && is_numeric($data['hourly_rate']) && (float) $data['hourly_rate'] > 0
+@@ -2286,6 +2357,10 @@
+ 		$project->setTags($row['tags']);
+ 		$project->setProjectType($row['project_type'] ?? 'client');
+ 		$project->setCostRateMode($row['cost_rate_mode'] ?? CostRateMode::DEFAULT);
++		$project->setPriceIntentStatus((string)($row['price_intent_status'] ?? 'unknown'));
++		$project->setPriceIntentType(isset($row['price_intent_type']) ? (string)$row['price_intent_type'] : null);
++		$project->setPriceIntentAmount(isset($row['price_intent_amount']) ? (string)$row['price_intent_amount'] : null);
++		$project->setPriceIntentCurrency(isset($row['price_intent_currency']) ? (string)$row['price_intent_currency'] : null);
+ 		$project->setCreatedBy($row['created_by']);
+ 		$project->setCreatedAt(SafeDateTime::fromRequired($row['created_at'] ?? null, 'projects.created_at'));
+ 		$project->setUpdatedAt(SafeDateTime::fromRequired($row['updated_at'] ?? null, 'projects.updated_at'));
+@@ -2349,6 +2424,10 @@
+ 			'tags' => $project->getTags(),
+ 			'project_type' => $project->getProjectType(),
+ 			'cost_rate_mode' => $project->getCostRateMode(),
++			'price_intent_status' => $project->getPriceIntentStatus(),
++			'price_intent_type' => $project->getPriceIntentType(),
++			'price_intent_amount' => $project->getPriceIntentAmount(),
++			'price_intent_currency' => $project->getPriceIntentCurrency(),
+ 		];
+ 
+ 		$mergedData = array_merge($currentData, $data);
+--- a/lib/Util/ProjectFormPayload.php
++++ b/lib/Util/ProjectFormPayload.php
+@@ -23,6 +23,7 @@
+ {
+ 	/** @var list<string> */
+ 	public const DECIMAL_FIELDS = ['hourly_rate', 'total_budget', 'available_hours'];
++	public const NULLABLE_DECIMAL_FIELDS = ['price_intent_amount'];
+ 
+ 	/** @var list<string> */
+ 	public const ALLOWED_FIELDS = [
+@@ -41,6 +42,10 @@
+ 		'tags',
+ 		'project_type',
+ 		'cost_rate_mode',
++		'price_intent_status',
++		'price_intent_type',
++		'price_intent_amount',
++		'price_intent_currency',
+ 	];
+ 
+ 	/**
+@@ -57,6 +62,18 @@
+ 			}
+ 			$value = $raw[$field];
+ 
++			if (in_array($field, self::NULLABLE_DECIMAL_FIELDS, true)) {
++				if (self::isBlank($value)) {
++					if ($fullForm) { $staged[$field] = null; }
++					continue;
++				}
++				if (!is_string($value) && !is_int($value)) {
++					throw new \InvalidArgumentException('Commercial price must be an exact decimal string');
++				}
++				$staged[$field] = trim((string)$value);
++				continue;
++			}
++
+ 			if (in_array($field, self::DECIMAL_FIELDS, true)) {
+ 				if (!$fullForm && self::isBlank($value)) {
+ 					// Partial API: omit so merge keeps the stored DECIMAL.
+--- a/templates/project-detail.php
++++ b/templates/project-detail.php
+@@ -90,7 +90,7 @@
+                                         <?php p($customerName); ?>
+                                     </a>
+                                 <?php else: ?>
+-                                    <span><?php p($l->t('Customer #%s', [$project->getCustomerId()])); ?></span>
++                                    <span><?php p($customerName); ?></span>
+                                 <?php endif; ?>
+                             </div>
+                             <div class="meta-item">
+@@ -232,6 +232,30 @@
+                 </div>
+                 <div class="stat-card">
+                     <div class="stat-icon">
++                        <span data-lucide="badge-euro" class="lucide-icon"></span>
++                    </div>
++                    <div class="stat-content">
++                        <?php
++                        $priceStatus = $project->getPriceIntentStatus();
++                        $priceLabel = match ($priceStatus) {
++                            'free' => $l->t('Explicitly free'),
++                            'estimated' => $l->t('Estimated'),
++                            'agreed' => $l->t('Agreed'),
++                            default => $l->t('Unknown'),
++                        };
++                        ?>
++                        <div class="stat-number"><?php p($priceLabel); ?></div>
++                        <div class="stat-label"><?php p($l->t('Commercial price')); ?></div>
++                        <?php if (in_array($priceStatus, ['estimated', 'agreed'], true) && $project->getPriceIntentAmount() !== null): ?>
++                            <div class="stat-sub">
++                                <?php p($project->getPriceIntentAmount() . ' ' . (string)$project->getPriceIntentCurrency() . ' / ' . (string)$project->getPriceIntentType()); ?>
++                            </div>
++                        <?php endif; ?>
++                    </div>
++                </div>
++
++                <div class="stat-card">
++                    <div class="stat-icon">
+                         <span data-lucide="calendar" class="lucide-icon"></span>
+                     </div>
+                     <div class="stat-content">
+@@ -364,7 +388,7 @@
+                                     <?php if ($customerName && $project->getCustomerId()): ?>
+                                         <a href="<?php p($urlGenerator->linkToRoute('projectcheck.customer.show', ['id' => $project->getCustomerId()])); ?>" class="customer-link"><?php p($customerName); ?></a>
+                                     <?php else: ?>
+-                                        <?php p($l->t('Customer #%s', [$project->getCustomerId()])); ?>
++                                        <?php p($customerName); ?>
+                                     <?php endif; ?>
+                                 </dd>
+                             </div>
+--- a/templates/project-form.php
++++ b/templates/project-form.php
+@@ -65,7 +65,8 @@
+ $inlineErrorFields = [
+ 	'name', 'short_description', 'detailed_description', 'customer_id',
+ 	'start_date', 'end_date', 'status', 'priority', 'project_type',
+-	'category', 'total_budget', 'hourly_rate',
++	'category', 'total_budget', 'hourly_rate', 'price_intent_status', 'price_intent_type',
++	'price_intent_amount', 'price_intent_currency',
+ ];
+ $unmappedFieldErrors = [];
+ foreach ($fieldErrors as $errorKey => $errorMessage) {
+@@ -90,6 +91,10 @@
+ $selectedCostRateMode = $isEdit
+ 	? $project->getCostRateMode()
+ 	: ($draftOr('cost_rate_mode') !== '' ? $draftOr('cost_rate_mode') : \OCA\ProjectCheck\Util\CostRateMode::DEFAULT);
++$priceIntentStatus = $isEdit ? $project->getPriceIntentStatus() : $draftOr('price_intent_status', 'unknown');
++$priceIntentType = $isEdit ? (string)($project->getPriceIntentType() ?? '') : $draftOr('price_intent_type');
++$priceIntentAmount = $isEdit && $project->getPriceIntentAmount() !== null ? (string)$project->getPriceIntentAmount() : $draftOr('price_intent_amount');
++$priceIntentCurrency = $isEdit ? (string)($project->getPriceIntentCurrency() ?? '') : $draftOr('price_intent_currency');
+ $employeesIndexUrl = $_['employeesIndexUrl'] ?? '';
+ if (preg_match('/^[A-Z]{3}$/', $currencyCode) !== 1) {
+ 	$currencyCode = 'EUR';
+@@ -246,8 +251,8 @@
+                 </details>
+ 
+                 <div class="form-group">
+-                    <label for="customer_id"><?php p($l->t('Customer')); ?> *</label>
+-                    <select id="customer_id" name="customer_id" class="form-input form-select" required<?php echo $fieldErrorAttrs('customer_id', 'customer_id-help' . (!empty($_['canCreateCustomer']) ? ' pc-quick-customer-status' : '')); ?>>
++                    <label for="customer_id"><?php p($l->t('Customer')); ?></label>
++                    <select id="customer_id" name="customer_id" class="form-input form-select"<?php if (($isEdit ? $project->getProjectType() : $effProjectType) !== 'internal') echo ' required'; ?><?php echo $fieldErrorAttrs('customer_id', 'customer_id-help' . (!empty($_['canCreateCustomer']) ? ' pc-quick-customer-status' : '')); ?>>
+                         <option value=""><?php p($l->t('Select a customer')); ?></option>
+                         <?php if (isset($customers) && is_array($customers)): ?>
+                             <?php foreach ($customers as $customer): ?>
+@@ -546,6 +551,43 @@
+                     </div>
+                 </div>
+ 
++                <section class="form-section" aria-labelledby="pc-commercial-price-heading">
++                    <h3 id="pc-commercial-price-heading"><?php p($l->t('Commercial price intent')); ?></h3>
++                    <p class="pc-section-intro"><?php p($l->t('Commercial price and internal budget are recorded separately.')); ?></p>
++                    <div class="form-row">
++                        <div class="form-group">
++                            <label for="price_intent_status"><?php p($l->t('Price status')); ?></label>
++                            <select id="price_intent_status" name="price_intent_status" class="form-input" required<?php echo $fieldErrorAttrs('price_intent_status'); ?>>
++                                <?php foreach (['unknown' => 'Unknown', 'estimated' => 'Estimated', 'agreed' => 'Agreed', 'free' => 'Explicitly free'] as $value => $label): ?>
++                                    <option value="<?php p($value); ?>"<?php if ($priceIntentStatus === $value): ?> selected<?php endif; ?>><?php p($l->t($label)); ?></option>
++                                <?php endforeach; ?>
++                            </select>
++                        </div>
++                        <div class="form-group">
++                            <label for="price_intent_type"><?php p($l->t('Price type')); ?></label>
++                            <select id="price_intent_type" name="price_intent_type" class="form-input"<?php echo $fieldErrorAttrs('price_intent_type'); ?>>
++                                <option value=""><?php p($l->t('Select when a price is known')); ?></option>
++                                <option value="fixed"<?php if ($priceIntentType === 'fixed'): ?> selected<?php endif; ?>><?php p($l->t('Fixed price')); ?></option>
++                                <option value="hourly"<?php if ($priceIntentType === 'hourly'): ?> selected<?php endif; ?>><?php p($l->t('Hourly price')); ?></option>
++                            </select>
++                        </div>
++                    </div>
++                    <div class="form-row">
++                        <div class="form-group">
++                            <label for="price_intent_amount"><?php p($l->t('Commercial price amount')); ?></label>
++                            <input type="number" id="price_intent_amount" name="price_intent_amount" class="form-input" min="0.01" step="0.01" inputmode="decimal" value="<?php p($priceIntentAmount); ?>"<?php echo $fieldErrorAttrs('price_intent_amount'); ?>>
++                        </div>
++                        <div class="form-group">
++                            <label for="price_intent_currency"><?php p($l->t('Commercial price currency')); ?></label>
++                            <input type="text" id="price_intent_currency" name="price_intent_currency" class="form-input" minlength="3" maxlength="3" pattern="[A-Za-z]{3}" value="<?php p($priceIntentCurrency); ?>" autocomplete="off"<?php echo $fieldErrorAttrs('price_intent_currency'); ?>>
++                        </div>
++                    </div>
++                    <?php if (($fieldError = $fieldErrorMessage('price_intent_status')) !== null): ?>
++                        <p class="form-error" id="price_intent_status-error" role="alert"><?php p($fieldError); ?></p>
++                    <?php endif; ?>
++                    <p class="form-hint"><?php p($l->t('Leave the amount and currency empty for unknown or explicitly free prices. Estimated and agreed prices require the price type, amount and currency.')); ?></p>
++                </section>
++
+                 <div class="form-group" id="pc-available-hours-group">
+                     <label for="available_hours"><?php p($l->t('Estimated capacity (hours)')); ?></label>
+                     <input type="text"
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,6 +1,20 @@
+ OC.L10N.register(
+ 	"projectcheck",
+ 	{
++		"Commercial price intent" : "Condiciones del precio comercial",
++		"Commercial price" : "Precio comercial",
++		"Commercial price amount" : "Importe comercial",
++		"Commercial price currency" : "Moneda del precio comercial",
++		"Commercial price and internal budget are recorded separately." : "El precio comercial y el presupuesto interno se registran por separado.",
++		"Leave the amount and currency empty for unknown or explicitly free prices. Estimated and agreed prices require the price type, amount and currency." : "Deja el importe y la moneda en blanco si el precio es desconocido o gratuito. Los precios estimados y acordados requieren tipo, importe y moneda.",
++		"Explicitly free" : "Gratuito",
++		"Select when a price is known" : "Selecciona cuando se conozca el precio",
++		"Price status" : "Estado del precio",
++		"Price type" : "Tipo de precio",
++		"Fixed price" : "Precio cerrado",
++		"Hourly price" : "Precio por hora",
++		"Estimated" : "Estimado",
++		"Agreed" : "Acordado",
+ 	"\"{name}\" is selected. One more step:" : "«{name}» está seleccionado. Un paso más:",
+ 	"\"{name}\" is selected. Press Save at the bottom when you are done." : "«{name}» está seleccionado. Pulse Guardar abajo cuando termine.",
+ 	"%1$d of %2$d device slots in use." : "%1$d de %2$d espacios para dispositivos en uso.",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,19 @@
+ {
+ 	"translations": {
++		"Commercial price intent": "Condiciones del precio comercial",
++		"Commercial price": "Precio comercial",
++		"Commercial price amount": "Importe comercial",
++		"Commercial price currency": "Moneda del precio comercial",
++		"Commercial price and internal budget are recorded separately.": "El precio comercial y el presupuesto interno se registran por separado.",
++		"Leave the amount and currency empty for unknown or explicitly free prices. Estimated and agreed prices require the price type, amount and currency.": "Deja el importe y la moneda en blanco si el precio es desconocido o gratuito. Los precios estimados y acordados requieren tipo, importe y moneda.",
++		"Explicitly free": "Gratuito",
++		"Select when a price is known": "Selecciona cuando se conozca el precio",
++		"Price status": "Estado del precio",
++		"Price type": "Tipo de precio",
++		"Fixed price": "Precio cerrado",
++		"Hourly price": "Precio por hora",
++		"Estimated": "Estimado",
++		"Agreed": "Acordado",
+ 		"\"{name}\" is selected. One more step:": "«{name}» está seleccionado. Un paso más:",
+ 		"\"{name}\" is selected. Press Save at the bottom when you are done.": "«{name}» está seleccionado. Pulse Guardar abajo cuando termine.",
+ 		"%1$d of %2$d device slots in use.": "%1$d de %2$d espacios para dispositivos en uso.",

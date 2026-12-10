@@ -25,9 +25,9 @@ diff -ruN a/appinfo/routes.php b/appinfo/routes.php
  		['name' => 'api#listTransactions',   'url' => '/api/transactions',                 'verb' => 'GET'],
  		['name' => 'api#createTransaction',  'url' => '/api/transactions',                 'verb' => 'POST'],
 diff -ruN a/js/internal-debts.js b/js/internal-debts.js
---- a/js/internal-debts.js	1970-01-01 01:00:00.000000000 +0100
-+++ b/js/internal-debts.js	2026-12-09 10:27:38.222940004 +0100
-@@ -0,0 +1,179 @@
+--- /dev/null
++++ b/js/internal-debts.js
+@@ -0,0 +1,284 @@
 +(function () {
 +	'use strict';
 +
@@ -35,181 +35,286 @@ diff -ruN a/js/internal-debts.js b/js/internal-debts.js
 +	if (!root) return;
 +
 +	const workspaceId = Number(root.dataset.workspaceId);
++	if (!Number.isSafeInteger(workspaceId) || workspaceId < 1) return;
++	const base = new URL(root.dataset.apiBase, window.location.href);
++	const selected = Number(root.dataset.debtId || 0);
 +	const currency = root.dataset.currency || 'EUR';
 +	const decimals = Number(root.dataset.decimals || 2);
-+	const base = root.dataset.apiBase;
++	const canManage = root.dataset.canManage === '1';
++	const locale = document.documentElement.lang || undefined;
 +	const status = root.querySelector('[data-bc-debts-status]');
 +	const rows = root.querySelector('[data-bc-debts-rows]');
-+	const token = (window.OC && OC.requestToken) || '';
++	const retry = root.querySelector('[data-bc-debts-retry]');
++	const next = root.querySelector('[data-bc-debts-next]');
++	const translate = (message) => typeof window.t === 'function' ? window.t('budgetcheck', message) : message;
++	const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' });
 +
-+	function url(path, params) {
-+		const u = new URL(path, window.location.origin);
-+		if (params) Object.entries(params).forEach(([key, value]) => u.searchParams.set(key, String(value)));
-+		return u.toString();
++	function endpoint(suffix = '', query = {}) {
++		const url = new URL(base);
++		if (suffix) url.pathname = url.pathname.replace(/\/$/, '') + '/' + workspaceId + '/' + suffix;
++		else url.searchParams.set('workspaceId', String(workspaceId));
++		for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
++		return url;
 +	}
-+	async function request(path, options) {
-+		const response = await fetch(url(path), Object.assign({ credentials: 'same-origin' }, options || {}));
-+		let data = {};
-+		try { data = await response.json(); } catch (_) { /* report the HTTP status below */ }
-+		if (!response.ok) throw new Error(data.message || data.error || ('Request failed (' + response.status + ')'));
-+		return data;
++	async function request(url, data) {
++		const options = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
++		if (data !== undefined) {
++			options.method = 'POST';
++			options.headers['Content-Type'] = 'application/json';
++			options.headers.requesttoken = window.OC?.requestToken || '';
++			options.body = JSON.stringify(data);
++		}
++		const response = await fetch(url, options);
++		const body = await response.json().catch(() => null);
++		if (!response.ok || !body) {
++			const detail = body?.message || body?.error;
++			throw new Error(typeof detail === 'string' ? detail : translate('The debt request failed.') + ' (' + response.status + ')');
++		}
++		return body;
 +	}
-+	function escape(value) { return String(value == null ? '' : value); }
 +	function element(tag, value, className) {
 +		const node = document.createElement(tag);
 +		if (className) node.className = className;
-+		if (value !== undefined) node.textContent = escape(value);
++		if (value !== undefined) node.textContent = String(value ?? '');
 +		return node;
 +	}
-+	function money(minor) {
-+		const unit = 10n ** BigInt(decimals);
-+		const raw = BigInt(minor || 0);
-+		const sign = raw < 0 ? '-' : '';
-+		const abs = raw < 0 ? -raw : raw;
-+		const major = abs / unit;
-+		const fraction = decimals ? '.' + String(abs % unit).padStart(decimals, '0') : '';
-+		return sign + major.toString() + fraction + ' ' + currency;
++	function money(minor, code, digits) {
++		const unit = 10n ** BigInt(digits);
++		const raw = BigInt(minor);
++		const abs = raw < 0n ? -raw : raw;
++		const whole = abs / unit;
++		const sign = raw < 0n ? (whole === 0n ? -0 : -whole) : whole;
++		const fraction = (abs % unit).toString().padStart(digits, '0');
++		const format = new Intl.NumberFormat(locale, {
++			style: 'currency', currency: code, minimumFractionDigits: digits, maximumFractionDigits: digits,
++		});
++		return format.formatToParts(sign).map(part => part.type === 'fraction' ? fraction : part.value).join('');
 +	}
 +	function toMinor(value) {
 +		const text = String(value).trim();
-+		if (!/^\d+(?:\.\d+)?$/.test(text)) throw new Error('Enter a valid amount.');
++		if (!/^\d+(?:\.\d+)?$/.test(text)) throw new Error(translate('Enter a valid amount.'));
 +		const [whole, fraction = ''] = text.split('.');
-+		if (fraction.length > decimals) throw new Error('Amount has too many decimal places.');
-+		return Number(BigInt(whole) * (10n ** BigInt(decimals)) + BigInt((fraction + '0'.repeat(decimals)).slice(0, decimals) || '0'));
++		if (fraction.length > decimals) throw new Error(translate('Amount has too many decimal places.'));
++		const amount = Number(BigInt(whole) * (10n ** BigInt(decimals)) + BigInt(fraction.padEnd(decimals, '0') || '0'));
++		if (!Number.isSafeInteger(amount) || amount < 1) throw new Error(translate('Enter a valid positive amount.'));
++		return amount;
 +	}
-+	function addCell(row, value, className) { row.appendChild(element('td', value, className)); }
-+	function mutationOptions(data) {
-+		return { method: 'POST', headers: { 'Content-Type': 'application/json', requesttoken: token }, body: JSON.stringify(data) };
++	function civilDate(value) {
++		return dateFormat.format(new Date(value + 'T00:00:00Z'));
 +	}
-+	function field(labelText, name, type, step) {
++	function message(text, isError = false) {
++		status.textContent = text;
++		status.classList.toggle('bc-callout--error', isError);
++		status.classList.toggle('bc-callout--info', !isError);
++	}
++	function field(labelText, name, type, required = true) {
 +		const label = element('label', undefined, 'bc-field');
-+		label.appendChild(element('span', labelText, 'bc-field__label'));
 +		const input = element('input', undefined, 'bc-input');
 +		input.name = name;
 +		input.type = type;
-+		if (step) input.step = step;
-+		if (type === 'number') input.min = decimals === 0 ? '1' : '0.01';
-+		input.required = true;
-+		label.appendChild(input);
-+		return label;
++		input.required = required;
++		if (type === 'text') input.maxLength = 180;
++		if (type === 'number') input.min = input.step = decimals === 0 ? '1' : '0.' + '0'.repeat(decimals - 1) + '1';
++		label.append(element('span', translate(labelText), 'bc-field__label'), input);
++		return { label, input };
 +	}
-+	function message(text, isError) {
-+		status.textContent = text;
-+		status.classList.toggle('bc-callout--error', Boolean(isError));
-+		status.classList.toggle('bc-callout--info', !isError);
++	function emptyRow(text) {
++		const row = element('tr');
++		const cell = element('td', translate(text));
++		cell.colSpan = 9;
++		row.append(cell);
++		return row;
 +	}
-+	async function load() {
-+		message('Loading internal debts…', false);
++
++	let cursor = 0;
++	let failedCursor = 0;
++	let nextCursor = null;
++	async function load(afterId = 0) {
++		failedCursor = afterId;
++		retry.hidden = next.hidden = true;
++		rows.setAttribute('aria-busy', 'true');
++		message(translate('Loading internal debts…'));
 +		try {
-+			const data = await request(base, { method: 'GET', credentials: 'same-origin' });
-+			rows.replaceChildren();
-+			if (!data.items || data.items.length === 0) {
-+				const tr = element('tr');
-+				const td = element('td', 'No internal debts have been recorded yet.');
-+				td.colSpan = 9;
-+				tr.appendChild(td); rows.appendChild(tr);
-+			} else {
-+				for (const debt of data.items) await renderDebt(debt);
-+			}
-+			message(data.items.length + ' internal debt(s). No settlement is posted to the transaction ledger.', false);
++			const detail = selected > 0;
++			const data = await request(detail ? endpoint(String(selected)) : endpoint('', { afterId }));
++			const items = detail ? [data.debt] : data.items;
++			rows.replaceChildren(...(items.length ? items.map(debt => renderDebt(debt, detail ? data : null))
++				: [emptyRow('No internal debts to display.')]));
++			cursor = afterId;
++			nextCursor = detail ? null : data.nextAfterId;
++			next.hidden = nextCursor == null;
++			message(items.length ? translate('Internal debts loaded.') : translate('No internal debts to display.'));
 +		} catch (error) {
++			if (!rows.querySelector('[data-bc-debt-row]')) rows.replaceChildren(emptyRow('Internal debts could not be loaded.'));
 +			message(error.message, true);
++			retry.hidden = false;
++		} finally {
++			rows.removeAttribute('aria-busy');
 +		}
 +	}
-+	async function renderDebt(debt) {
++
++	function renderDebt(debt, detail) {
 +		const tr = element('tr');
-+		addCell(tr, debt.title);
-+		addCell(tr, debt.debtorName + ' (' + debt.debtorId + ')');
-+		addCell(tr, debt.creditorName + ' (' + debt.creditorId + ')');
-+		addCell(tr, debt.incurredOn);
-+		addCell(tr, money(debt.amountMinor), 'bc-table__col--num');
-+		addCell(tr, money(debt.settledMinor), 'bc-table__col--num');
-+		addCell(tr, money(debt.outstandingMinor), 'bc-table__col--num');
-+		addCell(tr, debt.status);
-+		const history = element('td');
++		tr.dataset.bcDebtRow = String(debt.id);
++		const debtMoney = amount => money(amount, debt.currency || currency, debt.currencyDecimals ?? decimals);
++		const labels = { open: 'Open', settled: 'Settled', cancelled: 'Cancelled' };
++		[
++			debt.title, debt.debtorName, debt.creditorName, civilDate(debt.incurredOn),
++			debtMoney(debt.amountMinor), debtMoney(debt.settledMinor), debtMoney(debt.outstandingMinor),
++			translate(labels[debt.status] || debt.status),
++		].forEach((value, index) => tr.append(element('td', value, index >= 4 && index <= 6 ? 'bc-table__col--num' : undefined)));
++		const cell = element('td');
 +		const details = element('details');
-+		const summary = element('summary', 'View history');
-+		details.appendChild(summary);
 +		const panel = element('div');
-+		try {
-+			const item = await request(base + '/' + workspaceId + '/' + debt.id);
-+			const list = element('ul');
-+			for (const settlement of item.settlements || []) {
-+				const li = element('li', settlement.paidOn + ': ' + money(settlement.amountMinor) + (settlement.reversal ? ' — reversed: ' + settlement.reversal.reason : ''));
-+				list.appendChild(li);
-+			}
-+			if (!item.settlements || item.settlements.length === 0) list.appendChild(element('li', 'No settlements recorded.'));
-+			panel.appendChild(list);
-+			if (debt.status === 'open' && window.BudgetCheckCanManageDebt) {
-+				const settle = document.createElement('form'); settle.className = 'bc-form-grid';
-+				settle.appendChild(field('Settlement amount (' + currency + ')', 'amount', 'number', decimals === 0 ? '1' : '0.' + '0'.repeat(decimals - 1) + '1'));
-+				settle.appendChild(field('Paid on', 'paidOn', 'date'));
-+				const kind = document.createElement('select'); kind.name = 'settlementType'; kind.className = 'bc-input';
-+				for (const [value, label] of [['payment', 'Payment already made'], ['expense_compensation', 'Expense paid on behalf']]) {
-+					const option = document.createElement('option'); option.value = value; option.textContent = label; kind.appendChild(option);
++		details.append(element('summary', translate('View history')), panel);
++		cell.append(details);
++		tr.append(cell);
++		if (detail) {
++			renderHistory(panel, debt, detail, debtMoney);
++			details.open = true;
++		} else {
++			details.addEventListener('toggle', async () => {
++				if (!details.open || panel.dataset.loaded || panel.getAttribute('aria-busy')) return;
++				panel.setAttribute('aria-busy', 'true');
++				panel.replaceChildren(element('p', translate('Loading history…')));
++				try {
++					renderHistory(panel, debt, await request(endpoint(String(debt.id))), debtMoney);
++					panel.dataset.loaded = '1';
++				} catch (error) {
++					panel.replaceChildren(element('p', error.message));
++				} finally {
++					panel.removeAttribute('aria-busy');
 +				}
-+				settle.appendChild(kind);
-+				const concept = field('Expense concept', 'concept', 'text'); concept.required = false; concept.hidden = true;
-+				kind.addEventListener('change', () => { concept.hidden = kind.value !== 'expense_compensation'; concept.required = !concept.hidden; });
-+				settle.appendChild(concept);
-+				const settleButton = element('button', 'Record settlement', 'button');
-+				settleButton.type = 'submit';
-+				settle.appendChild(settleButton);
-+				settle.addEventListener('submit', async (event) => {
-+					event.preventDefault();
-+					const compensation = settle.elements.settlementType.value === 'expense_compensation';
-+					if (!window.confirm(compensation ? 'Record this expense compensation? No BudgetCheck transaction will be created.' : 'Record this payment already made? No BudgetCheck transaction will be created.')) return;
-+					try { await request(base + '/' + workspaceId + '/' + debt.id + '/settlements', mutationOptions({ amountMinor: toMinor(settle.elements.amount.value), paidOn: settle.elements.paidOn.value, settlementType: settle.elements.settlementType.value, concept: settle.elements.concept.value || null })); await load(); }
-+					catch (error) { message(error.message, true); }
++			});
++		}
++		return tr;
++	}
++	function renderHistory(panel, debt, detail, debtMoney) {
++		const history = element('ul');
++		panel.replaceChildren(history);
++		function appendSettlements(page) {
++			for (const settlement of page.settlements) {
++				const parts = [civilDate(settlement.paidOn), debtMoney(settlement.amountMinor)];
++				if (settlement.concept) parts.push(settlement.concept);
++				if (settlement.reversal) parts.push(translate('Reversed') + ': ' + settlement.reversal.reason);
++				const item = element('li', parts.join(' · '));
++				if (canManage && !settlement.reversal && debt.status !== 'cancelled') {
++					item.append(reasonButton('Reverse settlement', 'Why is this settlement being reversed?',
++						endpoint(debt.id + '/settlements/' + settlement.id + '/reverse')));
++				}
++				history.append(item);
++			}
++			if (page.nextAfterId != null) {
++				const more = element('button', translate('Load more history'));
++				more.type = 'button';
++				more.addEventListener('click', async () => {
++					more.disabled = true;
++					try {
++						const pageNext = await request(endpoint(String(debt.id), { afterId: page.nextAfterId }));
++						more.remove();
++						appendSettlements(pageNext);
++					} catch (error) {
++						message(error.message, true);
++						more.disabled = false;
++					}
 +				});
-+				panel.appendChild(settle);
++				panel.append(more);
 +			}
-+			if (window.BudgetCheckCanManageDebt) {
-+				for (const settlement of item.settlements || []) {
-+					if (settlement.reversal) continue;
-+					const reverse = element('button', 'Reverse settlement ' + settlement.id, 'button');
-+					reverse.type = 'button';
-+					reverse.addEventListener('click', async () => {
-+						const reason = window.prompt('Why is this settlement being reversed?');
-+						if (!reason || !window.confirm('Reverse settlement ' + settlement.id + '?')) return;
-+						try { await request(base + '/' + workspaceId + '/' + debt.id + '/settlements/' + settlement.id + '/reverse', mutationOptions({ reason })); await load(); }
-+						catch (error) { message(error.message, true); }
-+					});
-+					panel.appendChild(reverse);
-+				}
-+				if (debt.settledMinor === 0 && debt.status === 'open') {
-+					const cancel = element('button', 'Cancel debt', 'button');
-+					cancel.type = 'button';
-+					cancel.addEventListener('click', async () => {
-+						const reason = window.prompt('Why is this debt being cancelled?');
-+						if (!reason || !window.confirm('Cancel this debt? Its history will remain visible.')) return;
-+						try { await request(base + '/' + workspaceId + '/' + debt.id + '/cancel', mutationOptions({ reason })); await load(); }
-+						catch (error) { message(error.message, true); }
-+					});
-+					panel.appendChild(cancel);
-+				}
++		}
++		appendSettlements(detail);
++		if (!detail.settlements.length) history.append(element('li', translate('No settlements recorded.')));
++		if (debt.cancelReason) panel.append(element('p', translate('Cancellation reason') + ': ' + debt.cancelReason));
++		if (!canManage || debt.status !== 'open') return;
++		panel.append(settlementForm(debt.id));
++		if (debt.settledMinor === 0) {
++			panel.append(reasonButton('Cancel debt', 'Why is this debt being cancelled?', endpoint(debt.id + '/cancel')));
++		}
++	}
++	function reasonButton(label, question, url) {
++		const button = element('button', translate(label), 'button');
++		button.type = 'button';
++		button.addEventListener('click', async () => {
++			const reason = window.prompt(translate(question))?.trim();
++			if (!reason) return;
++			button.disabled = true;
++			try {
++				await request(url, { reason });
++				await load(cursor);
++			} catch (error) {
++				message(error.message, true);
++				button.disabled = false;
 +			}
-+		} catch (error) { panel.appendChild(element('p', error.message)); }
-+		details.appendChild(panel); history.appendChild(details); tr.appendChild(history); rows.appendChild(tr);
++		});
++		return button;
++	}
++	function settlementForm(id) {
++		const form = element('form', undefined, 'bc-form-grid');
++		const amount = field('Settlement amount', 'amount', 'number');
++		const paidOn = field('Paid on', 'paidOn', 'date');
++		const concept = field('Expense concept', 'concept', 'text', false);
++		const kindLabel = element('label', undefined, 'bc-field');
++		const kind = element('select', undefined, 'bc-input');
++		for (const [value, label] of [['payment', 'Payment already made'], ['expense_compensation', 'Expense paid on behalf']]) {
++			const option = element('option', translate(label));
++			option.value = value;
++			kind.append(option);
++		}
++		kindLabel.append(element('span', translate('Settlement type'), 'bc-field__label'), kind);
++		const updateConcept = () => {
++			const needed = kind.value === 'expense_compensation';
++			concept.label.hidden = !needed;
++			concept.input.required = needed;
++			concept.input.disabled = !needed;
++		};
++		kind.addEventListener('change', updateConcept);
++		updateConcept();
++		const submit = element('button', translate('Record settlement'), 'button');
++		submit.type = 'submit';
++		form.append(amount.label, paidOn.label, kindLabel, concept.label, submit);
++		form.addEventListener('submit', async event => {
++			event.preventDefault();
++			if (!window.confirm(translate('Record this settlement?'))) return;
++			submit.disabled = true;
++			try {
++				await request(endpoint(id + '/settlements'), {
++					amountMinor: toMinor(amount.input.value), paidOn: paidOn.input.value, settlementType: kind.value,
++					concept: concept.input.disabled ? null : concept.input.value.trim() || null,
++				});
++				await load(cursor);
++			} catch (error) {
++				message(error.message, true);
++				submit.disabled = false;
++			}
++		});
++		return form;
 +	}
 +
 +	const create = root.querySelector('[data-bc-debt-create]');
-+	if (create) create.addEventListener('submit', async (event) => {
++	create?.addEventListener('submit', async event => {
 +		event.preventDefault();
-+		const data = Object.fromEntries(new FormData(create).entries());
++		const submit = create.querySelector('button[type="submit"]');
 +		try {
-+			data.amountMinor = toMinor(data.amount); delete data.amount;
-+			if (!window.confirm('Record this member obligation without creating an income or expense transaction?')) return;
-+			await request(base + '?workspaceId=' + workspaceId, mutationOptions(data));
-+			create.reset(); await load();
-+		} catch (error) { message(error.message, true); }
++			const { amount, ...data } = Object.fromEntries(new FormData(create));
++			if (data.debtorId === data.creditorId) throw new Error(translate('Choose two different members.'));
++			data.amountMinor = toMinor(amount);
++			if (!window.confirm(translate('Record this obligation?'))) return;
++			submit.disabled = true;
++			await request(endpoint(), data);
++			create.reset();
++			await load(cursor);
++		} catch (error) {
++			message(error.message, true);
++		} finally {
++			submit.disabled = false;
++		}
 +	});
-+	window.BudgetCheckCanManageDebt = root.dataset.canManage === '1';
++	retry.addEventListener('click', () => load(failedCursor));
++	next.addEventListener('click', () => { if (nextCursor != null) load(nextCursor); });
 +	load();
 +})();
 diff -ruN a/lib/AppInfo/Application.php b/lib/AppInfo/Application.php
---- a/lib/AppInfo/Application.php	2026-12-01 09:28:54.000000000 +0100
-+++ b/lib/AppInfo/Application.php	2026-12-09 10:30:50.453975369 +0100
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
 @@ -29,6 +29,7 @@
  use OCA\BudgetCheck\Service\CategoryService;
  use OCA\BudgetCheck\Service\HouseholdYearlyExportService;
@@ -218,7 +323,7 @@ diff -ruN a/lib/AppInfo/Application.php b/lib/AppInfo/Application.php
  use OCA\BudgetCheck\Service\SummaryViewPreferencesService;
  use OCA\BudgetCheck\Service\LocaleFormatService;
  use OCA\BudgetCheck\Service\CurrencyCatalog;
-@@ -176,6 +177,16 @@
+@@ -176,6 +177,18 @@
  		});
  
  		// --- Domain services ------------------------------------------------
@@ -229,6 +334,8 @@ diff -ruN a/lib/AppInfo/Application.php b/lib/AppInfo/Application.php
 +				$c->query(AuditLogService::class),
 +				$c->query(\OCP\IUserManager::class),
 +				$c->query(WorkspaceService::class),
++				$c->query(\OCP\IGroupManager::class),
++				$c->query(\OCP\IURLGenerator::class),
 +			);
 +		});
 +
@@ -236,20 +343,25 @@ diff -ruN a/lib/AppInfo/Application.php b/lib/AppInfo/Application.php
  			return new WorkspaceService(
  				$c->query(\OCP\IDBConnection::class),
 diff -ruN a/lib/Controller/InternalDebtApiController.php b/lib/Controller/InternalDebtApiController.php
---- a/lib/Controller/InternalDebtApiController.php	1970-01-01 01:00:00.000000000 +0100
-+++ b/lib/Controller/InternalDebtApiController.php	2026-12-09 10:34:12.513606784 +0100
-@@ -0,0 +1,93 @@
+--- /dev/null
++++ b/lib/Controller/InternalDebtApiController.php
+@@ -0,0 +1,145 @@
 +<?php
 +
 +declare(strict_types=1);
 +
 +namespace OCA\BudgetCheck\Controller;
 +
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
 +use OCA\BudgetCheck\Service\InternalDebtService;
 +use OCP\AppFramework\Controller;
 +use OCP\AppFramework\Http\Attribute\NoAdminRequired;
 +use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
 +use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
 +use OCP\IRequest;
 +
 +/** Authenticated native API for the non-ledger internal debt domain. */
@@ -259,7 +371,8 @@ diff -ruN a/lib/Controller/InternalDebtApiController.php b/lib/Controller/Intern
 +        string $appName,
 +        IRequest $request,
 +        private readonly InternalDebtService $debts,
-+        private readonly \OCA\BudgetCheck\Service\AccessControlService $access,
++        private readonly AccessControlService $access,
++        private readonly IL10N $l10n,
 +    ) {
 +        parent::__construct($appName, $request);
 +    }
@@ -268,80 +381,149 @@ diff -ruN a/lib/Controller/InternalDebtApiController.php b/lib/Controller/Intern
 +    #[NoCSRFRequired]
 +    public function list(int $workspaceId): JSONResponse
 +    {
-+        return new JSONResponse($this->debts->listForWorkspace(
-+            $workspaceId,
-+            $this->access->currentUserId(),
-+            $this->request->getParam('status'),
-+            max(0, (int)$this->request->getParam('afterId', 0)),
-+            min(100, max(1, (int)$this->request->getParam('limit', 30))),
-+        ));
++        return $this->respond(function (string $uid) use ($workspaceId): array {
++            $status = $this->request->getParam('status');
++            if ($status !== null && !is_string($status)) {
++                throw new \InvalidArgumentException('Invalid internal debt page.');
++            }
++            return $this->debts->listForWorkspace(
++                $workspaceId, $uid, $status, $this->pageParameter('afterId', 0), $this->pageParameter('limit', 30),
++            );
++        });
 +    }
 +
 +    #[NoAdminRequired]
 +    #[NoCSRFRequired]
 +    public function read(int $workspaceId, int $debtId): JSONResponse
 +    {
-+        return new JSONResponse($this->debts->readForWorkspace(
-+            $workspaceId,
-+            $debtId,
-+            $this->access->currentUserId(),
-+            max(0, (int)$this->request->getParam('afterId', 0)),
-+            min(100, max(1, (int)$this->request->getParam('limit', 30))),
++        return $this->respond(fn (string $uid): array => $this->debts->readForWorkspace(
++            $workspaceId, $debtId, $uid, $this->pageParameter('afterId', 0), $this->pageParameter('limit', 30),
 +        ));
 +    }
 +
 +    #[NoAdminRequired]
 +    public function create(int $workspaceId): JSONResponse
 +    {
-+        $params = $this->request->getParams();
-+        return new JSONResponse(['debt' => $this->debts->createForWorkspace($workspaceId, $this->access->currentUserId(), [
-+            'title' => (string)($params['title'] ?? ''),
-+            'debtorId' => (string)($params['debtorId'] ?? ''),
-+            'creditorId' => (string)($params['creditorId'] ?? ''),
-+            'amountMinor' => (int)($params['amountMinor'] ?? 0),
-+            'incurredOn' => (string)($params['incurredOn'] ?? ''),
++        return $this->respond(fn (string $uid): array => ['debt' => $this->debts->createForWorkspace($workspaceId, $uid, [
++            'title' => $this->text('title'),
++            'debtorId' => $this->text('debtorId'),
++            'creditorId' => $this->text('creditorId'),
++            'amountMinor' => $this->amount(),
++            'incurredOn' => $this->text('incurredOn'),
 +        ])], 201);
 +    }
 +
 +    #[NoAdminRequired]
 +    public function settle(int $workspaceId, int $debtId): JSONResponse
 +    {
-+        $params = $this->request->getParams();
-+        return new JSONResponse($this->debts->settleForWorkspace(
-+            $workspaceId, $debtId, $this->access->currentUserId(),
-+            (int)($params['amountMinor'] ?? 0), (string)($params['paidOn'] ?? ''),
-+            (string)($params['settlementType'] ?? 'payment'), isset($params['concept']) ? (string)$params['concept'] : null,
++        return $this->respond(fn (string $uid): array => $this->debts->settleForWorkspace(
++            $workspaceId, $debtId, $uid, $this->amount(), $this->text('paidOn'),
++            $this->text('settlementType', 'payment'), $this->optionalText('concept'),
 +        ));
 +    }
 +
 +    #[NoAdminRequired]
 +    public function reverse(int $workspaceId, int $debtId, int $settlementId): JSONResponse
 +    {
-+        $params = $this->request->getParams();
-+        return new JSONResponse($this->debts->reverseSettlementForWorkspace(
-+            $workspaceId, $debtId, $settlementId, $this->access->currentUserId(), (string)($params['reason'] ?? ''),
++        return $this->respond(fn (string $uid): array => $this->debts->reverseSettlementForWorkspace(
++            $workspaceId, $debtId, $settlementId, $uid, $this->text('reason'),
 +        ));
 +    }
 +
 +    #[NoAdminRequired]
 +    public function cancel(int $workspaceId, int $debtId): JSONResponse
 +    {
-+        $params = $this->request->getParams();
-+        return new JSONResponse(['debt' => $this->debts->cancelForWorkspace(
-+            $workspaceId, $debtId, $this->access->currentUserId(), (string)($params['reason'] ?? ''),
++        return $this->respond(fn (string $uid): array => ['debt' => $this->debts->cancelForWorkspace(
++            $workspaceId, $debtId, $uid, $this->text('reason'),
 +        )]);
++    }
++
++    private function respond(callable $action, int $status = 200): JSONResponse
++    {
++        try {
++            return new JSONResponse($action($this->access->currentUserId()), $status);
++        } catch (NotAuthenticatedException) {
++            return $this->error('not_authenticated', $this->l10n->t('Log in to continue.'), 401);
++        } catch (AccessDeniedException) {
++            return $this->error('access_denied', $this->l10n->t('This debt operation is not available to you.'), 403);
++        } catch (ConflictException $error) {
++            return $this->error($error->getErrorCode(), $this->l10n->t($error->getMessage()), 409);
++        } catch (\InvalidArgumentException $error) {
++            return $this->error('invalid_input', $this->l10n->t($error->getMessage()), 400);
++        }
++    }
++
++    private function error(string $code, string $message, int $status): JSONResponse
++    {
++        return new JSONResponse(['error' => $code, 'message' => $message], $status);
++    }
++
++    private function pageParameter(string $key, int $default): int
++    {
++        $value = $this->request->getParam($key, $default);
++        $int = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++        if ($int === false) {
++            throw new \InvalidArgumentException('Invalid internal debt page.');
++        }
++        return $int;
++    }
++
++    private function amount(): int
++    {
++        $value = $this->request->getParam('amountMinor');
++        if (!is_int($value)) {
++            throw new \InvalidArgumentException('Enter the amount as a whole number in minor currency units.');
++        }
++        return $value;
++    }
++
++    private function text(string $key, string $default = ''): string
++    {
++        return $this->optionalText($key) ?? $default;
++    }
++
++    private function optionalText(string $key): ?string
++    {
++        $value = $this->request->getParam($key);
++        if ($value !== null && !is_string($value)) {
++            throw new \InvalidArgumentException('Enter a valid text value.');
++        }
++        return $value;
 +    }
 +}
 diff -ruN a/lib/Controller/PageController.php b/lib/Controller/PageController.php
---- a/lib/Controller/PageController.php	2026-11-26 19:16:01.000000000 +0100
-+++ b/lib/Controller/PageController.php	2026-12-09 10:33:20.266596744 +0100
-@@ -79,6 +79,20 @@
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -8,6 +8,7 @@
+ use OCA\BudgetCheck\Service\AccessControlService;
+ use OCA\BudgetCheck\Service\AppSettingsSectionCatalog;
+ use OCA\BudgetCheck\Service\LocaleFormatService;
++use OCA\BudgetCheck\Service\InternalDebtService;
+ use OCA\BudgetCheck\Service\WorkspaceService;
+ use OCA\BudgetCheck\Service\WorkspaceSettingsSectionCatalog;
+ use OCA\BudgetCheck\Support\MobileAppLinks;
+@@ -50,6 +51,7 @@
+ 		private MobileAppLinks $mobileAppLinks,
+ 		private \OCA\BudgetCheck\ConfigTransfer\TransferReceiptStore $transferReceipts,
+ 		private \OCA\BudgetCheck\Agent\AgentSettingsPayload $agentSettings,
++		private InternalDebtService $internalDebts,
+ 	) {
+ 		parent::__construct($appName, $request);
+ 	}
+@@ -79,6 +81,27 @@
  
  	#[NoAdminRequired]
  	#[NoCSRFRequired]
 +	public function debts(): TemplateResponse
 +	{
 +		$ctx = $this->resolveWorkspace();
++		$workspace = $ctx['workspace'];
++		$ctx['debtId'] = max(0, (int)$this->request->getParam('debtId', 0));
++		$ctx['debtMembers'] = [];
++		if ($workspace !== null && $workspace['role'] === AccessControlService::ROLE_MANAGER
++			&& $workspace['isActive'] && !$workspace['isClosed']) {
++			$ctx['debtMembers'] = $this->internalDebts->selectableMembers((int)$workspace['id'], $this->access->currentUserId());
++		}
 +		return $this->page('debts', $this->l10n->t('Internal debts'),
 +			$ctx['workspace'] === null
 +				? $this->l10n->t('Pick a workspace to review member debts and settlements.')
@@ -356,7 +538,16 @@ diff -ruN a/lib/Controller/PageController.php b/lib/Controller/PageController.ph
  	public function transactions(): TemplateResponse
  	{
  		$ctx = $this->resolveWorkspace();
-@@ -511,6 +525,8 @@
+@@ -496,6 +519,8 @@
+ 			'workspaces' => $ctx['workspaces'],
+ 			'favoriteWorkspaceIds' => $ctx['favoriteWorkspaceIds'] ?? [],
+ 			'canManageWorkspace' => $canManage,
++			'debtMembers' => $ctx['debtMembers'] ?? [],
++			'debtId' => $ctx['debtId'] ?? 0,
+ 			'canManagePrivacy' => $canManagePrivacy,
+ 			'canContribute' => $canContribute,
+ 			'canAdminApp' => $canAdminApp,
+@@ -511,6 +536,8 @@
  			'urls' => [
  				'dashboard'    => $this->urlGenerator->linkToRoute('budgetcheck.page.dashboard'),
  				'transactions' => $this->urlGenerator->linkToRoute('budgetcheck.page.transactions'),
@@ -365,11 +556,11 @@ diff -ruN a/lib/Controller/PageController.php b/lib/Controller/PageController.ph
  				'import'       => $this->urlGenerator->linkToRoute('budgetcheck.page.import'),
  				'budgets'      => $this->urlGenerator->linkToRoute('budgetcheck.page.budgets'),
  				'monthly'      => $this->urlGenerator->linkToRoute('budgetcheck.page.monthly'),
-@@ -664,6 +680,7 @@
+@@ -664,6 +691,7 @@
  
  		$items = [
  			['id' => 'dashboard',    'label' => $this->l10n->t('Dashboard'),      'icon' => 'layout-grid',    'route' => 'budgetcheck.page.dashboard',    'show' => true,                                 'hint' => $this->l10n->t('Quick overview')],
-+			['id' => 'debts',        'label' => $this->l10n->t('Internal debts'),  'icon' => 'users',         'route' => 'budgetcheck.page.debts',        'show' => $workspace !== null && $canManageWorkspace, 'hint' => $this->l10n->t('Member balances and settlements')],
++			['id' => 'debts',        'label' => $this->l10n->t('Internal debts'),  'icon' => 'users',         'route' => 'budgetcheck.page.debts',        'show' => $workspace !== null, 'hint' => $this->l10n->t('Member balances and settlements')],
  			['id' => 'transactions', 'label' => $this->l10n->t('Transactions'),   'icon' => 'list',           'route' => 'budgetcheck.page.transactions', 'show' => $workspace !== null,                  'hint' => $this->l10n->t('Income and expenses')],
  			['id' => 'import',       'label' => $this->l10n->t('Import'),         'icon' => 'upload',         'route' => 'budgetcheck.page.import',       'show' => $workspace !== null && $canContribute, 'hint' => $this->l10n->t('Guided CSV import with validation')],
  			['id' => 'budgets',      'label' => $this->l10n->t('Budgets'),        'icon' => 'wallet',         'route' => 'budgetcheck.page.budgets',      'show' => $workspace !== null,                  'hint' => $this->l10n->t('Category budgets and savings targets')],
@@ -582,9 +773,9 @@ diff -ruN a/lib/Service/InternalDebt.php b/lib/Service/InternalDebt.php
 +    }
 +}
 diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtService.php
---- a/lib/Service/InternalDebtService.php	1970-01-01 01:00:00.000000000 +0100
-+++ b/lib/Service/InternalDebtService.php	2026-12-09 10:35:51.843333255 +0100
-@@ -0,0 +1,565 @@
+--- /dev/null
++++ b/lib/Service/InternalDebtService.php
+@@ -0,0 +1,644 @@
 +<?php
 +
 +declare(strict_types=1);
@@ -596,6 +787,8 @@ diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtServic
 +use OCP\DB\QueryBuilder\IQueryBuilder;
 +use OCP\IDBConnection;
 +use OCP\IUserManager;
++use OCP\IGroupManager;
++use OCP\IURLGenerator;
 +
 +/**
 + * Native owner for member-to-member obligations. These records are deliberately
@@ -614,18 +807,63 @@ diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtServic
 +        private readonly AuditLogService $audit,
 +        private readonly IUserManager $users,
 +        private readonly WorkspaceService $workspaces,
++        private readonly IGroupManager $groups,
++        private readonly IURLGenerator $urls,
 +    ) {
 +    }
 +
 +    public function supportsInternalDebts(): bool
 +    {
++        return $this->db->tableExists(self::DEBTS)
++            && $this->db->tableExists(self::SETTLEMENTS)
++            && $this->db->tableExists(self::REVERSALS);
++    }
++
++    public function supportsParticipantReads(): bool
++    {
 +        return true;
++    }
++
++    /** @return list<array{id:string,name:string}> */
++    public function selectableMembers(int $workspaceId, string $manager): array
++    {
++        $this->ensureAccess($workspaceId, $manager, true);
++        $users = [];
++        foreach ($this->workspaces->listMembers($workspaceId, $manager) as $member) {
++            if ($member['type'] === 'user') {
++                $user = $this->users->get($member['userId']);
++                if ($user !== null) {
++                    $users[$user->getUID()] = $user;
++                }
++            } elseif ($member['type'] === 'group') {
++                foreach ($this->groups->get($member['groupId'])?->getUsers() ?? [] as $user) {
++                    $users[$user->getUID()] = $user;
++                }
++            }
++        }
++        $items = [];
++        foreach ($users as $uid => $user) {
++            $uid = (string)$uid;
++            if ($user->isEnabled() && $this->access->canUseApp($uid) && $this->access->role($workspaceId, $uid) !== null) {
++                $items[] = ['id' => $uid, 'name' => $user->getDisplayName() ?: $uid];
++            }
++        }
++        usort($items, static fn (array $a, array $b): int => strnatcasecmp($a['name'], $b['name']) ?: strcmp($a['id'], $b['id']));
++        return $items;
++    }
++
++    private function readScope(int $workspaceId, string $userId): array
++    {
++        if ($workspaceId < 1 || $userId === '' || !$this->access->canUseApp($userId)) {
++            throw new AccessDeniedException();
++        }
++        return $this->workspaces->getForUser($workspaceId, $userId);
 +    }
 +
 +    /** @return array{items:list<array<string,mixed>>,nextAfterId:?int} */
 +    public function listForWorkspace(int $workspaceId, string $userId, ?string $status = null, int $afterId = 0, int $limit = 30): array
 +    {
-+        $this->ensureAccess($workspaceId, $userId, false);
++        $workspace = $this->readScope($workspaceId, $userId);
 +        if ($afterId < 0 || $limit < 1 || $limit > 100 || !in_array($status, [null, 'open', 'settled', 'cancelled'], true)) {
 +            throw new \InvalidArgumentException('Invalid internal debt page.');
 +        }
@@ -633,6 +871,13 @@ diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtServic
 +        $qb->select('*')->from(self::DEBTS)
 +            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
 +            ->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)));
++        if ($workspace['role'] !== self::MANAGER) {
++            $uid = $qb->createNamedParameter($userId);
++            $qb->andWhere($qb->expr()->orX(
++                $qb->expr()->eq('debtor_uid', $uid),
++                $qb->expr()->eq('creditor_uid', $uid),
++            ));
++        }
 +        if ($status === 'cancelled') {
 +            $qb->andWhere($qb->expr()->isNotNull('cancelled_at'));
 +        } elseif ($status !== null) {
@@ -652,19 +897,22 @@ diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtServic
 +            array_pop($rows);
 +            $next = (int)$rows[$limit - 1]['id'];
 +        }
-+        return ['items' => array_map($this->hydrate(...), $rows), 'nextAfterId' => $next];
++        return ['items' => array_map(fn (array $row): array => $this->readView($row, $workspace), $rows), 'nextAfterId' => $next];
 +    }
 +
 +    /** @return array{debt:array<string,mixed>,settlements:list<array<string,mixed>>,nextAfterId:?int} */
 +    public function readForWorkspace(int $workspaceId, int $debtId, string $userId, int $afterId = 0, int $limit = 30): array
 +    {
-+        $this->ensureAccess($workspaceId, $userId, false);
++        $workspace = $this->readScope($workspaceId, $userId);
 +        $debt = $this->loadDebt($workspaceId, $debtId);
++        if ($workspace['role'] !== self::MANAGER && !in_array($userId, [$debt['debtor_uid'], $debt['creditor_uid']], true)) {
++            throw new AccessDeniedException();
++        }
 +        if ($afterId < 0 || $limit < 1 || $limit > 100) {
 +            throw new \InvalidArgumentException('Invalid settlement page.');
 +        }
 +        [$settlements, $next] = $this->settlementPage($debtId, $afterId, $limit);
-+        return ['debt' => $this->hydrate($debt), 'settlements' => $settlements, 'nextAfterId' => $next];
++        return ['debt' => $this->readView($debt, $workspace), 'settlements' => $settlements, 'nextAfterId' => $next];
 +    }
 +
 +    /** @param array{title:string,debtorId:string,creditorId:string,amountMinor:int,incurredOn:string} $input */
@@ -923,7 +1171,6 @@ diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtServic
 +        if ($workspaceId < 1 || $userId === '' || !$this->access->canUseApp($userId)) {
 +            throw new AccessDeniedException();
 +        }
-+        // Debt balances and participant relationships are manager-only, matching the prior MCP ACL.
 +        $this->access->ensureMinimumRole($workspaceId, $userId, self::MANAGER);
 +        $workspace = $this->workspaces->getForUser($workspaceId, $userId);
 +        if ($write && (!(bool)$workspace['isActive'] || (bool)$workspace['isClosed'])) {
@@ -1045,6 +1292,29 @@ diff -ruN a/lib/Service/InternalDebtService.php b/lib/Service/InternalDebtServic
 +    {
 +        return (int)$row['workspace_id'] === (int)$legacy['workspaceId']
 +            && hash_equals((string)$row['legacy_mcp_hash'], $this->legacyHash($legacy));
++    }
++
++    private function readView(array $row, array $workspace): array
++    {
++        $debt = $this->hydrate($row);
++        $actions = ['read'];
++        if ($workspace['role'] === self::MANAGER && $workspace['isActive'] && !$workspace['isClosed']) {
++            if ($debt['status'] === 'open') {
++                $actions[] = 'settle';
++                if ($debt['settledMinor'] === 0) {
++                    $actions[] = 'cancel';
++                }
++            }
++            if ($debt['status'] !== 'cancelled' && $debt['settledMinor'] > 0) {
++                $actions[] = 'reverse_settlement';
++            }
++        }
++        return $debt + [
++            'url' => $this->urls->linkToRouteAbsolute('budgetcheck.page.debts', [
++                'workspaceId' => $debt['workspaceId'], 'debtId' => $debt['id'],
++            ]),
++            'allowedActions' => $actions,
++        ];
 +    }
 +
 +    private function hydrate(array $row): array
@@ -1200,14 +1470,16 @@ diff -ruN a/templates/common/page-start.php b/templates/common/page-start.php
  	'import' => 'upload',
  	'budgets' => 'wallet',
 diff -ruN a/templates/debts.php b/templates/debts.php
---- a/templates/debts.php	1970-01-01 01:00:00.000000000 +0100
-+++ b/templates/debts.php	2026-12-09 10:33:31.203226693 +0100
-@@ -0,0 +1,74 @@
+--- /dev/null
++++ b/templates/debts.php
+@@ -0,0 +1,93 @@
 +<?php
 +/** @var array $_ */
 +/** @var \OCP\IL10N $l */
 +$workspace = $_['workspace'] ?? null;
-+$canManage = !empty($_['canManageWorkspace']);
++$canManage = !empty($_['canManageWorkspace']) && !empty($workspace['isActive']) && empty($workspace['isClosed']);
++$members = $_['debtMembers'] ?? [];
++$debtId = (int)($_['debtId'] ?? 0);
 +$workspaceId = is_array($workspace) ? (int)$workspace['id'] : 0;
 +$currency = is_array($workspace) ? (string)($workspace['currencyCode'] ?? 'EUR') : 'EUR';
 +$decimals = is_array($workspace) ? (int)($workspace['currencyDecimals'] ?? 2) : 2;
@@ -1219,14 +1491,10 @@ diff -ruN a/templates/debts.php b/templates/debts.php
 +		<h2><?php p($l->t('Select a workspace')); ?></h2>
 +		<p><?php p($l->t('Pick a workspace in the sidebar to review member debts and settlements.')); ?></p>
 +	</section>
-+<?php elseif (!$canManage): ?>
-+	<section class="bc-card bc-empty">
-+		<h2><?php p($l->t('Manager access required')); ?></h2>
-+		<p><?php p($l->t('Internal debt balances are visible to workspace managers only.')); ?></p>
-+	</section>
 +<?php else: ?>
 +	<div class="bc-debts" data-bc-debts
 +		data-workspace-id="<?php p((string)$workspaceId); ?>"
++		data-debt-id="<?php p((string)$debtId); ?>"
 +		data-currency="<?php p($currency); ?>"
 +		data-decimals="<?php p((string)$decimals); ?>"
 +		data-can-manage="<?php p($canManage ? '1' : '0'); ?>"
@@ -1239,6 +1507,10 @@ diff -ruN a/templates/debts.php b/templates/debts.php
 +				</div>
 +			</header>
 +			<div class="bc-callout bc-callout--info" role="status" data-bc-debts-status><?php p($l->t('Loading internal debts…')); ?></div>
++			<button class="button" type="button" data-bc-debts-retry hidden><?php p($l->t('Retry')); ?></button>
++			<?php if ($debtId > 0): ?>
++				<a href="<?php p((string)$_['urls']['debts']); ?>"><?php p($l->t('Back to internal debts')); ?></a>
++			<?php endif; ?>
 +			<div class="bc-table-scroll" role="region" aria-label="<?php p($l->t('Internal debts')); ?>" tabindex="0">
 +				<table class="bc-table bc-table--cards">
 +					<thead><tr>
@@ -1255,9 +1527,10 @@ diff -ruN a/templates/debts.php b/templates/debts.php
 +					<tbody data-bc-debts-rows><tr><td colspan="9" class="bc-loading"><?php p($l->t('Loading…')); ?></td></tr></tbody>
 +				</table>
 +			</div>
++			<button class="button" type="button" data-bc-debts-next hidden><?php p($l->t('Next page')); ?></button>
 +		</section>
 +
-+		<?php if ($canManage): ?>
++		<?php if ($canManage && $debtId === 0 && count($members) > 1): ?>
 +			<section class="bc-card bc-section" aria-labelledby="bc-debt-create-title">
 +				<header class="bc-section__header"><div>
 +					<h2 id="bc-debt-create-title"><?php p($l->t('Record an obligation')); ?></h2>
@@ -1265,9 +1538,25 @@ diff -ruN a/templates/debts.php b/templates/debts.php
 +				</div></header>
 +				<form class="bc-form-grid" data-bc-debt-create>
 +					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Concept')); ?></span><input class="bc-input" name="title" maxlength="180" required></label>
-+					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Debtor member ID')); ?></span><input class="bc-input" name="debtorId" maxlength="64" required></label>
-+					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Creditor member ID')); ?></span><input class="bc-input" name="creditorId" maxlength="64" required></label>
-+					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Original amount')); ?> (<?php p($currency); ?>)</span><input class="bc-input" name="amount" type="number" min="0.01" step="<?php p($decimals === 0 ? '1' : '0.' . str_repeat('0', max(0, $decimals - 1)) . '1'); ?>" required></label>
++					<label class="bc-field">
++						<span class="bc-field__label"><?php p($l->t('Debtor')); ?></span>
++						<select class="bc-input" name="debtorId" required>
++							<option value=""><?php p($l->t('Select a member')); ?></option>
++							<?php foreach ($members as $member): ?>
++								<option value="<?php p($member['id']); ?>"><?php p($member['name']); ?></option>
++							<?php endforeach; ?>
++						</select>
++					</label>
++					<label class="bc-field">
++						<span class="bc-field__label"><?php p($l->t('Creditor')); ?></span>
++						<select class="bc-input" name="creditorId" required>
++							<option value=""><?php p($l->t('Select a member')); ?></option>
++							<?php foreach ($members as $member): ?>
++								<option value="<?php p($member['id']); ?>"><?php p($member['name']); ?></option>
++							<?php endforeach; ?>
++						</select>
++					</label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Original amount')); ?> (<?php p($currency); ?>)</span><input class="bc-input" name="amount" type="number" min="<?php p($decimals === 0 ? '1' : '0.' . str_repeat('0', max(0, $decimals - 1)) . '1'); ?>" step="<?php p($decimals === 0 ? '1' : '0.' . str_repeat('0', max(0, $decimals - 1)) . '1'); ?>" required></label>
 +					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Date incurred')); ?></span><input class="bc-input" name="incurredOn" type="date" required></label>
 +					<div class="bc-form-actions"><button class="button primary" type="submit"><?php p($l->t('Record debt')); ?></button></div>
 +				</form>
@@ -1310,3 +1599,100 @@ diff -ruN a/tests/internal-debt-domain.php b/tests/internal-debt-domain.php
 +rejects(static fn () => $debt->settle(100, '2026-02-30'));
 +check($debt->cancel()->status() === 'cancelled', 'unpaid debt can be cancelled');
 +rejects(static fn () => $partial->cancel());
+diff -ruN a/l10n/es.js b/l10n/es.js
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,6 +1,45 @@
+ OC.L10N.register(
+ 	"budgetcheck",
+ 	{
++	"Back to internal debts" : "Volver a las deudas internas",
++	"Cancellation reason" : "Motivo de cancelación",
++	"Cancel debt" : "Cancelar deuda",
++	"Choose two different members." : "Selecciona dos miembros distintos.",
++	"Creditor" : "Acreedor",
++	"Debtor" : "Deudor",
++	"Enter a valid amount." : "Introduce un importe válido.",
++	"Enter a valid positive amount." : "Introduce un importe positivo válido.",
++	"Enter a valid text value." : "Introduce un texto válido.",
++	"Enter the amount as a whole number in minor currency units." : "Introduce el importe en unidades monetarias menores enteras.",
++	"Expense concept" : "Concepto del gasto",
++	"Expense paid on behalf" : "Compensación de un gasto adelantado",
++	"Internal debts" : "Deudas internas",
++	"Internal debts could not be loaded." : "No se pudieron cargar las deudas internas.",
++	"Internal debts loaded." : "Deudas internas cargadas.",
++	"Invalid internal debt page." : "La paginación de deudas internas no es válida.",
++	"Load more history" : "Cargar más historial",
++	"Loading history…" : "Cargando el historial…",
++	"Loading internal debts…" : "Cargando las deudas internas…",
++	"Member balances" : "Saldos de miembros",
++	"Member balances and settlements" : "Saldos y liquidaciones de miembros",
++	"No internal debts to display." : "No hay deudas internas que mostrar.",
++	"No settlements recorded." : "No hay liquidaciones registradas.",
++	"Paid on" : "Fecha del pago",
++	"Payment already made" : "Pago ya realizado",
++	"Record debt" : "Registrar deuda",
++	"Record settlement" : "Registrar liquidación",
++	"Record this obligation?" : "¿Registrar esta obligación?",
++	"Record this settlement?" : "¿Registrar esta liquidación?",
++	"Reverse settlement" : "Rectificar liquidación",
++	"Reversed" : "Rectificada",
++	"Select a member" : "Selecciona un miembro",
++	"Settlement amount" : "Importe de la liquidación",
++	"Settlement type" : "Tipo de liquidación",
++	"The debt request failed." : "Falló la solicitud de deudas.",
++	"This debt operation is not available to you." : "No tienes acceso a esta operación de deudas.",
++	"View history" : "Ver historial",
++	"Why is this debt being cancelled?" : "¿Por qué se cancela esta deuda?",
++	"Why is this settlement being reversed?" : "¿Por qué se rectifica esta liquidación?",
+ 	"%1$s has reached %2$.0f%% of its monthly budget." : "%1$s ha alcanzado %2$.0f%% de su presupuesto mensual.",
+ 	"%1$s has reached %2$s%% of the %3$s budget" : "%1$s ha alcanzado el %2$s %% del presupuesto %3$s",
+ 	"%1$s is over its %2$s budget (%3$s%%)" : "%1$s ha superado su presupuesto %2$s (%3$s %%)",
+diff -ruN a/l10n/es.json b/l10n/es.json
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,44 @@
+ {
+ 	"translations": {
++		"Back to internal debts": "Volver a las deudas internas",
++		"Cancellation reason": "Motivo de cancelación",
++		"Cancel debt": "Cancelar deuda",
++		"Choose two different members.": "Selecciona dos miembros distintos.",
++		"Creditor": "Acreedor",
++		"Debtor": "Deudor",
++		"Enter a valid amount.": "Introduce un importe válido.",
++		"Enter a valid positive amount.": "Introduce un importe positivo válido.",
++		"Enter a valid text value.": "Introduce un texto válido.",
++		"Enter the amount as a whole number in minor currency units.": "Introduce el importe en unidades monetarias menores enteras.",
++		"Expense concept": "Concepto del gasto",
++		"Expense paid on behalf": "Compensación de un gasto adelantado",
++		"Internal debts": "Deudas internas",
++		"Internal debts could not be loaded.": "No se pudieron cargar las deudas internas.",
++		"Internal debts loaded.": "Deudas internas cargadas.",
++		"Invalid internal debt page.": "La paginación de deudas internas no es válida.",
++		"Load more history": "Cargar más historial",
++		"Loading history…": "Cargando el historial…",
++		"Loading internal debts…": "Cargando las deudas internas…",
++		"Member balances": "Saldos de miembros",
++		"Member balances and settlements": "Saldos y liquidaciones de miembros",
++		"No internal debts to display.": "No hay deudas internas que mostrar.",
++		"No settlements recorded.": "No hay liquidaciones registradas.",
++		"Paid on": "Fecha del pago",
++		"Payment already made": "Pago ya realizado",
++		"Record debt": "Registrar deuda",
++		"Record settlement": "Registrar liquidación",
++		"Record this obligation?": "¿Registrar esta obligación?",
++		"Record this settlement?": "¿Registrar esta liquidación?",
++		"Reverse settlement": "Rectificar liquidación",
++		"Reversed": "Rectificada",
++		"Select a member": "Selecciona un miembro",
++		"Settlement amount": "Importe de la liquidación",
++		"Settlement type": "Tipo de liquidación",
++		"The debt request failed.": "Falló la solicitud de deudas.",
++		"This debt operation is not available to you.": "No tienes acceso a esta operación de deudas.",
++		"View history": "Ver historial",
++		"Why is this debt being cancelled?": "¿Por qué se cancela esta deuda?",
++		"Why is this settlement being reversed?": "¿Por qué se rectifica esta liquidación?",
+ 		"%1$s has reached %2$.0f%% of its monthly budget.": "%1$s ha alcanzado %2$.0f%% de su presupuesto mensual.",
+ 		"%1$s has reached %2$s%% of the %3$s budget": "%1$s ha alcanzado el %2$s %% del presupuesto %3$s",
+ 		"%1$s is over its %2$s budget (%3$s%%)": "%1$s ha superado su presupuesto %2$s (%3$s %%)",

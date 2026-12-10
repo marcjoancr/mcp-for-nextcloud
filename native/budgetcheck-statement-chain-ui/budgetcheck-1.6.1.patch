@@ -1,0 +1,179 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -103,6 +103,8 @@
+ 		['name' => 'statement_api#readRows', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/{importId}/rows', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'importId' => '\\d+']],
+ 		['name' => 'statement_api#reconcile', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/{importId}/reconcile', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'importId' => '\\d+']],
+ 
++		['name' => 'statement_api#previewChain', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/chain/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'statement_api#confirmChain', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/chain', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
+ 		// Native received and issued economic documents, documentary payments and recorded expenses.
+ 		['name' => 'economic_document#listDocuments', 'url' => '/api/workspaces/{workspaceId}/documents', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+']],
+ 		['name' => 'economic_document#previewDocument', 'url' => '/api/workspaces/{workspaceId}/documents/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
+--- a/lib/Controller/StatementApiController.php
++++ b/lib/Controller/StatementApiController.php
+@@ -67,6 +67,20 @@
+ 		));
+ 	}
+ 
++	#[NoAdminRequired]
++	public function previewChain(int $workspaceId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->statements->previewConsecutiveStatementLink(
++			$workspaceId, $uid, $this->integer('priorImportId', 0), $this->integer('currentImportId', 0),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function confirmChain(int $workspaceId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->statements->linkConsecutiveStatements(
++			$workspaceId, $uid, $this->integer('priorImportId', 0), $this->integer('currentImportId', 0), $this->text('previewHash'),
++		), 201);
++	}
++
+ 	private function respond(callable $action, int $status = 200): JSONResponse {
+ 		try {
+ 			return new JSONResponse($action($this->access->currentUserId()), $status);
+--- a/templates/treasury-statements.php
++++ b/templates/treasury-statements.php
+@@ -38,6 +38,17 @@
+ 				<button type="button" class="button primary" data-statement-import-confirm hidden><?php p($l->t('Confirm statement import')); ?></button>
+ 			</form>
+ 		</details>
++		<details data-statement-chain>
++			<summary><?php p($l->t('Link consecutive statements')); ?></summary>
++			<p><?php p($l->t('Select the current statement above and its reconciled predecessor below.')); ?></p>
++			<label class="bc-field">
++				<span class="bc-field__label"><?php p($l->t('Prior statement')); ?></span>
++				<select class="bc-input" data-statement-chain-prior></select>
++			</label>
++			<button type="button" class="button" data-statement-chain-preview><?php p($l->t('Review statement link')); ?></button>
++			<p data-statement-chain-review aria-live="polite" hidden></p>
++			<button type="button" class="button primary" data-statement-chain-confirm hidden><?php p($l->t('Confirm statement link')); ?></button>
++		</details>
+ 		<?php endif; ?>
+ 		<div data-statement-rows hidden>
+ 			<p data-statement-summary aria-live="polite"></p>
+--- a/js/treasury-statements.js
++++ b/js/treasury-statements.js
+@@ -16,6 +16,7 @@
+ 	let rowPage;
+ 	let importPlan;
+ 	let matchPlan;
++	let chainPlan;
+ 	let generation = 0;
+ 
+ 	async function call(path, body, afterId = 0) {
+@@ -63,6 +64,24 @@
+ 		imports.value = selected ? String(selected) : '';
+ 		importCursor = page.nextAfterId;
+ 		field('imports-more').hidden = importCursor == null;
++		updatePriorChoices();
++	}
++
++	function clearChain() {
++		chainPlan = null;
++		field('chain-review').hidden = field('chain-confirm').hidden = true;
++	}
++
++	function updatePriorChoices() {
++		if (!canManage) return;
++		const select = field('chain-prior');
++		const prior = select.value;
++		select.replaceChildren(new Option(t('Select a statement'), ''));
++		for (const option of imports.options) {
++			if (option.value && option.value !== imports.value) select.add(new Option(option.textContent, option.value));
++		}
++		if ([...select.options].some(option => option.value === prior)) select.value = prior;
++		clearChain();
+ 	}
+ 
+ 	function clearMatch() {
+@@ -148,7 +167,11 @@
+ 		field('content').hidden = true;
+ 		field('rows').hidden = true;
+ 		field('account-hint').hidden = Boolean(accountId);
+-		if (canManage) clearImport();
++		if (canManage) {
++			clearImport();
++			clearChain();
++			field('chain-prior').replaceChildren();
++		}
+ 		clearMatch();
+ 		if (!selected) return;
+ 		try {
+@@ -217,6 +240,32 @@
+ 			await loadRows();
+ 			notify(t('Saved.'));
+ 		}));
++		field('chain-prior').addEventListener('change', clearChain);
++		field('chain-preview').addEventListener('click', () => withButton(field('chain-preview'), async () => {
++			clearChain();
++			const version = generation;
++			const priorImportId = Number(field('chain-prior').value);
++			const currentImportId = Number(imports.value);
++			if (!priorImportId || !currentImportId) throw new Error(t('Select both statements.'));
++			const input = { priorImportId, currentImportId };
++			const review = await call('/../statements/chain/preview', input);
++			if (version !== generation || currentImportId !== Number(imports.value) || priorImportId !== Number(field('chain-prior').value)) return;
++			chainPlan = { ...input, previewHash: review.previewHash };
++			const close = (entry) => `#${entry.importId} · ${entry.closingDate} · ${formatAmount(entry.closingBalanceMinor)}`;
++			field('chain-review').textContent = `${close(review.prior)} → ${close(review.current)}. ${t('Coverage starts after the prior closing date and includes the current closing date.')}`;
++			field('chain-review').hidden = field('chain-confirm').hidden = false;
++			notify('');
++		}));
++		field('chain-confirm').addEventListener('click', () => withButton(field('chain-confirm'), async () => {
++			if (!chainPlan) return;
++			const version = generation;
++			const plan = chainPlan;
++			await call('/../statements/chain', plan);
++			if (version !== generation || chainPlan !== plan) return;
++			clearChain();
++			notify(t('Statement link saved.'));
++			treasury.dispatchEvent(new CustomEvent('budgetcheck:treasury-refresh'));
++		}));
+ 		field('table').addEventListener('change', clearMatch);
+ 		field('match-preview').addEventListener('click', () => {
+ 			const selections = {};
+@@ -251,7 +300,10 @@
+ 	treasury.addEventListener('budgetcheck:treasury-account-selected', () => {
+ 		if (accountId !== Number(accountSelect.value)) chooseAccount();
+ 	});
+-	imports.addEventListener('change', () => loadRows().catch(error => notify(error.message, true)));
++	imports.addEventListener('change', () => {
++		updatePriorChoices();
++		loadRows().catch(error => notify(error.message, true));
++	});
+ 	field('imports-more').addEventListener('click', () => withButton(field('imports-more'), () => loadImports(importCursor)));
+ 	field('first').addEventListener('click', () => withButton(field('first'), () => loadRows()));
+ 	field('more').addEventListener('click', () => withButton(field('more'), () => loadRows(rowPage.nextAfterId)));
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -49,6 +49,14 @@
+ 		"Remove filter: {label}": "Quitar filtro: {label}",
+ 	"budgetcheck",
+ 	{
++    "Link consecutive statements": "Vincular extractos consecutivos",
++    "Select the current statement above and its reconciled predecessor below.": "Selecciona arriba el extracto actual y abajo el anterior conciliado.",
++    "Prior statement": "Extracto anterior",
++    "Review statement link": "Revisar el vínculo de extractos",
++    "Confirm statement link": "Confirmar el vínculo de extractos",
++    "Select both statements.": "Selecciona ambos extractos.",
++    "Coverage starts after the prior closing date and includes the current closing date.": "El periodo empieza después del cierre anterior e incluye la fecha del cierre actual.",
++    "Statement link saved.": "Vínculo de extractos guardado.",
+ 	"Annual plans" : "Planes anuales",
+ 	"Review annual prices, monthly reserves and linked booked expenses." : "Consulta importes anuales, reservas por mes y gastos contabilizados vinculados.",
+ 	"Annual prices and monthly reserves" : "Importes anuales y reservas mensuales",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,4 +1,12 @@
+ {
++    "Link consecutive statements": "Vincular extractos consecutivos",
++    "Select the current statement above and its reconciled predecessor below.": "Selecciona arriba el extracto actual y abajo el anterior conciliado.",
++    "Prior statement": "Extracto anterior",
++    "Review statement link": "Revisar el vínculo de extractos",
++    "Confirm statement link": "Confirmar el vínculo de extractos",
++    "Select both statements.": "Selecciona ambos extractos.",
++    "Coverage starts after the prior closing date and includes the current closing date.": "El periodo empieza después del cierre anterior e incluye la fecha del cierre actual.",
++    "Statement link saved.": "Vínculo de extractos guardado.",
+ 	"translations": {
+ 	"Annual plans" : "Planes anuales",
+ 	"Review annual prices, monthly reserves and linked booked expenses." : "Consulta importes anuales, reservas por mes y gastos contabilizados vinculados.",

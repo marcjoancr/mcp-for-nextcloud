@@ -10,6 +10,7 @@ namespace OCA\Mcp\Tests\Unit\Modules\Check\ExpenseCheck;
 use DateTimeImmutable;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPublication;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
+use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Access\ExpenseCheckAccess;
 use OCA\Mcp\Modules\Check\ExpenseCheck\ExpenseCheckModule;
@@ -38,7 +39,8 @@ final class ExpenseCheckModuleTest extends TestCase {
         }
 
         self::assertSame(['expensecheck_list_own_expenses', 'expensecheck_list_own_receipt_items',
-            'expensecheck_create_own_expense_draft', 'expensecheck_file_own_inbox_receipt'], array_keys($definitions));
+            'expensecheck_create_own_expense_draft', 'expensecheck_file_own_inbox_receipt',
+            'expensecheck_read_project_expense_totals'], array_keys($definitions));
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['readOnlyHint']);
         self::assertFalse($definitions['expensecheck_list_own_expenses']['annotations']['destructiveHint']);
         self::assertTrue($definitions['expensecheck_list_own_expenses']['annotations']['idempotentHint']);
@@ -50,6 +52,7 @@ final class ExpenseCheckModuleTest extends TestCase {
         self::assertTrue($definitions['expensecheck_list_own_receipt_items']['annotations']['readOnlyHint']);
         self::assertFalse($definitions['expensecheck_file_own_inbox_receipt']['annotations']['readOnlyHint']);
         self::assertSame(['files' => ['read']], \OCA\Mcp\Modules\Check\ExpenseCheck\Tools\FileOwnInboxReceipt::definition()->grantAllOf);
+        self::assertSame(['projectcheck' => ['read']], \OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ReadProjectExpenseTotals::definition()->grantAllOf);
     }
 
     public function testListIsRestrictedToTheActorAndReturnsMinimalExpenseFields(): void {
@@ -154,11 +157,28 @@ final class ExpenseCheckModuleTest extends TestCase {
         self::assertFalse($denied->permits('alice'));
     }
 
+    public function testProjectTotalsToolIsHiddenWhenItsNativeFacadeIsUnavailable(): void {
+        [$module] = $this->fixture(projectTotalsAvailable: false);
+
+        self::assertNotContains('expensecheck_read_project_expense_totals', array_column($module->definitions(), 'name'));
+        $this->expectException(UnknownToolException::class);
+        $module->call('expensecheck_read_project_expense_totals', ['projectId' => 73], 'alice');
+    }
+
+    public function testProjectTotalsToolIsHiddenWhenNoNativeAvailabilityProbeWasWired(): void {
+        [$module] = $this->fixture(projectTotalsAvailable: null);
+
+        self::assertNotContains('expensecheck_read_project_expense_totals', array_column($module->definitions(), 'name'));
+        self::assertSame('native_extension_required', $module->diagnosticNativeState('expensecheck_read_project_expense_totals'));
+        self::assertContains('expensecheck_list_own_expenses', array_column($module->definitions(), 'name'));
+    }
+
     /** @return array{ExpenseCheckModule, ExpenseCheckFakeServices, SqliteDatabase} */
     private function fixture(
         string $version = '1.0.3',
         bool $nativeAvailable = true,
         bool $allowed = true,
+        ?bool $projectTotalsAvailable = true,
     ): array {
         $apps = $this->createStub(IAppManager::class);
         $apps->method('getAppVersion')->willReturn($version);
@@ -184,7 +204,13 @@ final class ExpenseCheckModuleTest extends TestCase {
         $factories['expensecheck_list_own_expenses'] = static fn (): Tool => new ListOwnExpenses($reader);
         $factories['expensecheck_list_own_receipt_items'] = static fn (): Tool => new ListOwnReceiptItems($reader);
 
-        return [new ExpenseCheckModule($factories, $access), $native, $sqlite];
+        $status = match ($projectTotalsAvailable) {
+            true => static fn (): string => 'available',
+            false => static fn (): string => 'native_extension_required',
+            null => null,
+        };
+
+        return [new ExpenseCheckModule($factories, $access, null, $status), $native, $sqlite];
     }
 }
 

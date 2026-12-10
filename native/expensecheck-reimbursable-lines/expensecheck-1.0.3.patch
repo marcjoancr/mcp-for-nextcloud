@@ -1,0 +1,23 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -414,7 +414,7 @@
+ 
+ - Nextcloud 32–35 · PHP 8.2–8.5 · MySQL или PostgreSQL
+ 	]]></description>
+-	<version>1.0.3.1</version>
++	<version>1.0.3.2</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>ExpenseCheck</namespace>
+--- a/lib/Db/ClaimLine.php
++++ b/lib/Db/ClaimLine.php
+@@ -94,7 +94,8 @@
+ 	protected ?int $rateMinor = null;
+ 	protected ?string $rateName = null;
+ 	protected ?string $justification = null;
+-	protected int $reimbursable = 0;
++	// Mirror the database default so an explicit 0 is marked for insertion.
++	protected int $reimbursable = 1;
+ 	protected ?string $distanceSource = null;
+ 	protected ?int $routeFileId = null;
+ 	protected ?string $sourceApp = null;

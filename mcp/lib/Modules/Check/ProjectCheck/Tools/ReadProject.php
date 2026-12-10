@@ -16,7 +16,7 @@ final class ReadProject implements Tool {
         return ProjectCheckDefinitions::build(
             'projectcheck_read_project',
             'read',
-            'Read an accessible project and its budget summary.',
+            'Read an accessible project, its budget summary, and the status transitions permitted by ProjectCheck.',
             ['projectId' => ['type' => 'integer', 'minimum' => 1]],
             ['projectId'],
         );

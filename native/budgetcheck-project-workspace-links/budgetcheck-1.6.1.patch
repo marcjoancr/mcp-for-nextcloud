@@ -1,0 +1,1052 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.6</version>
++	<version>1.6.1.7</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -51,6 +51,13 @@
+ 		['name' => 'api#createBookingStatus', 'url' => '/api/booking-statuses', 'verb' => 'POST'],
+ 		['name' => 'api#updateBookingStatus', 'url' => '/api/booking-statuses/{id}', 'verb' => 'PUT', 'requirements' => ['id' => '\\d+']],
+ 		['name' => 'api#deactivateBookingStatus', 'url' => '/api/booking-statuses/{id}/deactivate', 'verb' => 'POST', 'requirements' => ['id' => '\\d+']],
++		['name' => 'project_workspace_link_api#readProject', 'url' => '/api/project-workspace-links/projects/{projectId}', 'verb' => 'GET', 'requirements' => ['projectId' => '\\d+']],
++		['name' => 'project_workspace_link_api#historyProject', 'url' => '/api/project-workspace-links/projects/{projectId}/history', 'verb' => 'GET', 'requirements' => ['projectId' => '\\d+']],
++		['name' => 'project_workspace_link_api#readWorkspace', 'url' => '/api/project-workspace-links/workspaces/{workspaceId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'project_workspace_link_api#previewLink', 'url' => '/api/project-workspace-links/preview', 'verb' => 'POST'],
++		['name' => 'project_workspace_link_api#link', 'url' => '/api/project-workspace-links', 'verb' => 'POST'],
++		['name' => 'project_workspace_link_api#previewDetach', 'url' => '/api/project-workspace-links/{linkId}/detach/preview', 'verb' => 'POST', 'requirements' => ['linkId' => '\\d+']],
++		['name' => 'project_workspace_link_api#detach', 'url' => '/api/project-workspace-links/{linkId}/detach', 'verb' => 'POST', 'requirements' => ['linkId' => '\\d+']],
+ 		['name' => 'api#listMembers',        'url' => '/api/workspaces/{id}/members',      'verb' => 'GET', 'requirements' => ['id' => '\\d+']],
+ 		['name' => 'api#addMember',          'url' => '/api/workspaces/{id}/members',      'verb' => 'POST', 'requirements' => ['id' => '\\d+']],
+ 		['name' => 'api#updateMember',       'url' => '/api/workspace-members/{id}',       'verb' => 'PUT', 'requirements' => ['id' => '\\d+']],
+--- /dev/null
++++ b/js/project-workspace-link.js
+@@ -0,0 +1,100 @@
++'use strict';
++
++window.BudgetCheck?.onReady(function ({ Api, Workspace }) {
++	const root = document.querySelector('[data-bc-project-link]');
++	const workspace = Workspace.workspace;
++	if (!root || !workspace) return;
++	const query = (name) => root.querySelector(`[data-bc-project-${name}]`);
++	const current = query('link-current');
++	const linkForm = query('link-form');
++	const detachForm = query('detach-form');
++	const reviewText = query('link-review');
++	const confirm = query('link-confirm');
++	const status = query('link-status');
++	const translate = (message) => t('budgetcheck', message);
++	const path = '/apps/budgetcheck/api/project-workspace-links';
++	let link = null;
++	let pending = null;
++	let generation = 0;
++
++	function clear() {
++		++generation;
++		pending = null;
++		if (reviewText) reviewText.textContent = '';
++		if (confirm) confirm.hidden = true;
++	}
++
++	function show(result) {
++		link = result.link;
++		current.replaceChildren();
++		if (link) {
++			const destination = document.createElement('a');
++			destination.href = OC.generateUrl('/apps/projectcheck/projects/' + link.projectId);
++			destination.textContent = translate('Open linked project') + ' #' + link.projectId;
++			current.append(destination);
++		} else {
++			current.textContent = translate('No visible project link.');
++		}
++		if (linkForm) linkForm.hidden = Boolean(link);
++		if (detachForm) detachForm.hidden = !link;
++	}
++
++	async function reload() {
++		show(await Api.get(path + '/workspaces/' + workspace.id));
++	}
++
++	async function review(url, args, isDetach) {
++		clear();
++		const expectedGeneration = generation;
++		status.textContent = '';
++		try {
++			const result = await Api.post(url + '/preview', args);
++			if (expectedGeneration !== generation) return;
++			pending = {
++				path: url,
++				payload: { ...args, expectedPreviewHash: result.previewHash, requestKey: crypto.randomUUID().replaceAll('-', '') },
++			};
++			const candidate = result.before;
++			reviewText.textContent = translate(isDetach ? 'Detach this project relationship' : 'Link these records')
++				+ ' · ' + translate('Project') + ' #' + candidate.projectId + ' · ' + workspace.name
++				+ (isDetach ? ' · ' + args.reason : '');
++			confirm.hidden = false;
++		} catch (error) {
++			if (expectedGeneration === generation) status.textContent = error.message;
++		}
++	}
++
++	linkForm?.addEventListener('input', clear);
++	detachForm?.addEventListener('input', clear);
++	linkForm?.addEventListener('submit', (event) => {
++		event.preventDefault();
++		const projectId = Number(linkForm.elements.projectId.value);
++		if (Number.isSafeInteger(projectId) && projectId > 0) {
++			void review(path, { projectId, workspaceId: workspace.id }, false);
++		}
++	});
++	detachForm?.addEventListener('submit', (event) => {
++		event.preventDefault();
++		if (link && detachForm.elements.reason.value.trim()) {
++			const reason = detachForm.elements.reason.value.trim();
++			void review(path + '/' + link.id + '/detach', { reason }, true);
++		}
++	});
++
++	confirm?.addEventListener('click', async () => {
++		if (!pending) return;
++		const reviewed = pending;
++		confirm.disabled = true;
++		try {
++			await Api.post(reviewed.path, reviewed.payload);
++			clear();
++			await reload();
++			status.textContent = translate('Project relationship saved.');
++		} catch (error) {
++			status.textContent = error.message;
++		} finally {
++			confirm.disabled = false;
++		}
++	});
++	void reload().catch((error) => { status.textContent = error.message; });
++}, ['Api', 'Workspace']);
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -56,6 +56,7 @@
+ use OCA\BudgetCheck\Service\WarningEngine;
+ use OCA\BudgetCheck\Service\WorkspaceService;
+ use OCA\BudgetCheck\Service\WorkspaceDeletionService;
++use OCA\BudgetCheck\Service\ProjectWorkspaceLinkService;
+ use OCA\BudgetCheck\Settings\AdminSettings;
+ use OCP\AppFramework\App;
+ use OCP\AppFramework\Bootstrap\IBootContext;
+@@ -372,6 +373,40 @@
+ 			);
+ 		});
+ 
++		$context->registerService(ProjectWorkspaceLinkService::class, function ($c): ProjectWorkspaceLinkService {
++			$authorizeProject = static function (int $projectId, string $actorUid, string $mode) use ($c): array {
++				$appManager = $c->query(\OCP\App\IAppManager::class);
++				$actor = $c->query(\OCP\IUserManager::class)->get($actorUid);
++				if ($actor === null || !$actor->isEnabled() || !$appManager->isEnabledForUser('projectcheck', $actor)
++					|| $appManager->getAppVersion('projectcheck') !== '2.0.108.2') {
++					throw new \OCA\BudgetCheck\Exception\AccessDeniedException();
++				}
++				$projectAccess = \OCP\Server::get(\OCA\ProjectCheck\Service\AccessControlService::class);
++				$projects = \OCP\Server::get(\OCA\ProjectCheck\Service\ProjectService::class);
++				$allowed = $projectAccess->canUseApp($actorUid) && match ($mode) {
++					'read' => $projects->canUserAccessProject($actorUid, $projectId),
++					'link' => $projects->canUserEditProject($actorUid, $projectId),
++					'detach' => $projects->canUserEditProject($actorUid, $projectId) || $projects->canUserDeleteProject($actorUid, $projectId),
++					default => false,
++			};
++			if (!$allowed) {
++				throw new \OCA\BudgetCheck\Exception\AccessDeniedException();
++			}
++			$project = $projects->getProject($projectId);
++			if ($project === null) {
++				throw new \OCA\BudgetCheck\Exception\AccessDeniedException();
++			}
++			return ['id' => $projectId, 'name' => (string)$project->getName(), 'status' => (string)$project->getStatus()];
++			};
++			return new ProjectWorkspaceLinkService(
++				$c->query(\OCP\IDBConnection::class), $c->query(WorkspaceService::class),
++				$c->query(AccessControlService::class), $authorizeProject(...),
++			);
++		});
++		$context->registerService(\OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade::class, function ($c) {
++			return new \OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade($c->query(ProjectWorkspaceLinkService::class));
++		});
++
+ 		$context->registerService(WorkspaceDeletionService::class, function ($c): WorkspaceDeletionService {
+ 			return new WorkspaceDeletionService(
+ 				$c->query(\OCP\IDBConnection::class),
+@@ -382,6 +417,7 @@
+ 				$c->query(ImportPreferencesService::class),
+ 				$c->query(SummaryViewPreferencesService::class),
+ 				$c->query(\OCA\BudgetCheck\Service\AlertPreferencesService::class),
++				$c->query(ProjectWorkspaceLinkService::class),
+ 			);
+ 		});
+ 
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -562,6 +562,9 @@
+ 			'workspaces' => $ctx['workspaces'],
+ 			'favoriteWorkspaceIds' => $ctx['favoriteWorkspaceIds'] ?? [],
+ 			'canManageWorkspace' => $canManage,
++			'showProjectWorkspaceLink' => $template === 'dashboard' && ($selected['type'] ?? null) === 'project'
++				&& \OCP\Server::get(\OCP\App\IAppManager::class)->isEnabledForUser('projectcheck')
++				&& \OCP\Server::get(\OCP\App\IAppManager::class)->getAppVersion('projectcheck') === '2.0.108.2',
+ 			'debtMembers' => $ctx['debtMembers'] ?? [],
+ 			'treasuryApi' => $ctx['treasuryApi'] ?? '',
+ 			'treasuryCurrencies' => $ctx['treasuryCurrencies'] ?? [],
+@@ -690,6 +693,7 @@
+ 		}
+ 		if ($pageScript === 'dashboard') {
+ 			Util::addScript(Application::APP_ID, 'common/transaction-list');
++			Util::addScript(Application::APP_ID, 'project-workspace-link');
+ 		}
+ 		if (in_array($pageScript, ['dashboard', 'monthly', 'yearly', 'settings'], true)) {
+ 			Util::addScript(Application::APP_ID, 'common/specials-view');
+--- /dev/null
++++ b/lib/Controller/ProjectWorkspaceLinkApiController.php
+@@ -0,0 +1,120 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 BudgetCheck contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\ProjectWorkspaceLinkService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++use Psr\Log\LoggerInterface;
++
++/** Authenticated native API. Cross-app ACL and endpoint lifecycle are enforced by the service. */
++final class ProjectWorkspaceLinkApiController extends Controller
++{
++    public function __construct(
++        string $appName,
++        IRequest $request,
++        private readonly ProjectWorkspaceLinkService $links,
++        private readonly AccessControlService $access,
++        private readonly IL10N $l10n,
++        private readonly LoggerInterface $logger,
++    ) { parent::__construct($appName, $request); }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function readProject(int $projectId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->links->readForProject($projectId, $uid));
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function readWorkspace(int $workspaceId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->links->readForWorkspace($workspaceId, $uid));
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function historyProject(int $projectId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->links->historyForProject(
++            $projectId, $uid, $this->intParam('afterId', 0), $this->intParam('limit', 50),
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function previewLink(): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->links->previewLink(
++            $this->intParam('projectId'), $this->intParam('workspaceId'), $uid,
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function link(): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->links->linkProjectWorkspace(
++            $this->intParam('projectId'), $this->intParam('workspaceId'), $uid,
++            $this->textParam('expectedPreviewHash'), $this->textParam('requestKey'),
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function previewDetach(int $linkId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->links->previewDetach($linkId, $uid));
++    }
++
++    #[NoAdminRequired]
++    public function detach(int $linkId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->links->detach(
++            $linkId, $uid, $this->textParam('expectedPreviewHash'), $this->textParam('requestKey'), $this->textParam('reason'),
++        ));
++    }
++
++    private function respond(callable $action): JSONResponse
++    {
++        try { return new JSONResponse(['ok' => true] + $action($this->access->currentUserId())); }
++        catch (NotAuthenticatedException) { return $this->error('not_authenticated', $this->l10n->t('Log in to continue.'), 401); }
++        catch (AccessDeniedException) { return $this->error('access_denied', $this->l10n->t('This project relationship is not available to you.'), 403); }
++        catch (ConflictException $error) { return $this->error($error->getErrorCode(), $this->l10n->t($error->getMessage()), 409); }
++        catch (\InvalidArgumentException $error) { return $this->error('invalid_input', $this->l10n->t($error->getMessage()), 400); }
++        catch (\Throwable $error) {
++            $this->logger->warning('budgetcheck project-workspace relationship API failure', ['exception' => $error]);
++            return $this->error('internal_error', $this->l10n->t('Request could not be completed.'), 500);
++        }
++    }
++
++    private function error(string $code, string $message, int $status): JSONResponse
++    { return new JSONResponse(['ok' => false, 'error' => $code, 'message' => $message], $status); }
++
++    private function intParam(string $name, ?int $default = null): int
++    {
++        $value = $this->request->getParam($name, $default);
++        $parsed = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++        if ($parsed === false || $parsed < ($name === 'afterId' ? 0 : 1)) { throw new \InvalidArgumentException($name . ' must be a valid positive integer or cursor.'); }
++        return (int)$parsed;
++    }
++
++    private function textParam(string $name): string
++    {
++        $value = $this->request->getParam($name);
++        if (!is_string($value) || trim($value) === '') { throw new \InvalidArgumentException($name . ' is required.'); }
++        return $value;
++    }
++}
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -37,6 +37,8 @@
+ 		'bc_internal_debt_reversals',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
++		'bc_project_workspace_link_events',
++		'bc_project_workspace_links',
+ 		'bc_recurring_amount_revisions',
+ 		'bc_recurring_occurrences',
+ 		'bc_recurring_rules',
+--- /dev/null
++++ b/lib/Migration/Version1036Date20261210090000.php
+@@ -0,0 +1,68 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 BudgetCheck contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Persistent, auditable ProjectCheck project ↔ BudgetCheck project-workspace links. */
++final class Version1036Date20261210090000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_project_workspace_links')) {
++            $table = $schema->createTable('bc_project_workspace_links');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            // Historical endpoint IDs are retained after detach; no cross-app FK.
++            $table->addColumn('project_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            // Nullable unique slots enforce one active workspace per project and
++            // one active project per workspace on MySQL, PostgreSQL and SQLite.
++            $table->addColumn('active_project_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('active_workspace_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('state', Types::STRING, ['length' => 12, 'notnull' => true]);
++            $table->addColumn('revision', Types::INTEGER, ['notnull' => true, 'default' => 1]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->addColumn('updated_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('updated_at', Types::DATETIME, ['notnull' => true]);
++            $table->addColumn('detached_by', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('detached_at', Types::DATETIME, ['notnull' => false]);
++            $table->addColumn('detach_reason', Types::STRING, ['length' => 255, 'notnull' => false]);
++            $table->setPrimaryKey(['id'], 'bc_prjws_pk');
++            $table->addUniqueIndex(['project_id', 'workspace_id'], 'bc_prjws_pair_uq');
++            $table->addUniqueIndex(['active_project_id'], 'bc_prjws_active_prj_uq');
++            $table->addUniqueIndex(['active_workspace_id'], 'bc_prjws_active_ws_uq');
++            $table->addIndex(['workspace_id', 'state', 'id'], 'bc_prjws_ws_state_idx');
++        }
++        if (!$schema->hasTable('bc_project_workspace_link_events')) {
++            $table = $schema->createTable('bc_project_workspace_link_events');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('link_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('project_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('event_type', Types::STRING, ['length' => 24, 'notnull' => true]);
++            $table->addColumn('actor_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('request_key', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('intent_hash', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('reason', Types::STRING, ['length' => 255, 'notnull' => false]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_prjwse_pk');
++            $table->addUniqueIndex(['actor_uid', 'request_key'], 'bc_prjwse_req_uq');
++            $table->addIndex(['link_id', 'id'], 'bc_prjwse_link_idx');
++            $table->addIndex(['project_id', 'id'], 'bc_prjwse_prj_idx');
++            $table->addIndex(['workspace_id', 'id'], 'bc_prjwse_ws_idx');
++        }
++        return $schema;
++    }
++}
+--- /dev/null
++++ b/lib/Public/ProjectWorkspaceLinkFacade.php
+@@ -0,0 +1,23 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 BudgetCheck contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Public;
++
++use OCA\BudgetCheck\Service\ProjectWorkspaceLinkService;
++
++/** Trusted sibling-app lifecycle hook; not an HTTP endpoint. */
++final class ProjectWorkspaceLinkFacade
++{
++    public function __construct(private ProjectWorkspaceLinkService $links) {}
++
++    /** ProjectCheck calls this inside its project deletion transaction after locking the project row. */
++    public function detachForProjectDeletion(int $projectId, string $actorUid): void
++    {
++        $this->links->detachForProjectDeletion($projectId, $actorUid);
++    }
++}
+--- /dev/null
++++ b/lib/Service/ProjectWorkspaceLinkService.php
+@@ -0,0 +1,500 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 BudgetCheck contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use Closure;
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\ValidationException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++
++/**
++ * BudgetCheck-owned, two-sided ProjectCheck project/workspace association.
++ *
++ * @param Closure(int,string,string):array $authorizeProject Calls ProjectCheck's app gate and
++ *        ProjectService for fresh read/link/detach authority.
++ */
++final class ProjectWorkspaceLinkService
++{
++    public function __construct(
++        private IDBConnection $db,
++        private WorkspaceService $workspaces,
++        private AccessControlService $access,
++        private Closure $authorizeProject,
++    ) {
++    }
++
++    public function supportsProjectWorkspaceLinks(): bool
++    {
++        return $this->db->tableExists('bc_project_workspace_links')
++            && $this->db->tableExists('bc_project_workspace_link_events');
++    }
++
++    /** Read is opaque when either native endpoint is inaccessible. */
++    public function readForProject(int $projectId, string $actorUid): array
++    {
++        $this->project($projectId, $actorUid, 'read');
++        $row = $this->activeForProject($projectId);
++        if ($row === null || !$this->canReadWorkspace((int)$row['workspace_id'], $actorUid)) {
++            return ['link' => null];
++        }
++        return ['link' => $this->publicLink($row)];
++    }
++
++    /** Read is opaque when either native endpoint is inaccessible. */
++    public function readForWorkspace(int $workspaceId, string $actorUid): array
++    {
++        if (!$this->canReadWorkspace($workspaceId, $actorUid)) {
++            return ['link' => null];
++        }
++        $row = $this->activeForWorkspace($workspaceId);
++        if ($row === null || !$this->project((int)$row['project_id'], $actorUid, 'read', false)) {
++            return ['link' => null];
++        }
++        return ['link' => $this->publicLink($row)];
++    }
++
++    /** Bounded history; entries are filtered again through current access to both endpoints. */
++    public function historyForProject(int $projectId, string $actorUid, int $afterId = 0, int $limit = 50): array
++    {
++        $this->project($projectId, $actorUid, 'read');
++        if ($afterId < 0 || $limit < 1 || $limit > 100) { throw new ValidationException('History cursor or page size is invalid.'); }
++        $workspaceIds = array_column($this->workspaces->listForUser($actorUid, true), 'id');
++        if ($workspaceIds === []) {
++            return ['projectId' => $projectId, 'items' => [], 'nextAfterId' => null];
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_workspace_link_events')
++            ->where($qb->expr()->in('workspace_id', $qb->createNamedParameter($workspaceIds, IQueryBuilder::PARAM_INT_ARRAY)))
++            ->andWhere($qb->expr()->eq('project_id', $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)))
++            ->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++        $result = $qb->executeQuery();
++        $rows = [];
++        try {
++            while (($row = $result->fetch()) !== false) {
++                $rows[] = $row;
++            }
++        } finally {
++            $result->closeCursor();
++        }
++        $items = [];
++        foreach ($rows as $row) {
++            if (!$this->canReadWorkspace((int)$row['workspace_id'], $actorUid)) { continue; }
++            $items[] = ['eventId' => (int)$row['id'], 'linkId' => (int)$row['link_id'],
++                'projectId' => (int)$row['project_id'], 'workspaceId' => (int)$row['workspace_id'],
++                'eventType' => (string)$row['event_type'], 'actorUid' => (string)$row['actor_uid'],
++                'reason' => $row['reason'] === null ? null : (string)$row['reason'], 'createdAt' => (string)$row['created_at']];
++        }
++        $hasMore = count($items) > $limit;
++        $items = array_slice($items, 0, $limit);
++        return ['projectId' => $projectId, 'items' => $items, 'nextAfterId' => $hasMore ? $items[array_key_last($items)]['eventId'] : null];
++    }
++
++    /** A project can have one current project-workspace link; conflicts require explicit detach. */
++    public function previewLink(int $projectId, int $workspaceId, string $actorUid): array
++    {
++        $project = $this->project($projectId, $actorUid, 'link');
++        $workspace = $this->managerProjectWorkspace($workspaceId, $actorUid);
++        $activeProject = $this->activeForProject($projectId);
++        $activeWorkspace = $this->activeForWorkspace($workspaceId);
++        $reusable = $this->pair($projectId, $workspaceId);
++        if ($activeProject !== null && (int)$activeProject['workspace_id'] !== $workspaceId) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Detach the project from its current BudgetCheck workspace first.');
++        }
++        if ($activeWorkspace !== null && (int)$activeWorkspace['project_id'] !== $projectId) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Detach the current project from this BudgetCheck workspace first.');
++        }
++        if ($activeProject !== null) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This project is already linked to this BudgetCheck workspace.');
++        }
++        $before = [
++            'projectId' => $projectId, 'projectName' => (string)($project['name'] ?? ''),
++            'projectStatus' => (string)($project['status'] ?? ''),
++            'workspaceId' => $workspaceId, 'workspaceName' => (string)($workspace['name'] ?? ''),
++            'workspaceType' => (string)($workspace['type'] ?? ''),
++            'relink' => $reusable !== null, 'priorRevision' => (int)($reusable['revision'] ?? 0),
++        ];
++        $hash = self::hash($before);
++        return ['before' => $before, 'after' => ['state' => 'active', 'revision' => (int)($reusable['revision'] ?? 0) + 1], 'previewHash' => $hash];
++    }
++
++    /** Confirm is a stable request-key replay and locks project before workspace. */
++    public function linkProjectWorkspace(int $projectId, int $workspaceId, string $actorUid, string $expectedPreviewHash, string $requestKey): array
++    {
++        $requestKey = self::requestKey($requestKey);
++        $intentHash = self::hash(['action' => 'link', 'projectId' => $projectId, 'workspaceId' => $workspaceId, 'previewHash' => $expectedPreviewHash]);
++        $ownsTransaction = !$this->db->inTransaction();
++        if ($ownsTransaction) {
++            $this->db->beginTransaction();
++        }
++        try {
++            $this->lockProjectRow($projectId);
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $this->project($projectId, $actorUid, 'link');
++            $this->managerProjectWorkspace($workspaceId, $actorUid);
++            $replay = $this->requestReplay($actorUid, $requestKey, $intentHash);
++            if ($replay !== null) {
++                if ($ownsTransaction) { $this->db->commit(); }
++                return $replay + ['replayed' => true];
++            }
++            $plan = $this->previewLink($projectId, $workspaceId, $actorUid);
++            if (!hash_equals((string)$plan['previewHash'], $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The project or workspace relationship changed. Review it again.');
++            }
++            $pair = $this->pair($projectId, $workspaceId);
++            $now = self::now();
++            if ($pair !== null) {
++                $linkId = (int)$pair['id'];
++                $revision = (int)$pair['revision'] + 1;
++                $qb = $this->db->getQueryBuilder();
++                $qb->update('bc_project_workspace_links')->set('state', $qb->createNamedParameter('active'))
++                    ->set('active_project_id', $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT))
++                    ->set('active_workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT))
++                    ->set('revision', $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT))
++                    ->set('updated_by', $qb->createNamedParameter($actorUid))
++                    ->set('updated_at', $qb->createNamedParameter($now))
++                    ->set('detached_by', $qb->createNamedParameter(null))
++                    ->set('detached_at', $qb->createNamedParameter(null))
++                    ->set('detach_reason', $qb->createNamedParameter(null))
++                    ->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)));
++                $qb->executeStatement();
++                $eventType = 'relinked';
++            } else {
++                $qb = $this->db->getQueryBuilder();
++                $qb->insert('bc_project_workspace_links')->values([
++                    'project_id' => $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT),
++                    'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++                    'active_project_id' => $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT),
++                    'active_workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++                    'state' => $qb->createNamedParameter('active'), 'revision' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT),
++                    'created_by' => $qb->createNamedParameter($actorUid), 'created_at' => $qb->createNamedParameter($now),
++                    'updated_by' => $qb->createNamedParameter($actorUid), 'updated_at' => $qb->createNamedParameter($now),
++                ]);
++                $qb->executeStatement();
++                $linkId = (int)$this->db->lastInsertId('bc_project_workspace_links');
++                $revision = 1;
++                $eventType = 'linked';
++            }
++            $this->recordEvent($linkId, $projectId, $workspaceId, $eventType, $actorUid, $requestKey, $intentHash, null, $now);
++            if ($ownsTransaction) { $this->db->commit(); }
++            return ['link' => ['id' => $linkId, 'projectId' => $projectId, 'workspaceId' => $workspaceId,
++                'state' => 'active', 'revision' => $revision], 'replayed' => false];
++        } catch (\Throwable $error) {
++            if ($ownsTransaction && $this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++    }
++
++    /** Read active or detached history only after current detach authority on both endpoints. */
++    public function readHistoricalLinkForActor(int $linkId, string $actorUid, string $mode = 'detach'): array
++    {
++        $row = $this->linkById($linkId);
++        if ($row === null) { throw new AccessDeniedException(); }
++        $this->project((int)$row['project_id'], $actorUid, $mode);
++        $this->managerProjectWorkspace((int)$row['workspace_id'], $actorUid);
++        return ['link' => $this->publicLink($row)];
++    }
++
++    public function previewDetach(int $linkId, string $actorUid): array
++    {
++        $row = $this->activeById($linkId);
++        if ($row === null) { throw new AccessDeniedException(); }
++        $this->project((int)$row['project_id'], $actorUid, 'detach');
++        $workspace = $this->managerProjectWorkspace((int)$row['workspace_id'], $actorUid);
++        $before = ['linkId' => $linkId, 'projectId' => (int)$row['project_id'],
++            'workspaceId' => (int)$row['workspace_id'], 'revision' => (int)$row['revision'],
++            'workspaceName' => (string)$workspace['name']];
++        return ['before' => $before, 'after' => ['state' => 'detached'], 'previewHash' => self::hash($before)];
++    }
++
++    public function detach(int $linkId, string $actorUid, string $expectedPreviewHash, string $requestKey, string $reason): array
++    {
++        $requestKey = self::requestKey($requestKey);
++        $reason = trim($reason);
++        if ($reason === '' || mb_strlen($reason) > 255) { throw new ValidationException('A detach reason of 1–255 characters is required.'); }
++        $intentHash = self::hash(['action' => 'detach', 'linkId' => $linkId, 'previewHash' => $expectedPreviewHash, 'reason' => $reason]);
++        $prior = $this->requestEvent($actorUid, $requestKey);
++        if ($prior !== null) {
++            if (!is_string($prior['intent_hash']) || !hash_equals((string)$prior['intent_hash'], $intentHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This request key was already used for a different relationship change.');
++            }
++            // A successful detach removes active endpoint slots, so replay auth uses
++            // the immutable event IDs and current ProjectCheck/Workspace ACLs.
++            $this->project((int)$prior['project_id'], $actorUid, 'detach');
++            $this->managerProjectWorkspace((int)$prior['workspace_id'], $actorUid);
++            return $this->requestReplay($actorUid, $requestKey, $intentHash) + ['replayed' => true];
++        }
++        $initial = $this->activeById($linkId);
++        if ($initial === null) { throw new AccessDeniedException(); }
++        $projectId = (int)$initial['project_id'];
++        $workspaceId = (int)$initial['workspace_id'];
++        $ownsTransaction = !$this->db->inTransaction();
++        if ($ownsTransaction) {
++            $this->db->beginTransaction();
++        }
++        try {
++            $this->lockProjectRow($projectId);
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $this->project($projectId, $actorUid, 'detach');
++            $this->managerProjectWorkspace($workspaceId, $actorUid);
++            $replay = $this->requestReplay($actorUid, $requestKey, $intentHash);
++            if ($replay !== null) {
++                if ($ownsTransaction) { $this->db->commit(); }
++                return $replay + ['replayed' => true];
++            }
++            $row = $this->activeById($linkId);
++            if ($row === null || (int)$row['project_id'] !== $projectId || (int)$row['workspace_id'] !== $workspaceId) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The relationship was detached already; reload it.');
++            }
++            $plan = $this->previewDetach($linkId, $actorUid);
++            if (!hash_equals((string)$plan['previewHash'], $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The relationship changed. Review it again.');
++            }
++            $now = self::now();
++            $revision = (int)$row['revision'] + 1;
++            $qb = $this->db->getQueryBuilder();
++            $qb->update('bc_project_workspace_links')->set('state', $qb->createNamedParameter('detached'))
++                ->set('active_project_id', $qb->createNamedParameter(null))
++                ->set('active_workspace_id', $qb->createNamedParameter(null))
++                ->set('revision', $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT))
++                ->set('updated_by', $qb->createNamedParameter($actorUid))->set('updated_at', $qb->createNamedParameter($now))
++                ->set('detached_by', $qb->createNamedParameter($actorUid))->set('detached_at', $qb->createNamedParameter($now))
++                ->set('detach_reason', $qb->createNamedParameter($reason))
++                ->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++            if ($qb->executeStatement() !== 1) { throw new ConflictException(); }
++            $this->recordEvent($linkId, $projectId, $workspaceId, 'detached', $actorUid, $requestKey, $intentHash, $reason, $now);
++            if ($ownsTransaction) { $this->db->commit(); }
++            return ['link' => ['id' => $linkId, 'projectId' => $projectId, 'workspaceId' => $workspaceId,
++                'state' => 'detached', 'revision' => $revision], 'replayed' => false];
++        } catch (\Throwable $error) {
++            if ($ownsTransaction && $this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++    }
++
++    /** Internal ProjectCheck deletion hook; caller holds ProjectCheck project row lock and transaction. */
++    public function detachForProjectDeletion(int $projectId, string $actorUid): void
++    {
++        if (!$this->db->inTransaction()) { throw new \LogicException('Project link cleanup requires the project deletion transaction.'); }
++        $row = $this->activeForProject($projectId);
++        if ($row === null) { return; }
++        $workspaceId = (int)$row['workspace_id'];
++        WorkspaceRowLock::acquire($this->db, $workspaceId);
++        $row = $this->activeForProject($projectId);
++        if ($row === null) { return; }
++        $this->detachByLifecycle($row, $actorUid !== '' ? $actorUid : 'system', 'project_deleted');
++    }
++
++    public function countActiveForWorkspace(int $workspaceId): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select($qb->createFunction('COUNT(*)'))->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq('active_workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { return (int)$result->fetchOne(); } finally { $result->closeCursor(); }
++    }
++
++    /** Snapshot project row IDs before BudgetCheck workspace deletion takes workspace locks. */
++    public function activeProjectIdsForWorkspace(int $workspaceId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('active_project_id')->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq('active_workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->orderBy('active_project_id', 'ASC');
++        $result = $qb->executeQuery();
++        $ids = [];
++        try { while (($row = $result->fetch()) !== false) { $ids[] = (int)$row['active_project_id']; } }
++        finally { $result->closeCursor(); }
++        return $ids;
++    }
++
++    /** Lock ProjectCheck rows before the BudgetCheck workspace lock (global order). */
++    public function lockProjectRows(array $projectIds): void
++    {
++        $projectIds = array_values(array_unique(array_filter(array_map('intval', $projectIds), static fn (int $id): bool => $id > 0)));
++        sort($projectIds, SORT_NUMERIC);
++        if (!$this->db->tableExists('pc_projects')) { return; }
++        foreach ($projectIds as $projectId) { $this->lockProjectRow($projectId, true); }
++    }
++
++    /** Caller holds all linked ProjectCheck locks and this BudgetCheck workspace lock. */
++    public function detachForWorkspaceDeletion(int $workspaceId, string $actorUid): void
++    {
++        if (!$this->db->inTransaction()) { throw new \LogicException('Workspace link cleanup requires the workspace deletion transaction.'); }
++        foreach ($this->activeRowsForWorkspace($workspaceId) as $row) {
++            $this->detachByLifecycle($row, $actorUid, 'workspace_deleted');
++        }
++    }
++
++    private function detachByLifecycle(array $row, string $actorUid, string $reason): void
++    {
++        $linkId = (int)$row['id'];
++        $projectId = (int)$row['project_id'];
++        $workspaceId = (int)$row['workspace_id'];
++        $revision = (int)$row['revision'] + 1;
++        $now = self::now();
++        $qb = $this->db->getQueryBuilder();
++        $qb->update('bc_project_workspace_links')->set('state', $qb->createNamedParameter('detached'))
++            ->set('active_project_id', $qb->createNamedParameter(null))->set('active_workspace_id', $qb->createNamedParameter(null))
++            ->set('revision', $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT))
++            ->set('updated_by', $qb->createNamedParameter($actorUid))->set('updated_at', $qb->createNamedParameter($now))
++            ->set('detached_by', $qb->createNamedParameter($actorUid))->set('detached_at', $qb->createNamedParameter($now))
++            ->set('detach_reason', $qb->createNamedParameter($reason))
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++        if ($qb->executeStatement() === 1) {
++            $this->recordEvent($linkId, $projectId, $workspaceId, $reason, $actorUid, null, null, $reason, $now);
++        }
++    }
++
++    private function project(int $projectId, string $actorUid, string $mode, bool $throw = true): ?array
++    {
++        try {
++            $project = ($this->authorizeProject)($projectId, $actorUid, $mode);
++            if (!is_array($project)) { throw new AccessDeniedException(); }
++            return $project;
++        } catch (\Throwable $error) {
++            if (!$throw) { return null; }
++            if ($error instanceof AccessDeniedException) { throw $error; }
++            throw new AccessDeniedException();
++        }
++    }
++
++    private function canReadWorkspace(int $workspaceId, string $actorUid): bool
++    {
++        if (!$this->access->canUseApp($actorUid)) { return false; }
++        try { $this->workspaces->getForUser($workspaceId, $actorUid); return true; } catch (\Throwable) { return false; }
++    }
++
++    private function managerProjectWorkspace(int $workspaceId, string $actorUid): array
++    {
++        if (!$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++        $this->access->ensureMinimumRole($workspaceId, $actorUid, AccessControlService::ROLE_MANAGER);
++        if (($workspace['type'] ?? null) !== WorkspaceService::TYPE_PROJECT) {
++            throw new ValidationException('Only a BudgetCheck project workspace can be linked.');
++        }
++        return $workspace;
++    }
++
++    private function activeForProject(int $projectId): ?array { return $this->one('active_project_id', $projectId); }
++    private function activeForWorkspace(int $workspaceId): ?array { return $this->one('active_workspace_id', $workspaceId); }
++    private function pair(int $projectId, int $workspaceId): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq('project_id', $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)));
++        return $this->fetchOne($qb);
++    }
++    private function activeById(int $id): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++        return $this->fetchOne($qb);
++    }
++    private function one(string $column, int $value): ?array
++    {
++        if (!in_array($column, ['active_project_id', 'active_workspace_id'], true)) { throw new \LogicException('Invalid link lookup.'); }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq($column, $qb->createNamedParameter($value, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++        return $this->fetchOne($qb);
++    }
++    private function activeRowsForWorkspace(int $workspaceId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq('active_workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->orderBy('id', 'ASC');
++        $result = $qb->executeQuery();
++        try { return $result->fetchAll(); } finally { $result->closeCursor(); }
++    }
++    private function fetchOne($qb): ?array
++    {
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); return $row === false ? null : $row; } finally { $result->closeCursor(); }
++    }
++    private function lockProjectRow(int $projectId, bool $allowMissing = false): void
++    {
++        if (!$this->db->tableExists('pc_projects')) {
++            if ($allowMissing) { return; }
++            throw new AccessDeniedException();
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('id')->from('pc_projects')
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT)))
++            ->forUpdate();
++        $result = $qb->executeQuery();
++        try { $found = $result->fetch() !== false; } finally { $result->closeCursor(); }
++        if (!$found && !$allowMissing) { throw new AccessDeniedException(); }
++    }
++    private function publicLink(array $row): array
++    {
++        return ['id' => (int)$row['id'], 'projectId' => (int)$row['project_id'],
++            'workspaceId' => (int)$row['workspace_id'], 'state' => (string)$row['state'], 'revision' => (int)$row['revision']];
++    }
++    private function requestReplay(string $actorUid, string $requestKey, string $intentHash): ?array
++    {
++        $event = $this->requestEvent($actorUid, $requestKey);
++        if ($event === null) { return null; }
++        if (!is_string($event['intent_hash']) || !hash_equals((string)$event['intent_hash'], $intentHash)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This request key was already used for a different relationship change.');
++        }
++        $row = $this->linkById((int)$event['link_id']);
++        return ['link' => $row === null ? ['id' => (int)$event['link_id'], 'projectId' => (int)$event['project_id'],
++            'workspaceId' => (int)$event['workspace_id'], 'state' => 'detached'] : $this->publicLink($row),
++            'originalEvent' => (string)$event['event_type']];
++    }
++    private function requestEvent(string $actorUid, string $requestKey): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_workspace_link_events')
++            ->where($qb->expr()->eq('actor_uid', $qb->createNamedParameter($actorUid)))
++            ->andWhere($qb->expr()->eq('request_key', $qb->createNamedParameter($requestKey)));
++        return $this->fetchOne($qb);
++    }
++    private function linkById(int $id): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)));
++        return $this->fetchOne($qb);
++    }
++    private function recordEvent(int $linkId, int $projectId, int $workspaceId, string $type, string $actorUid, ?string $requestKey, ?string $hash, ?string $reason, string $now): void
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert('bc_project_workspace_link_events')->values([
++            'link_id' => $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT),
++            'project_id' => $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT),
++            'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++            'event_type' => $qb->createNamedParameter($type), 'actor_uid' => $qb->createNamedParameter($actorUid),
++            'request_key' => $qb->createNamedParameter($requestKey), 'intent_hash' => $qb->createNamedParameter($hash),
++            'reason' => $qb->createNamedParameter($reason), 'created_at' => $qb->createNamedParameter($now),
++        ]);
++        $qb->executeStatement();
++    }
++    private static function requestKey(string $key): string
++    {
++        $key = trim($key);
++        if (preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $key) !== 1) { throw new ValidationException('requestKey must contain 1–64 safe characters.'); }
++        return $key;
++    }
++    private static function hash(array $value): string
++    {
++        return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++    }
++    private static function now(): string { return gmdate('Y-m-d H:i:s'); }
++}
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -68,6 +68,7 @@
+ 		private ImportPreferencesService $importPreferences,
+ 		private SummaryViewPreferencesService $summaryViewPrefs,
+ 		private AlertPreferencesService $alertPreferences,
++		private ProjectWorkspaceLinkService $projectLinks,
+ 	) {
+ 	}
+ 
+@@ -85,7 +86,8 @@
+ 	 *   closedMonthCount:int,
+ 	 *   billableInvoicedCount:int,
+ 	 *   billablePaidCount:int,
+-	 *   hasInvoiceCheckLinks:bool
++	 *   hasInvoiceCheckLinks:bool,
++	 *   projectLinkCount:int
+ 	 * }
+ 	 */
+ 	public function previewImpact(int $workspaceId, string $userId): array
+@@ -117,11 +119,15 @@
+ 		}
+ 
+ 		$attachmentFiles = [];
++		$linkedProjectIds = $this->projectLinks->activeProjectIdsForWorkspace($workspaceId);
+ 		$linkedExpenseWorkspaces = $this->linkedExpenseWorkspacesForOpeningDebt($workspaceId);
+ 		$workspaceLocks = array_values(array_unique(array_merge([$workspaceId], $linkedExpenseWorkspaces)));
+ 		sort($workspaceLocks, SORT_NUMERIC);
+ 		$this->db->beginTransaction();
+ 		try {
++			// Global cross-app order: ProjectCheck project rows first, then BudgetCheck
++			// workspace rows in ascending ID order. Link creation follows the same order.
++			$this->projectLinks->lockProjectRows($linkedProjectIds);
+ 			foreach ($workspaceLocks as $lockId) {
+ 				WorkspaceRowLock::acquire($this->db, $lockId);
+ 			}
+@@ -135,6 +141,11 @@
+ 			if (array_diff($currentLinked, $workspaceLocks) !== []) {
+ 				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'An expense split was added during workspace deletion. Retry the deletion.');
+ 			}
++			$currentProjectIds = $this->projectLinks->activeProjectIdsForWorkspace($workspaceId);
++			if (array_diff($currentProjectIds, $linkedProjectIds) !== []) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'A ProjectCheck relationship changed during workspace deletion. Retry the deletion.');
++			}
++			$this->projectLinks->detachForWorkspaceDeletion($workspaceId, $userId);
+ 			$this->clearExternalOpeningDebtReferences($workspaceId);
+ 			$attachmentFiles = $this->attachments->collectAndDeleteRowsForWorkspace($workspaceId);
+ 			$this->deleteInternalDebtsForWorkspace($workspaceId);
+@@ -221,7 +232,8 @@
+ 	 *   closedMonthCount:int,
+ 	 *   billableInvoicedCount:int,
+ 	 *   billablePaidCount:int,
+-	 *   hasInvoiceCheckLinks:bool
++	 *   hasInvoiceCheckLinks:bool,
++	 *   projectLinkCount:int
+ 	 * }
+ 	 */
+ 	private function buildImpact(array $workspace): array
+@@ -244,6 +256,7 @@
+ 			'billableInvoicedCount' => $invoiced,
+ 			'billablePaidCount' => $paid,
+ 			'hasInvoiceCheckLinks' => ($invoiced + $paid) > 0,
++			'projectLinkCount' => $this->projectLinks->countActiveForWorkspace($workspaceId),
+ 		];
+ 	}
+ 
+--- a/templates/dashboard.php
++++ b/templates/dashboard.php
+@@ -8,6 +8,7 @@
+ $urls = $_['urls'] ?? [];
+ ?>
+ <?php include __DIR__ . '/common/page-start.php'; ?>
++<?php include __DIR__ . '/project-workspace-link.php'; ?>
+ 
+ <?php if ($workspace === null): ?>
+ 	<section class="bc-card bc-empty" aria-labelledby="bc-empty-title">
+--- /dev/null
++++ b/templates/project-workspace-link.php
+@@ -0,0 +1,30 @@
++<?php
++/** @var array $_ */
++/** @var \OCP\IL10N $l */
++if (empty($_['showProjectWorkspaceLink'])) {
++	return;
++}
++?>
++<section class="bc-card bc-section" aria-labelledby="bc-project-link-title" data-bc-project-link>
++	<h2 id="bc-project-link-title"><?php p($l->t('Linked ProjectCheck project')); ?></h2>
++	<p data-bc-project-link-current aria-live="polite"></p>
++	<?php if (!empty($_['canManageWorkspace'])): ?>
++	<form data-bc-project-link-form>
++		<label class="bc-field">
++			<span class="bc-field__label"><?php p($l->t('ProjectCheck project ID')); ?></span>
++			<input class="bc-input" name="projectId" type="number" min="1" step="1" required>
++		</label>
++		<button type="submit" class="button"><?php p($l->t('Review project link')); ?></button>
++	</form>
++	<form data-bc-project-detach-form hidden>
++		<label class="bc-field">
++			<span class="bc-field__label"><?php p($l->t('Reason for detaching')); ?></span>
++			<input class="bc-input" name="reason" type="text" maxlength="255" required>
++		</label>
++		<button type="submit" class="button"><?php p($l->t('Review detachment')); ?></button>
++	</form>
++	<p data-bc-project-link-review aria-live="polite"></p>
++	<button type="button" class="button primary" data-bc-project-link-confirm hidden><?php p($l->t('Confirm project relationship')); ?></button>
++	<?php endif; ?>
++	<p data-bc-project-link-status role="status"></p>
++</section>

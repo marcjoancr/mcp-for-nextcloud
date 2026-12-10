@@ -1,0 +1,69 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.11</version>
++	<version>1.6.1.12</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/lib/Service/TransactionService.php
++++ b/lib/Service/TransactionService.php
+@@ -98,6 +98,55 @@
+ 			'window' => ['from' => $window['from'], 'to' => $window['to']],
+ 			'analytics' => $this->analyticsForWorkspace($workspaceId, $filters, $workspace),
+ 		];
++	}
++
++	/**
++	 * Find exact external-reference matches across the complete workspace ledger.
++	 * Includes planned and soft-deleted rows so imports cannot silently recreate a
++	 * reference that is already retained as ledger history. A two-row cap is enough
++	 * for callers to distinguish a single match from an ambiguous reference.
++	 *
++	 * @return list<array{id:int,externalRef:string,title:string,bookingDate:string,amountMinor:int,version:int,isPlanned:bool,isDeleted:bool}>
++	 */
++	public function findByExternalRefForWorkspace(int $workspaceId, string $userId, string $externalRef): array
++	{
++		$this->access->ensureMembership($workspaceId, $userId);
++		$reference = $this->normaliseExternalRef($externalRef);
++		if ($reference === null) {
++			throw new \InvalidArgumentException('externalRef must contain 1 to 128 characters.');
++		}
++
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id', 'external_ref', 'title', 'booking_date', 'amount_minor', 'version', 'is_planned', 'deleted_at')
++			->from('bc_transactions')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)));
++		$referenceParameter = $qb->createNamedParameter($reference);
++		if ($this->db->getDatabaseProvider() === \OCP\IDBConnection::PLATFORM_MYSQL) {
++			// MySQL's default text collation is commonly case-insensitive; references are opaque IDs.
++			$qb->andWhere('BINARY external_ref = ' . $referenceParameter);
++		} else {
++			$qb->andWhere($qb->expr()->eq('external_ref', $referenceParameter));
++		}
++		$qb->orderBy('id', 'ASC')->setMaxResults(2);
++		$result = $qb->executeQuery();
++		$matches = [];
++		try {
++			while (($row = $result->fetch()) !== false) {
++				$matches[] = [
++					'id' => (int)$row['id'],
++					'externalRef' => (string)$row['external_ref'],
++					'title' => (string)$row['title'],
++					'bookingDate' => (string)$row['booking_date'],
++					'amountMinor' => (int)$row['amount_minor'],
++					'version' => (int)$row['version'],
++					'isPlanned' => (bool)$row['is_planned'],
++					'isDeleted' => $row['deleted_at'] !== null,
++				];
++			}
++		} finally {
++			$result->closeCursor();
++		}
++		return $matches;
+ 	}
+ 
+ 	/**

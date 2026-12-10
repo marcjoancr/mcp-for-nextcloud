@@ -50,10 +50,10 @@ Plus:
 
 ### CustomerCheck
 
-CustomerCheck 1.6.193 or 1.7.0 provides seven reads for workspaces, companies, contacts,
+The CustomerCheck 1.6.193 or 1.7.0 baseline provides seven reads for workspaces, companies, contacts,
 opportunities, follow-ups and agreements. The original eight writes can create or update
 companies and contacts, create opportunities and change their stage, and add or
-complete follow-ups. Administrators assign each tool explicitly, users select it
+and complete follow-ups. The companions through 1.7.0.5 expose commercial terms, immutable proposals, Files evidence for the exact accepted revision and a dossier with explicit opportunity, project and contract links. Administrators assign each tool explicitly, users select it
 for the connection, and CustomerCheck checks the user's workspace role.
 
 Start by listing workspaces and locating the company. For a write, review the
@@ -66,9 +66,12 @@ ProjectCheck customer using their IDs. Assign the link tool in CustomerCheck
 and the **link existing ProjectCheck customers** operation in ProjectCheck.
 Select the tool for the connection. Linking requires ProjectCheck 2.0.108,
 write access to the CustomerCheck workspace, and native ProjectCheck app and
-customer access.
+customer access. Separate tools read or detach the same link under both apps’
+permissions and keep the original ProjectCheck customer.
 
 ### Check suite integrations
+
+The five core Check integrations use companion packages assembled by `native/build-check-companions.sh` for the capabilities that require native changes. The source repository maintains the delivery matrix, tool inventory and declared grants.
 
 The Check tools require the native app version listed below, an explicit MCP
 tool grant, and selection on the connection. Each app also applies its native
@@ -79,19 +82,19 @@ native access again when a tool is called.
 | --- | --- | --- |
 | AudioCheck 1.3.15 | List your personal playlists and search audio files within your Files scope. | Create or rename a personal playlist and add an accessible track. |
 | BookingCheck 0.10.5 | List upcoming events and availability. Administrators with the waitlist feature can list entries and expiry dates for one target. | Create an unlisted offering draft. Waitlist administrators can decline an entry and may trigger reallocation and the native notification queue.
-| BudgetCheck 1.6.1 / local companion 1.6.1.1 | List workspaces, categories, transactions, members, recurring rules and internal debts. Read monthly household totals, forecasts and project workspace summaries. | Create household and project workspaces, add categories, manage members and recurring rules, and record or correct transactions. Link a Nextcloud receipt to a transaction. Workspace managers can record internal debts, settle them, rectify settlements and cancel an unpaid debt. |
+| BudgetCheck 1.6.1 / local companions through 1.6.1.13 | List workspaces, categories, transactions, members, recurring rules and internal debts. Read native workspace settings and budget targets. Read monthly household totals, commitments, cash records, bank statement coverage, economic documents and linked project reports. | Create and edit household and project workspaces, add or deactivate categories, manage budget targets, members and recurring rules, and record or correct transactions. Link a Nextcloud receipt to a transaction. Workspace managers can record and rectify internal settlements and documentary payments, review consecutive bank statements, file a mixed invoice with a reviewed expense allocation, and close or reopen a reviewed month. A reviewed project month records actual labor bookings and all recorded team hours. CSV or JSON batches show row conflicts and correction differences before confirmation. Finance users who manage a workspace can match a settled ExpenseCheck reimbursement to one existing BudgetCheck expense in the same currency and amount. |
 | CareCheck 0.4.3 | Read aggregate counts for daily route coverage within the dispatcher’s native scope. Prepare a task catalogue entry for review. | Staff can add an active entry to the shared task catalogue. |
-| ContractCheck 1.0.4 | List visible contracts, read computed deadlines, list accessible documents, and prepare a review task. | Create a restricted fixed-term draft, update a visible contract, or link a file with native access to both resources. |
-| DefectCheck 1.0.2 | List and read published forms as a native app administrator. Read a linked ticket within TicketCheck helpdesk permissions. | Submit a report without contact fields, locations or attachments. Submission requires the native TicketCheck defect intake facade. |
+| ContractCheck 1.0.4 / local companions through 1.0.4.4 | Read visible contracts, costs, counterparties, deadline intervals, Files originals and linked BudgetCheck documents. | Create incomplete or indefinite drafts, apply native lifecycle changes, manage cost or party detail, link authorized document sources and maintain one reviewed renewal task. |
+| DefectCheck 1.0.2 | List and read published forms as a native app administrator. Read a linked ticket within TicketCheck helpdesk permissions. | Submit a report without contact fields, locations or attachments. Submission requires the defect intake facade provided by TicketCheck 2.7.0.1. |
 | DutyCheck 0.3.16 | Read your published or closed shifts for a date range of up to 90 days. Planners can list open draft periods, employees and locations. | Add a shift to an open draft period within your planning scope.
-| ExpenseCheck 1.0.3 | Page through your own claims and list your receipt and claim line metadata. | Create your own standard expense claim draft with a title and currency. File your inbox receipt on an exact line of your editable claim. |
+| ExpenseCheck 1.0.3 / local companions through 1.0.3.2 | Page through your own claims and list your receipt and claim line metadata. With the companion, see approved and settled allocations by project and currency when you can access that ProjectCheck project. | Create your own standard expense claim draft with a title and currency. File your inbox receipt on an exact line of your editable claim. |
 | HealthCheck 1.4.5 (logcheck) | Read alert readiness, watcher status and accumulated alert fingerprints with native entitlement and MCP log access. | Mute an exact fingerprint for up to 24 hours with the [native HealthCheck companion](https://github.com/marcjoancr/mcp-for-nextcloud/tree/main/native/logcheck-timed-mutes). |
 | HomeCheck 1.1.5 | Read summaries and tiles in your own navigation layout. | Reorder the tiles in your saved layout.
-| InventoryCheck 1.6.0 | List visible locations, items, stock balances and movement history. | Office users can create and edit items and locations. Stock tools post receipts, issues, adjustments, transfers and issues against authorized projects or work orders. |
+| InventoryCheck 1.6.0 / local companions through 1.6.0.6 | List scoped stock and tracked codes by location, reservations, serialized assets, custody and replenishment estimates. Filter stock movements by an accessible project or maintenance order. | Office users manage items, locations, reviewed counts, stock movements and asset loans. Asset loans preserve property shares and keep their own history. Asset file references identify acquisition invoices and warranties in Files and flag changed originals. |
 | KanzleiCheck 0.2.0 | List recent document request statuses and deadlines for one organisation. Staff need a native responsibility assignment. Prepare a document request for an accessible organisation. | Create an open request with its items. The native app publishes it to the organisation and may send configured reminders. |
 | MaintenanceCheck 1.3.5 | List visible work orders and read a work order summary, its checklist and photo metadata. | Create a corrective work order draft with the native office role. Record an assigned checklist result or attach a JPEG, PNG or WebP from your Files scope to the assigned order. |
 | NachweisCheck 0.4.3 | Read a visible grant project, its work packages, deadlines, active financing positions and dossier readiness. | Record your time on a bookable work package or an ordinary receipt split across active financing positions.
-| ProjectCheck 2.0.108 | Search customers and projects, read authorized budgets and time entries, and list team time for an authorized project and date range. | Create customers and projects, configure project budget and rate settings, change project status, record your own time and correct unsettled entries with native permissions. |
+| ProjectCheck 2.0.108 / local companions through 2.0.108.3 | Read customers, project detail, pricing, team, individual rates and authorized team time. | Create a customer and project together or use an existing customer. Manage internal projects, native team roles, dated rates and reviewed individual time billing transitions. |
 | SnackCheck 1.2.0 | List your recent self-recorded consumption and look up available items and prices at the default site. | Record your own consumption at the default site in the open period. The confirmation shows the item, quantity, and charge. |
 | SurveyCheck 1.0.3 | Read aggregate results from an archived survey with native owner access and suppression of small response groups. | Create a confidential, owner-only survey draft.
 | TicketCheck 2.7.0 | Page through standard helpdesk tickets and their non-internal comment activity as an agent or administrator. | Create a standard ticket or a ticket for a linked CRM customer, or add an internal note. Assign a ticket to an eligible user and let TicketCheck send its assignment notifications. |
@@ -113,7 +116,7 @@ by each confirmed write in the next tool call.
   with both IDs. Use the same records for later movements or a project issue.
 
 Internal debts use the native BudgetCheck domain in the qualified companion.
-Workspace managers can use the same records in BudgetCheck and MCP. Choose
+Workspace managers can manage the same records in BudgetCheck and MCP. The updated companion lets current participants read their own debts in both interfaces. Choose
 two distinct workspace members and use the currency's minor units. Record
 either a payment already made or an expense compensation with a concept.
 A reversal preserves the original settlement and records its reason, actor
@@ -172,14 +175,48 @@ Check write confirmations include the
 `plan_state` and `operation_id` returned by preview. Repeat the same
 confirmation after a lost response to recover the existing operation receipt.
 
+### BudgetCheck configuration and budget targets
+
+Workspace and category edits use the native BudgetCheck service and a confirmed change plan. Category deactivation keeps booked history and retires related planned entries. Include inactive categories to look up that history.
+
+Budget targets can be read by month or as workspace defaults. A confirmed change can set exact minor-unit amounts, remove a target with zero, or copy defaults into a chosen month. Copying defaults preserves existing monthly targets unless replacement is explicitly requested. Closed months refuse budget changes.
+
+### BudgetCheck movements, receipts and recurring entries
+
+Read a transaction by its native ID to see its complete authorized booking fields. The transaction list accepts native filters for category, project booking status, payee, text and special entries, within an explicit booking-date interval. The ledger-filter companion also supports an exact external reference, planned or booked status and a visible receipt ID. The receipt filter requires Files access. A confirmed removal uses the current version and the native closed-period rules. Remove managed uploads through BudgetCheck before removing their transaction. Unlinking a Files reference preserves the source document and requires Files access.
+
+Recurring income and expense rules support native due-date preview and explicit generation. In `plan` mode, explicit generation creates planned rows. The native job processes due `book` rules as ledger bookings. Booking a planned recurring transaction uses its ID and current version and changes that row in place. The result records the booking and leaves payment unknown. Native preview starts at the rule's current cursor. Use a smaller date interval when the preview reaches the native occurrence limit.
+
+The native history companion preserves generated, promoted and closed-period outcomes with their IDs and provenance. Legacy history represents the transaction information that existed at migration. Schedules with an effective date apply to future generation. An explicit amount on a particular date takes precedence.
+
+### BudgetCheck partner splits and balances
+
+A manager can review exact minor-unit or basis-point shares for an existing booked expense. The original ledger transaction and receipts keep their identities. An explicit link to a reviewed opening debt can span two workspaces with matching currencies and manager access to both. Newly generated obligations belong to the expense workspace. The balance read uses a civil cutoff date and reports payable and receivable amounts separately by currency. Access to an expense does not grant access to its linked debt.
+
+### ProjectCheck project details
+
+Read a visible project to retrieve its current details, revision, URL and allowed state transitions. Authorized editors can change the name, descriptions, dates, priority, tags and customer through a confirmed change plan. Customer replacement requires access to the selected native customer. The qualified native partial update service requires an existing customer and omits blank descriptions, tags and dates.
+
 ### Forms response limits
 
 For `forms_read_responses`, pass the form `id`, `limit` (default 50, maximum 100) and `offset`. Follow `nextOffset` while `hasMore` is true. Each submission includes at most 200 answers, with `answersTruncated` indicating omitted answers. Text longer than 1 KiB has `textTruncated: true`. Uploaded file answers are omitted and reported through `fileAnswersOmitted`. Anonymous submissions omit respondent IDs even when the form's anonymity setting later changes. A submitter's ability to view their own responses does not grant access to the full result set through this tool.
 
-`mcp_status` provides diagnostics without reading user data. Server identity in
+`mcp_status` reports the installed MCP version and Check tool availability for this connection. The result identifies the first unmet permission, app, version, native capability or connection selection gate. Access to an individual resource is still evaluated by the tool. The Tool guide can describe Status directly. Server identity in
 protocol, tool, prompt and resource metadata reports the installed app version
 from Nextcloud rather than a copied upstream release number.
 
 [Operational guides](../guides/README.md).
 
 English · [Español](../../es/reference/tools.md) · [Català](../../ca/reference/tools.md) · [Português (Brasil)](../../pt-BR/reference/tools.md) · [Português (Portugal)](../../pt-PT/reference/tools.md)
+
+### BudgetCheck treasury and bank statements
+
+Treasury lists cash accounts and dated event history within the workspace and account scope. Balances distinguish the declared opening, calculated amount and dated statement reconciliation. Managers review account creation and completed cash events. Transfers, partner contributions and reimbursements keep separate treasury identities from the commercial ledger. A reimbursement references an existing payment settlement.
+
+Statement import reviews a mapped, authorized CSV before confirming. Identical source bytes and mappings resume the existing import. Reconciliation checks selected matches against the current native state and preserves unmatched differences. The native companions are `budgetcheck-treasury` and `budgetcheck-statement-reconciliation`.
+
+### BudgetCheck economic documents
+
+Search or add scoped native counterparties before recording a received or issued economic document. Review the supplier or customer, dates, lines, taxes, and possible duplicate references. Document readers can request the original Files reference when the connection has Files read and the user still has access to that file.
+
+Record partial payments independently of issue dates and bookings. An existing matching treasury event can prove the effective payment date. Allocate exact document line amounts to an existing booked expense share. The document, allocation and treasury event keep their own native ids.

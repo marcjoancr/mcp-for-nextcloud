@@ -52,6 +52,20 @@ final class InventoryCheckReader {
         ]);
     }
 
+    /** Read one complete office-only article row, including exact restock metadata. */
+    public function readItem(array $args, string $uid): array {
+        $this->access->assertOfficeAccess($uid);
+        $item = $this->native->items()->get($uid, (int)$args['itemId']);
+        $item = $this->rules->formatItem($item);
+        return array_intersect_key($item, array_fill_keys([
+            'id', 'sku', 'scanCode', 'name', 'description', 'uom', 'trackMode', 'active',
+            'reorderLevel', 'targetStock', 'defaultLocationId', 'hasPhoto', 'totalQty',
+            'orderPackQty', 'orderPackPriceMinor', 'lastPriceMinor', 'supplierName',
+            'supplierSku', 'supplierNote', 'supplierLeadDays', 'category', 'criticality',
+            'onOrderQty', 'createdAt', 'updatedAt',
+        ], true)) + ['currencyCode' => null];
+    }
+
     public function listBalances(array $args, string $uid): array {
         $this->access->assertAppAccess($uid);
         $limit = $this->limit($args);
@@ -82,8 +96,13 @@ final class InventoryCheckReader {
         }
 
         $projectId = isset($args['projectId']) ? (int)$args['projectId'] : null;
-        if ($projectId !== null) {
-            $rows = $this->native->movementMapper()->findByRef('project', $projectId);
+        $maintenanceId = isset($args['maintenanceId']) ? (int)$args['maintenanceId'] : null;
+        if ($projectId !== null && $maintenanceId !== null) {
+            throw new \InvalidArgumentException('Filter movement history by one Check destination at a time.');
+        }
+        $destinationId = $projectId ?? $maintenanceId;
+        if ($destinationId !== null) {
+            $rows = $this->native->movementMapper()->findByRef($projectId !== null ? 'project' : 'maint_wo', $destinationId);
             $rows = array_map(static fn ($movement): array => $movement->toApi(), $rows);
             $total = null;
         } else {
@@ -101,9 +120,9 @@ final class InventoryCheckReader {
                 || ($to !== null && (int)($row['createdAt'] ?? 0) > $to)) {
                 continue;
             }
-            if ($projectId !== null) {
+            if ($destinationId !== null) {
                 try {
-                    // Native location ACL is authoritative for each project-linked row.
+                    // Native location ACL is authoritative for each destination-linked row.
                     $this->native->locations()->get($uid, (int)($row['locationId'] ?? 0));
                 } catch (\Throwable) {
                     continue;
@@ -115,7 +134,7 @@ final class InventoryCheckReader {
         }
 
         usort($items, static fn (array $a, array $b): int => [$b['createdAt'] ?? 0, $b['id'] ?? 0] <=> [$a['createdAt'] ?? 0, $a['id'] ?? 0]);
-        if ($projectId !== null) {
+        if ($destinationId !== null) {
             $total = count($items);
             $items = array_slice($items, $offset, $limit);
         }

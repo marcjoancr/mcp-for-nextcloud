@@ -31,7 +31,7 @@ final class ProjectCheckAccess {
             return $user !== null
                 && $user->isEnabled()
                 && AppEnablement::forUser($this->apps, ProjectCheckNativeServices::APP, $user)
-                && $this->apps->getAppVersion(ProjectCheckNativeServices::APP) === ProjectCheckNativeServices::VERSION
+                && in_array($this->apps->getAppVersion(ProjectCheckNativeServices::APP), ProjectCheckNativeServices::QUALIFIED_VERSIONS, true)
                 && $this->native->accessControl()->canUseApp($uid);
         } catch (\Throwable) {
             return false;
@@ -68,11 +68,7 @@ final class ProjectCheckAccess {
     }
 
     public function requireProjectCreator(string $uid, int $customerId): object {
-        $this->assertAppAccess($uid);
-        $sessionUser = $this->session?->getUser();
-        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserCreateProject($uid)) {
-            throw new ToolFailure(ToolFailure::FORBIDDEN);
-        }
+        $this->requireProjectCreatorRole($uid);
         if ($customerId < 1 || !$this->native->customers()->canUserViewCustomer($uid, $customerId)) {
             throw new ToolFailure(ToolFailure::NOT_FOUND);
         }
@@ -81,6 +77,24 @@ final class ProjectCheckAccess {
             throw new ToolFailure(ToolFailure::NOT_FOUND);
         }
         return $customer;
+    }
+
+    /** Require the native global permission and authenticated session used by ProjectCheck project creation. */
+    public function requireProjectCreatorRole(string $uid): void {
+        $this->assertAppAccess($uid);
+        $sessionUser = $this->session?->getUser();
+        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserCreateProject($uid)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+    }
+
+    public function requireInternalProjectCreator(string $uid): void {
+        $this->assertAppAccess($uid);
+        if (!$this->native->supportsProjectDetails()
+            || $this->session?->getUser()?->getUID() !== $uid
+            || !$this->native->projects()->canUserCreateProject($uid)) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
     }
 
     public function requireCustomerCreator(string $uid): void {
@@ -100,10 +114,50 @@ final class ProjectCheckAccess {
         return $project;
     }
 
+    public function requireCommercialPriceEditor(string $uid, int $projectId): object {
+        $project = $this->requireProjectEditor($uid, $projectId);
+        if (!$this->native->supportsProjectDetails()) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        return $project;
+    }
+
+    /** Require an existing customer that the actor may read before changing a project link. */
+    public function requireVisibleCustomer(string $uid, int $customerId): object {
+        $this->assertAppAccess($uid);
+        if ($customerId < 1 || !$this->native->customers()->canUserViewCustomer($uid, $customerId)) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        return ProjectCheckErrors::run(function () use ($customerId): object {
+            $customer = $this->native->customers()->getCustomer($customerId);
+            if ($customer === null) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            return $customer;
+        });
+    }
+
+    /** @return array{targets: list<string>, restriction: ?string} */
+    public function statusTransition(string $uid, object $project): array {
+        $service = $this->native->projects();
+        $targets = $service->getAllowedStatusTargets((string)$project->getStatus());
+        if ($targets === []) {
+            return ['targets' => [], 'restriction' => 'no_native_transition'];
+        }
+        if (!$this->canChangeStatus($uid, (int)$project->getId())) {
+            return ['targets' => [], 'restriction' => 'native_permission_required'];
+        }
+        return ['targets' => $targets, 'restriction' => null];
+    }
+
+    private function canChangeStatus(string $uid, int $projectId): bool {
+        return $this->session?->getUser()?->getUID() === $uid
+            && $this->native->projects()->canUserChangeProjectStatus($uid, $projectId);
+    }
+
     public function requireStatusChanger(string $uid, int $projectId): object {
         $project = $this->project($uid, $projectId);
-        $sessionUser = $this->session?->getUser();
-        if ($sessionUser === null || $sessionUser->getUID() !== $uid || !$this->native->projects()->canUserChangeProjectStatus($uid, $projectId)) {
+        if (!$this->canChangeStatus($uid, $projectId)) {
             throw new ToolFailure(ToolFailure::FORBIDDEN);
         }
         return $project;

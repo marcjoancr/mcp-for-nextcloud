@@ -1,0 +1,41 @@
+--- a/lib/Service/ProjectService.php
++++ b/lib/Service/ProjectService.php
+@@ -541,6 +541,14 @@
+ 			));
+ 		}
+ 
++		if (isset($filters['id_after'])) {
++			$qb->andWhere($qb->expr()->gt('p.id', $qb->createNamedParameter((int)$filters['id_after'], IQueryBuilder::PARAM_INT)));
++		}
++		if (($filters['unknown_external_price'] ?? false) === true) {
++			$qb->andWhere($qb->expr()->isNotNull('p.customer_id'));
++			$qb->andWhere($qb->expr()->eq('p.price_intent_status', $qb->createNamedParameter('unknown')));
++		}
++
+ 		// Apply pagination
+ 		if (isset($filters['limit'])) {
+ 			$qb->setMaxResults($filters['limit']);
+@@ -552,6 +560,7 @@
+ 
+ 		// Apply sorting (allowlisted for security - no SQL injection)
+ 		$sortColumnMap = [
++			'id' => 'p.id',
+ 			'name' => 'p.name',
+ 			'customer_name' => 'c.name',
+ 			'project_type' => 'p.project_type',
+@@ -1153,6 +1162,15 @@
+ 		return $this->getProjects($filters);
+ 	}
+ 
++	/** List external projects with no native commercial price in exact ID order. */
++	public function listProjectsWithoutCommercialPrice(string $userId, int $afterId = 0, int $limit = 50): array
++	{
++		return $this->getUserScopedProjects($userId, [
++			'id_after' => max(0, $afterId), 'unknown_external_price' => true,
++			'limit' => max(1, min(101, $limit)), 'sort' => 'id', 'direction' => 'ASC',
++		]);
++	}
++
+ 	/**
+ 	 * Project IDs for a customer, intersected with what the user may access.
+ 	 *

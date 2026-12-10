@@ -19,21 +19,32 @@ final class CreateContractDraft implements WriteTool {
     public function __construct(private CheckLocalWrite $writes, private ContractCheckDrafts $drafts) {}
 
     public static function definition(): ToolDefinition {
+        $nullableDate = ['type' => ['string', 'null'], 'pattern' => '^\\d{4}-\\d{2}-\\d{2}$'];
         return ContractCheckDefinitions::build(
             'contractcheck_create_contract_draft',
             'create',
-            'Create a ContractCheck contract draft owned by the authenticated manager after confirmation. The default scope is restricted.',
+            'Create a ContractCheck draft after confirmation. Omitted termKind retains the legacy fixed-term behavior. Use an explicit indefinite term and null endDate when the agreement has no end date.',
             [
                 'title' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
                 'type' => ['type' => 'string', 'enum' => ContractCheckDefinitions::TYPES],
-                'endDate' => ['type' => 'string', 'pattern' => '^\d{4}-\d{2}-\d{2}$'],
+                'partnerId' => ['type' => ['integer', 'null'], 'minimum' => 1],
+                'ownerUid' => ['type' => ['string', 'null'], 'maxLength' => 64],
+                'scope' => ['type' => 'string', 'enum' => ['org', 'dept', 'restricted']],
+                'refNo' => ['type' => ['string', 'null'], 'maxLength' => 64],
+                'signedAt' => $nullableDate,
+                'startDate' => $nullableDate,
+                'endDate' => $nullableDate,
+                'termKind' => ['type' => 'string', 'enum' => ['fixed', 'auto_renew', 'indefinite']],
+                'renewalValue' => ['type' => ['integer', 'null'], 'minimum' => 1, 'maximum' => 600],
+                'renewalUnit' => ['type' => ['string', 'null'], 'enum' => ['months', 'years', null]],
                 'noticeValue' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 36500],
                 'noticeUnit' => ['type' => 'string', 'enum' => ['days', 'months']],
-                'noticeAnchor' => ['type' => 'string', 'enum' => ['contract_end', 'month_end', 'quarter_end', 'year_end']],
-                'scope' => ['type' => 'string', 'enum' => ['org', 'dept', 'restricted']],
-                'refNo' => ['type' => 'string', 'maxLength' => 64],
+                'noticeAnchor' => ['type' => 'string', 'enum' => ['contract_end', 'month_end', 'quarter_end', 'year_end', 'anytime']],
+                'costCenter' => ['type' => ['string', 'null'], 'maxLength' => 64],
+                'tags' => ['type' => 'array', 'maxItems' => 20, 'items' => ['type' => 'string', 'maxLength' => 40]],
+                'notes' => ['type' => ['string', 'null'], 'maxLength' => 10000],
             ],
-            ['title', 'endDate', 'noticeValue', 'noticeUnit'],
+            ['title'],
         );
     }
 

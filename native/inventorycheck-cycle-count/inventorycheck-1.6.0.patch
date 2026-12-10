@@ -1,0 +1,266 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -317,7 +317,7 @@
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/04.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+-	<version>1.6.0</version>
++	<version>1.6.0.1</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>InventoryCheck</namespace>
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.6.0
++1.6.0.1
+--- a/lib/Service/CycleCountService.php
++++ b/lib/Service/CycleCountService.php
+@@ -116,11 +116,15 @@
+ 			throw new ValidationException('validation_failed', '', [['field' => 'name', 'code' => 'validation_failed']]);
+ 		}
+ 		$now = $this->clock->now();
+-		$this->db->beginTransaction();
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
+ 		try {
+ 			// Exclusive lock serialises against location deactivate/delete (S5/S6)
+ 			// so we cannot open inventur on a location flipped inactive mid-create.
+ 			$loc = $this->locations->lockById($locationId, true);
++			$this->assertAccessibleOrNotFound($actorUid, $locationId, 'unknown_location');
+ 			if (!$loc->getActive()) {
+ 				throw new ValidationException('inactive_location');
+ 			}
+@@ -175,10 +179,12 @@
+ 					break;
+ 				}
+ 			}
+-			$this->db->commit();
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
+ 			return $this->get($actorUid, (int)$camp->getId(), Pagination::MAX_LIMIT, 0);
+ 		} catch (\Throwable $e) {
+-			if ($this->db->inTransaction()) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
+ 				$this->db->rollBack();
+ 			}
+ 			throw $e;
+@@ -189,19 +195,25 @@
+ 	public function startCounting(string $actorUid, int $campaignId): array
+ 	{
+ 		$this->access->requireOffice($actorUid);
+-		$this->db->beginTransaction();
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
+ 		try {
+ 			$camp = $this->campaigns->lockById($campaignId, true);
++			$this->assertAccessibleOrNotFound($actorUid, (int)$camp->getLocationId(), 'unknown_campaign');
+ 			if (!CycleCountSemantics::canStart($camp->getStatus())) {
+ 				throw new ConflictException('campaign_not_open');
+ 			}
+ 			$camp->setStatus(self::STATUS_COUNTING);
+ 			$camp->setUpdatedAt($this->clock->now());
+ 			$this->campaigns->update($camp);
+-			$this->db->commit();
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
+ 			return $this->get($actorUid, $campaignId, Pagination::MAX_LIMIT, 0);
+ 		} catch (\Throwable $e) {
+-			if ($this->db->inTransaction()) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
+ 				$this->db->rollBack();
+ 			}
+ 			throw $e;
+@@ -218,7 +230,10 @@
+ 		if (!CycleCountSemantics::isQtyCountedValid($qtyCounted)) {
+ 			throw new ValidationException('validation_failed', '', [['field' => 'qtyCounted', 'code' => 'validation_failed']]);
+ 		}
+-		$this->db->beginTransaction();
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
+ 		try {
+ 			// Lock order matches close(): campaign → line (never line → campaign).
+ 			// Otherwise setCount vs close ABBA-deadlocks on the same inventur.
+@@ -239,10 +254,12 @@
+ 			$line->setQtyCounted($qtyCounted);
+ 			$line->setUpdatedAt($this->clock->now());
+ 			$this->lines->update($line);
+-			$this->db->commit();
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
+ 			return $line->toApi();
+ 		} catch (\Throwable $e) {
+-			if ($this->db->inTransaction()) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
+ 				$this->db->rollBack();
+ 			}
+ 			throw $e;
+@@ -250,6 +267,30 @@
+ 	}
+ 
+ 	/**
++	 * Read-only exact candidate snapshot for an office-reviewed close.
++	 * The returned digest binds campaign status, every line, current quantities and conflicts.
++	 * @return array<string, mixed>
++	 */
++	public function previewClose(string $actorUid, int $campaignId): array
++	{
++		$this->access->requireOffice($actorUid);
++		$camp = $this->campaigns->findById($campaignId);
++		$locationId = (int)$camp->getLocationId();
++		$this->assertAccessibleOrNotFound($actorUid, $locationId, 'unknown_campaign');
++		if (!CycleCountSemantics::canCountOrClose($camp->getStatus())) {
++			throw new ConflictException('campaign_not_counting');
++		}
++		$lines = $this->lines->forCampaign($campaignId);
++		$current = [];
++		foreach ($lines as $line) {
++			$itemId = (int)$line->getItemId();
++			$pair = $this->balances->findPair($itemId, $locationId);
++			$current[$itemId] = $pair?->getQty() ?? 0;
++		}
++		return $this->closeReviewPayload($camp, $lines, $current);
++	}
++
++	/**
+ 	 * @return array<string, mixed>
+ 	 */
+ 	public function close(
+@@ -257,11 +298,17 @@
+ 		int $campaignId,
+ 		bool $abandonUncounted = false,
+ 		bool $acknowledgeConflicts = false,
++		?string $expectedSnapshotHash = null,
++		bool $deferNotifications = false,
+ 	): array {
+ 		$this->access->requireOffice($actorUid);
+-		$this->db->beginTransaction();
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
+ 		try {
+ 			$camp = $this->campaigns->lockById($campaignId, true);
++			$this->assertAccessibleOrNotFound($actorUid, (int)$camp->getLocationId(), 'unknown_campaign');
+ 			if (!CycleCountSemantics::canCountOrClose($camp->getStatus())) {
+ 				throw new ConflictException('campaign_not_counting');
+ 			}
+@@ -347,6 +394,22 @@
+ 			if (CycleCountSemantics::closeBlockedByConflicts($conflictDetails !== [], $acknowledgeConflicts)) {
+ 				throw new ValidationException('count_conflict', '', $conflictDetails);
+ 			}
++			if ($expectedSnapshotHash !== null) {
++				if ($abandonUncounted || $acknowledgeConflicts || preg_match('/^[a-f0-9]{64}$/D', $expectedSnapshotHash) !== 1) {
++					throw new ValidationException('close_review_changed');
++				}
++				$current = [];
++				foreach ($lines as $line) {
++					$itemId = (int)$line->getItemId();
++					$key = $itemId . ':' . $locationId;
++					$current[$itemId] = isset($lockedBalances[$key]) ? $lockedBalances[$key]->getQty() : 0;
++				}
++				$review = $this->closeReviewPayload($camp, $lines, $current);
++				if (!hash_equals($expectedSnapshotHash, (string)$review['snapshotHash'])
++					|| (int)$review['linesUncounted'] !== 0 || (int)$review['conflictCount'] !== 0) {
++					throw new ValidationException('close_review_changed');
++				}
++			}
+ 
+ 			$posted = [];
+ 			$notifyItemIds = [];
+@@ -396,15 +459,25 @@
+ 			$camp->setClosedAt($now);
+ 			$camp->setUpdatedAt($now);
+ 			$this->campaigns->update($camp);
+-			$this->db->commit();
+-			foreach (array_keys($notifyItemIds) as $itemId) {
+-				$this->movements->notifyLowStockAfterChange($itemId);
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
++			if ($ownsTransaction && !$deferNotifications) {
++				foreach (array_keys($notifyItemIds) as $itemId) {
++					$this->movements->notifyLowStockAfterChange($itemId);
++				}
+ 			}
+ 			$api = $this->get($actorUid, $campaignId, Pagination::MAX_LIMIT, 0);
+ 			$api['postedMovementIds'] = $posted;
++			if ($expectedSnapshotHash !== null) {
++				$api['closeSnapshotHash'] = $expectedSnapshotHash;
++			}
++			if ($deferNotifications) {
++				$api['deferredLowStockItemIds'] = array_map('intval', array_keys($notifyItemIds));
++			}
+ 			return $api;
+ 		} catch (\Throwable $e) {
+-			if ($this->db->inTransaction()) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
+ 				$this->db->rollBack();
+ 			}
+ 			throw $e;
+@@ -412,6 +485,56 @@
+ 	}
+ 
+ 	/**
++	 * @param list<CycleLine> $lines
++	 * @param array<int, int> $currentQtyByItem
++	 * @return array<string, mixed>
++	 */
++	private function closeReviewPayload(CycleCampaign $camp, array $lines, array $currentQtyByItem): array
++	{
++		usort($lines, static fn (CycleLine $a, CycleLine $b): int => (int)$a->getId() <=> (int)$b->getId());
++		$locationId = (int)$camp->getLocationId();
++		$rows = [];
++		$counted = 0;
++		$posted = 0;
++		$conflicts = [];
++		foreach ($lines as $line) {
++			$itemId = (int)$line->getItemId();
++			$current = (int)($currentQtyByItem[$itemId] ?? 0);
++			$system = (int)$line->getSystemQty();
++			$qtyCounted = $line->getQtyCounted() === null ? null : (int)$line->getQtyCounted();
++			if ($qtyCounted !== null) {
++				$counted++;
++			}
++			if ($line->getPostedMovId() !== null) {
++				$posted++;
++			}
++			$conflict = CycleCountSemantics::hasConflict($system, $current);
++			if ($conflict) {
++				$conflicts[] = (int)$line->getId();
++			}
++			$rows[] = [
++				'lineId' => (int)$line->getId(), 'itemId' => $itemId,
++				'systemQty' => $system, 'qtyCounted' => $qtyCounted,
++				'postedMovementId' => $line->getPostedMovId() === null ? null : (int)$line->getPostedMovId(),
++				'currentQty' => $current, 'conflict' => $conflict,
++			];
++		}
++		$canonical = [
++			'campaignId' => (int)$camp->getId(), 'locationId' => $locationId,
++			'status' => (string)$camp->getStatus(), 'lines' => $rows,
++		];
++		return [
++			'campaignId' => (int)$camp->getId(), 'locationId' => $locationId,
++			'status' => (string)$camp->getStatus(), 'linesTotal' => count($rows),
++			'linesCounted' => $counted, 'linesUncounted' => count($rows) - $counted,
++			'postedLineCount' => $posted, 'conflictCount' => count($conflicts), 'conflictLineIds' => array_slice($conflicts, 0, 100),
++			'conflictLineIdsTruncated' => count($conflicts) > 100,
++			'lines' => array_slice($rows, 0, 50), 'linesTruncated' => count($rows) > 50,
++			'snapshotHash' => hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR)),
++		];
++	}
++
++	/**
+ 	 * Map ACL denial onto the same not-found code as a missing row so callers
+ 	 * cannot probe whether a campaign/line exists outside their location grants.
+ 	 */

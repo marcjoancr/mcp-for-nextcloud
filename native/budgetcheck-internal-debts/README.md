@@ -10,7 +10,7 @@ service, API and workspace page. Migration `Version1028Date20261209091000`
 runs with the version increment supplied by the
 [receipt companion](../budgetcheck-receipt-references/README.md).
 The debt patch SHA-256 is
-`5bf1f7cc6a417c560d78ea145b973a6c1f032608fb4b5d9788fae168e948185a`.
+`f090bad956bf3ade586836e06db0fc8948011310df705b15c0e2f3bdc6fa2a3d`.
 
 Debt and settlement primary keys are allocated by the native database sequences.
 Legacy MCP IDs are stored only as unique source IDs, linked to a hash of the
@@ -22,7 +22,7 @@ writes do not trigger migration. No debt operation creates a BudgetCheck ledger
 transaction.
 
 Settlement kind is persisted as `payment` or `expense_compensation`; the latter
-requires a bounded concept. Reads and mutations remain manager-only. Workspace
+requires a bounded concept. Managers can manage the workspace debt records. A current workspace member can read only the obligations in which they are a party. Each native list and detail request applies that filter. Workspace
 deletion cascades the debt history with its workspace.
 
 ## Rehearsal
@@ -61,3 +61,22 @@ The fixture creates synthetic records, tests both interfaces, rehearses the
 collision/reversal migration, and deletes its synthetic BudgetCheck workspace
 to verify native lifecycle cleanup. Its source archive remains available for
 checking the migration mapping.
+
+## Browser tests
+
+Install the repository's locked JavaScript dependencies from `mcp/`. Run the
+browser contract with the patched application script:
+
+    node native/budgetcheck-internal-debts/tests/browser.mjs PATH_TO_BUDGETCHECK/js/internal-debts.js
+
+The browser contract verifies the workspace query, subdirectory routing, local
+money format, pagination and recovery after an HTTP error. The companion HTTP
+roundtrip exercises permissions, payment, compensation, reversal, and
+cancellation. `browser-live.mjs` exercises the native page from an isolated
+Nextcloud with a synthetic `audit-admin` account and a workspace with a synthetic
+member named “Fixture Participant”. It accepts `BUDGETCHECK_TEST_BASE` (loopback
+origin), `BUDGETCHECK_TEST_PASSWORD` (volatile fixture password), and
+`BUDGETCHECK_TEST_WORKSPACE` (numeric workspace ID). Set
+`BUDGETCHECK_TEST_PARTICIPANT_PASSWORD` to also sign in as the disposable
+`fixture-party` and exercise their read-only debt view. The browser returns the debt
+ID for a read-back through MCP.

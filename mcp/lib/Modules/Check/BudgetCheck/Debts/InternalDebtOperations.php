@@ -33,18 +33,40 @@ final class InternalDebtOperations {
     }
 
     public function list(array $arguments, string $uid): array {
-        $workspace = $this->scopedWorkspace($arguments['workspaceId'], $uid);
-        $this->assertLegacyImported($workspace, $uid);
+        $workspace = $this->access->readWorkspace($arguments['workspaceId'], $uid);
+        if ($workspace['canManage']) {
+            $this->assertLegacyImported($workspace, $uid);
+        }
         $page = $this->native()->listForWorkspace($workspace['id'], $uid, $arguments['status'] ?? null,
             $arguments['afterId'] ?? 0, $arguments['limit'] ?? 30);
         return ['debts' => $page['items'], 'nextAfterId' => $page['nextAfterId']];
     }
 
     public function read(array $arguments, string $uid): array {
-        $workspace = $this->scopedWorkspace($arguments['workspaceId'], $uid);
-        $this->assertLegacyImported($workspace, $uid);
-        return $this->native()->readForWorkspace($workspace['id'], $arguments['debtId'], $uid,
+        $workspace = $this->access->readWorkspace($arguments['workspaceId'], $uid);
+        if ($workspace['canManage']) {
+            $this->assertLegacyImported($workspace, $uid);
+        }
+        return $this->readNative($workspace['id'], $arguments['debtId'], $uid,
             $arguments['afterId'] ?? 0, $arguments['limit'] ?? 30);
+    }
+
+    public function balanceAsOf(array $arguments, string $uid): array {
+        $workspace = $this->access->readWorkspace($arguments['workspaceId'], $uid);
+        if ($workspace['canManage']) {
+            $this->assertLegacyImported($workspace, $uid);
+        }
+        try {
+            return $this->native()->balanceAsOf(
+                $workspace['id'], $uid, $arguments['participantId'] ?? $uid, $arguments['throughDate'],
+                $arguments['counterpartyId'] ?? null, $arguments['afterId'] ?? 0, $arguments['limit'] ?? 30,
+            );
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
     }
 
     public function createSnapshot(array $arguments, string $uid, bool $lock): array {
@@ -132,6 +154,17 @@ final class InternalDebtOperations {
 
     private function scopedWorkspace(int $id, string $uid, bool $write = false): array {
         return $this->access->workspace($id, $uid, $write);
+    }
+
+    private function readNative(int $workspaceId, int $debtId, string $uid, int $afterId, int $limit): array {
+        try {
+            return $this->native()->readForWorkspace($workspaceId, $debtId, $uid, $afterId, $limit);
+        } catch (\Throwable $error) {
+            if (is_a($error, 'OCA\BudgetCheck\Exception\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $error;
+        }
     }
 
     private function native(): object {

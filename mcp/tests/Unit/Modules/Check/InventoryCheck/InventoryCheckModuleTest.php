@@ -56,6 +56,7 @@ final class InventoryCheckModuleTest extends TestCase {
             'inventorycheck_list_items',
             'inventorycheck_list_balances',
             'inventorycheck_list_movement_history',
+            'inventorycheck_read_item',
             'inventorycheck_create_location',
             'inventorycheck_update_location',
             'inventorycheck_create_item',
@@ -65,6 +66,13 @@ final class InventoryCheckModuleTest extends TestCase {
             'inventorycheck_post_stock_movement',
             'inventorycheck_issue_to_project',
             'inventorycheck_issue_to_maintenance',
+            'inventorycheck_list_order_sheets',
+            'inventorycheck_read_order_sheet',
+            'inventorycheck_list_replenishment_plan',
+            'inventorycheck_list_reservations',
+            'inventorycheck_read_reservation',
+            'inventorycheck_list_loans',
+            'inventorycheck_cancel_reservation',
         ], array_keys($definitions));
         foreach (array_slice($definitions, 0, 3) as $definition) {
             self::assertTrue($definition['annotations']['readOnlyHint']);
@@ -105,6 +113,11 @@ final class InventoryCheckModuleTest extends TestCase {
         $projectHistory = $module->call('inventorycheck_list_movement_history', ['projectId' => 33], 'alice')['structuredContent'];
         self::assertSame(1, $projectHistory['total']);
         self::assertArrayNotHasKey('refId', $projectHistory['items'][0]);
+
+        $maintenanceHistory = $module->call('inventorycheck_list_movement_history', ['maintenanceId' => 83], 'alice')['structuredContent'];
+        self::assertSame(['maint_wo', 83], $native->calls['movementReference']);
+        self::assertSame(1, $maintenanceHistory['total']);
+        self::assertArrayNotHasKey('refId', $maintenanceHistory['items'][0]);
 
         $balances = $module->call('inventorycheck_list_balances', ['locationId' => 4], 'alice')['structuredContent'];
         self::assertSame(4, $native->calls['balances'][0][2]);
@@ -408,6 +421,11 @@ final class InventoryCheckModuleTest extends TestCase {
         foreach ($arguments as $name => $input) {
             if (!isset($plans[$name])) { $plans[$name] = $module->call($name, $input, 'alice')['structuredContent']; }
         }
+        $plans['inventorycheck_cancel_reservation'] ??= [
+            'target' => ['reservationId' => 17],
+            'before' => ['itemName' => 'Cable', 'locationName' => 'Warehouse A', 'qty' => '1.25'],
+            'after' => ['status' => 'cancelled'],
+        ];
         return $plans;
     }
 
@@ -442,7 +460,7 @@ final class InventoryCheckModuleTest extends TestCase {
         $movements = new InventoryCheckMovements($access, $services, $rules);
         $destinations = new InventoryCheckDestinationAccess(static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'Project ' . $id], static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'WO-' . $id]);
         $linkedIssues = new InventoryCheckLinkedIssues($access, $services, $rules, $destinations);
-        $masterData = new InventoryCheckMasterData($access, $services);
+        $masterData = new InventoryCheckMasterData($access, $services, $rules);
         $factories = [];
         foreach (InventoryCheckToolCatalog::classes() as $tool) {
             $factories[$tool::definition()->name] = match ($tool) {
@@ -494,7 +512,7 @@ final class InventoryCheckModuleTest extends TestCase {
         $movements = new InventoryCheckMovements($access, $services, $rules);
         $destinations = new InventoryCheckDestinationAccess(static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'Project ' . $id], static fn (string $uid, int $id): array => ['id' => $id, 'label' => 'WO-' . $id]);
         $linkedIssues = new InventoryCheckLinkedIssues($access, $services, $rules, $destinations);
-        $masterData = new InventoryCheckMasterData($access, $services);
+        $masterData = new InventoryCheckMasterData($access, $services, $rules);
         $factories = [];
         foreach (InventoryCheckToolCatalog::classes() as $tool) {
             $factories[$tool::definition()->name] = match ($tool) {
@@ -637,15 +655,17 @@ final class InventoryCheckFakeServices {
                     return ['data' => [['id' => 91, 'itemId' => 6, 'locationId' => 4, 'kind' => 'receive', 'qtyDelta' => 2, 'qtyAfter' => 5, 'reason' => 'restock', 'createdAt' => 200, 'refType' => 'project', 'refId' => 33, 'counterpartyLocId' => 88]], 'total' => 1, 'limit' => $limit, 'offset' => $offset];
                 }
             },
-            'OCA\\InventoryCheck\\Db\\MovementMapper' => new class {
+            'OCA\\InventoryCheck\\Db\\MovementMapper' => new class($this) {
                 public function findByRef(string $refType, int $refId): array {
-                    if ($refType !== 'project' || $refId !== 33) { return []; }
+                    $this->owner->calls['movementReference'] = [$refType, $refId];
+                    if (!in_array([$refType, $refId], [['project', 33], ['maint_wo', 83]], true)) { return []; }
                     return [new class {
                         public function toApi(): array {
-                            return ['id' => 91, 'itemId' => 6, 'locationId' => 4, 'kind' => 'issue', 'qtyDelta' => -2, 'qtyAfter' => 3, 'reason' => null, 'createdAt' => 200, 'refType' => 'project', 'refId' => 33, 'counterpartyLocId' => null];
+                            return ['id' => 91, 'itemId' => 6, 'locationId' => 4, 'kind' => 'issue', 'qtyDelta' => -2, 'qtyAfter' => 3, 'reason' => null, 'createdAt' => 200, 'refType' => 'maint_wo', 'refId' => 83, 'counterpartyLocId' => null];
                         }
                     }];
                 }
+                public function __construct(private InventoryCheckFakeServices $owner) {}
             },
             default => throw new \LogicException('Unexpected native service: ' . $class),
         };

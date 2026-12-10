@@ -29,6 +29,8 @@ final class PostStockMovement implements WriteTool {
                 'quantity' => ['type' => 'number', 'exclusiveMinimum' => 0, 'maximum' => 1000000, 'description' => 'Quantity in InventoryCheck display units.'],
                 'reason' => ['type' => 'string', 'maxLength' => 512],
                 'lotCode' => ['type' => 'string', 'maxLength' => 64],
+                'orderSheetId' => InventoryCheckToolDefinition::id(Translator::t('Exact sent order sheet for an order-backed receipt.')),
+                'locationCode' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255, 'description' => 'Scanned native location code for an order-backed receipt.'],
             ], ['direction', 'itemId', 'locationId', 'quantity']);
     }
 

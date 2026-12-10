@@ -65,6 +65,15 @@ final class ContractCheckModuleTest extends TestCase {
         $tool = 'contractcheck_create_contract_draft';
         $arguments = ['title' => 'Renewal', 'endDate' => '2027-01-15', 'noticeValue' => 2, 'noticeUnit' => 'months'];
         $plan = $module->preview($tool, $arguments, 'alice');
+        $transitions = [];
+        foreach ([
+            'activate' => ['draft', 'active'], 'terminate' => ['active', 'terminated'],
+            'archive' => ['terminated', 'archived'], 'reopen' => ['archived', 'active'],
+        ] as $action => [$before, $after]) {
+            $id = 'contractcheck_' . $action . '_contract';
+            $transitions[$id] = ['action' => $id, 'target' => ['id' => 17, 'title' => 'Renewal', 'revision' => 3],
+                'before' => ['status' => $before], 'after' => ['status' => $after, 'terminatedAt' => '2026-12-10']];
+        }
         $this->assertEveryWriteToolHasAReadablePlan($module, [
             $tool => $plan,
             'contractcheck_update_contract' => [
@@ -76,13 +85,18 @@ final class ContractCheckModuleTest extends TestCase {
                 'target' => ['contractId' => 17, 'title' => 'Renewal'],
                 'after' => ['fileId' => 24, 'name' => 'signed.pdf', 'kind' => 'contract'],
             ],
+            'contractcheck_unlink_document' => [
+                'target' => ['contractId' => 17, 'title' => 'Renewal'],
+                'before' => ['id' => 5, 'fileId' => 24, 'kind' => 'contract', 'name' => 'signed.pdf'],
+                'after' => ['linked' => false],
+            ],
             'contractcheck_create_review_task' => [
                 'contract' => ['id' => 17, 'revision' => 3],
                 'task' => ['summary' => 'Review contract: Renewal'],
                 'calendar' => ['path' => '/remote.php/dav/calendars/alice/work/'],
                 'shared' => [],
             ],
-        ]);
+        ] + $transitions);
         self::assertSame('restricted', $plan['after']['scope']);
         self::assertSame('alice', $plan['after']['ownerUid']);
         self::assertSame([], $service->creates);

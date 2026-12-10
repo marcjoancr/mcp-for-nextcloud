@@ -91,33 +91,62 @@ final class ToolAvailability {
     }
 
     private function policyAllows(array $definition, string $userId, bool $forConnection): bool {
-        if (($definition['requiresAdmin'] ?? false) && ($this->groups === null || !$this->groups->isAdmin($userId))) { return false; }
+        return $this->policyBlock($definition, $userId, $forConnection) === null;
+    }
+
+    /** @return array<string, string>|null the first policy gate the caller must clear */
+    public function diagnosticBlock(array $definition, string $userId): ?array {
+        return $this->policyBlock($definition, $userId, false, true);
+    }
+
+    public function diagnosticAppVersion(string $app): string {
+        return $this->appManager->getAppVersion($app);
+    }
+
+    /** @return array<string, string>|null */
+    private function policyBlock(array $definition, string $userId, bool $forConnection, bool $diagnostic = false): ?array {
+        if (($definition['requiresAdmin'] ?? false) && ($this->groups === null || !$this->groups->isAdmin($userId))) {
+            return ['state' => 'administrator_required'];
+        }
         try {
-            // Three-valued "any of": a known Allow wins over an unknown alternative, whatever their order.
-            $granted = $this->primaryGranted($definition, $userId, $forConnection);
-            if (!$granted) { return false; }
+            // A known Allow wins over an unknown alternative, whatever their order.
+            if (!$this->primaryGranted($definition, $userId, $forConnection)) {
+                return ['state' => 'primary_grant_required'];
+            }
             foreach ($definition['grantAllOf'] ?? [] as $module => $operations) {
                 foreach ($operations as $operation) {
-                    if (!$this->policy->granted($userId, $module, $operation)) { return false; }
+                    if (!$this->policy->granted($userId, $module, $operation)) {
+                        return ['state' => 'supplementary_grant_required', 'module' => $module, 'operation' => $operation];
+                    }
                 }
             }
         } catch (InvalidArgumentException) {
-            return false;
+            return ['state' => 'permission_unavailable'];
         }
         $user = null;
         foreach (self::requiredApps($definition) as $app) {
             if ($this->guests !== null && !$this->guests->allowsApp($userId, $app)) {
-                return false;
+                return ['state' => 'app_permission_required', 'app' => $app];
             }
             if ($app === 'files') {
                 continue;
             }
             $user ??= $this->userManager->get($userId);
-            if ($user === null || !$this->appEnabled($app, $user)) {
-                return false;
+            if ($user === null) {
+                return ['state' => 'permission_unavailable'];
+            }
+            if (!$this->appEnabled($app, $user)) {
+                if ($diagnostic) {
+                    try {
+                        $this->appManager->getAppPath($app);
+                    } catch (AppPathNotFoundException) {
+                        return ['state' => 'app_absent', 'app' => $app];
+                    }
+                }
+                return ['state' => 'app_disabled_for_user', 'app' => $app];
             }
         }
-        return true;
+        return null;
     }
 
     private function primaryGranted(array $definition, string $uid, bool $forConnection): bool {

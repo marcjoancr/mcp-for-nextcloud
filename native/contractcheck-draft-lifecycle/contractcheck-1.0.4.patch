@@ -1,0 +1,309 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -63,7 +63,7 @@
+ - MySQL oder PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.0.4</version>
++	<version>1.0.4.1</version>
+ 	<licence>agpl</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de/">Software by Design GbR</author>
+ 	<namespace>ContractCheck</namespace>
+--- a/lib/Service/ContractValidator.php
++++ b/lib/Service/ContractValidator.php
+@@ -53,7 +53,7 @@
+ 	 * @param list<int> $defaultLeadDays
+ 	 * @return array<string, mixed>
+ 	 */
+-	public static function validate(array $in, array $defaultLeadDays, ?Contract $existing = null): array
++	public static function validate(array $in, array $defaultLeadDays, ?Contract $existing = null, bool $allowIncompleteDraft = false): array
+ 	{
+ 		$fields = [];
+ 		$out = [];
+@@ -94,11 +94,17 @@
+ 		$renewalUnit = $in['renewalUnit'] ?? null;
+ 		$out['renewalUnit'] = is_string($renewalUnit) && in_array($renewalUnit, self::RENEWAL_UNITS, true)
+ 			? $renewalUnit : null;
++        if ($renewalUnit !== null && $renewalUnit !== '' && $out['renewalUnit'] === null) {
++            $fields['renewalUnit'] = 'invalid';
++        }
+ 		if ($out['termKind'] === DeadlineEngine::TERM_AUTO_RENEW) {
+-			if ($out['renewalValue'] === null || $out['renewalValue'] < 1 || $out['renewalValue'] > self::MAX_RENEWAL_MONTHS) {
++            if ($out['renewalValue'] === null && !$allowIncompleteDraft) {
+ 				$fields['renewalValue'] = 'required (1–' . self::MAX_RENEWAL_MONTHS . ')';
++            } elseif ($out['renewalValue'] !== null
++                && ($out['renewalValue'] < 1 || $out['renewalValue'] > self::MAX_RENEWAL_MONTHS)) {
++                $fields['renewalValue'] = 'must be between 1 and ' . self::MAX_RENEWAL_MONTHS;
+ 			}
+-			if ($out['renewalUnit'] === null) {
++            if ($out['renewalUnit'] === null && !$allowIncompleteDraft) {
+ 				$fields['renewalUnit'] = 'required';
+ 			}
+ 		} else {
+@@ -107,34 +113,55 @@
+ 		}
+ 
+ 		// Notice period.
+-		$anchor = $in['noticeAnchor'] ?? DeadlineEngine::ANCHOR_CONTRACT_END;
+-		$out['noticeAnchor'] = is_string($anchor) && in_array($anchor, self::ANCHORS, true) ? $anchor : null;
+-		if ($out['noticeAnchor'] === null) {
++        $noticeAnchorProvided = array_key_exists('noticeAnchor', $in);
++        $noticeAnchorInput = $in['noticeAnchor'] ?? null;
++        $anchorMissing = $noticeAnchorInput === null || $noticeAnchorInput === '';
++        $noticePairComplete = ($in['noticeValue'] ?? null) !== null && ($in['noticeValue'] ?? '') !== ''
++            && ($in['noticeUnit'] ?? null) !== null && ($in['noticeUnit'] ?? '') !== '';
++        if ($anchorMissing) {
++            if ($allowIncompleteDraft
++                && ($noticeAnchorProvided || $out['termKind'] === DeadlineEngine::TERM_INDEFINITE || !$noticePairComplete)) {
++                $anchor = null;
++            } else {
++                // Omission retains the historical contract_end default; an
++                // explicit empty value is not silently replaced on updates.
++                $anchor = $noticeAnchorProvided ? null : DeadlineEngine::ANCHOR_CONTRACT_END;
++            }
++        } else {
++            $anchor = $noticeAnchorInput;
++        }
++        $out['noticeAnchor'] = is_string($anchor) && in_array($anchor, self::ANCHORS, true) ? $anchor : null;
++        if ($out['noticeAnchor'] === null && !($allowIncompleteDraft && $anchorMissing)) {
+ 			$fields['noticeAnchor'] = 'invalid';
+ 		}
+ 		$out['noticeValue'] = self::nullableInt($in['noticeValue'] ?? null, 'noticeValue', $fields);
+ 		$noticeUnit = $in['noticeUnit'] ?? null;
+ 		$out['noticeUnit'] = is_string($noticeUnit) && in_array($noticeUnit, self::NOTICE_UNITS, true)
+ 			? $noticeUnit : null;
++        if ($noticeUnit !== null && $noticeUnit !== '' && $out['noticeUnit'] === null) {
++            $fields['noticeUnit'] = 'invalid';
++        }
+ 		if ($out['noticeAnchor'] === DeadlineEngine::ANCHOR_ANYTIME) {
+ 			// Anytime needs no explicit notice — value defaults to 0 days.
+ 			$out['noticeValue'] = $out['noticeValue'] ?? 0;
+ 			$out['noticeUnit'] = $out['noticeUnit'] ?? 'days';
+-		} else {
+-			if ($out['noticeValue'] === null || $out['noticeValue'] < 0) {
++        } else {
++            if ($out['noticeValue'] === null && !$allowIncompleteDraft) {
+ 				$fields['noticeValue'] = 'required (≥ 0)';
++            } elseif ($out['noticeValue'] !== null && $out['noticeValue'] < 0) {
++                $fields['noticeValue'] = 'must be nonnegative';
+ 			} else {
+-				$cap = ($out['noticeUnit'] ?? 'days') === 'months' ? self::MAX_NOTICE_MONTHS : self::MAX_NOTICE_DAYS;
+-				if ($out['noticeValue'] > $cap) {
++                $cap = ($out['noticeUnit'] ?? 'days') === 'months' ? self::MAX_NOTICE_MONTHS : self::MAX_NOTICE_DAYS;
++                if ($out['noticeValue'] !== null && $out['noticeValue'] > $cap) {
+ 					$fields['noticeValue'] = 'too large';
+ 				}
+ 			}
+-			if ($out['noticeUnit'] === null) {
++            if ($out['noticeUnit'] === null && !$allowIncompleteDraft) {
+ 				$fields['noticeUnit'] = 'required';
+ 			}
+ 		}
+ 		if ($out['termKind'] === DeadlineEngine::TERM_INDEFINITE
+-			&& $out['noticeAnchor'] === DeadlineEngine::ANCHOR_CONTRACT_END) {
++            && $out['noticeAnchor'] === DeadlineEngine::ANCHOR_CONTRACT_END) {
+ 			$fields['noticeAnchor'] = 'contract_end is meaningless for indefinite contracts';
+ 		}
+ 
+@@ -144,7 +171,7 @@
+ 				$fields['endDate'] = 'must be empty for indefinite contracts';
+ 			}
+ 		} else {
+-			if ($out['endDate'] === null) {
++            if ($out['endDate'] === null && !$allowIncompleteDraft) {
+ 				$fields['endDate'] = 'required for fixed/auto-renew contracts';
+ 			}
+ 			if ($out['endDate'] !== null && $out['startDate'] !== null
+--- a/lib/Service/ContractService.php
++++ b/lib/Service/ContractService.php
+@@ -85,14 +85,20 @@
+ 	/**
+ 	 * @param array<string, mixed> $data
+ 	 */
+-	public function create(array $data, string $actorUid): Contract
++	public function reviewDraft(array $data, string $actorUid): array
+ 	{
+ 		if (!$this->access->canEdit($actorUid)) {
+ 			throw new \OCA\ContractCheck\Exception\ForbiddenException('Manager role required');
+ 		}
+-		$v = ContractValidator::validate($data, $this->settings->getDefaultLeadDays());
+-		$this->assertAssignableParty($v['partnerId'], null);
+-		$this->access->assertAssignableOwner($actorUid, $v['ownerUid']);
++		$draft = ContractValidator::validate($data, $this->settings->getDefaultLeadDays(), allowIncompleteDraft: true);
++		$this->assertAssignableParty($draft['partnerId'], null);
++		$this->access->assertAssignableOwner($actorUid, $draft['ownerUid']);
++		return $draft;
++	}
++
++	public function create(array $data, string $actorUid): Contract
++	{
++		$v = $this->reviewDraft($data, $actorUid);
+ 
+ 		$now = $this->clock->now();
+ 		$contract = new Contract();
+@@ -143,7 +149,12 @@
+ 			throw new ConflictException();
+ 		}
+ 
+-		$v = ContractValidator::validate($data, $this->settings->getDefaultLeadDays(), $contract);
++		$v = ContractValidator::validate(
++			$data,
++			$this->settings->getDefaultLeadDays(),
++			$contract,
++			allowIncompleteDraft: $contract->getStatus() === 'draft',
++		);
+ 		$this->assertAssignableParty($v['partnerId'], $contract->getPartnerId());
+ 		$this->access->assertAssignableOwner($actorUid, $v['ownerUid']);
+ 
+@@ -203,6 +214,16 @@
+ 			throw new StateException('STATE_INVALID', 'Cannot ' . $action . ' a contract in status ' . $contract->getStatus());
+ 		}
+ 
++		if (in_array($action, ['activate', 'reopen'], true)) {
++			// Drafts may be saved while term details are unknown, but an active
++			// contract must have a validator-complete term and notice rule.
++			ContractValidator::validate(
++				$contract->toArray(),
++				$this->settings->getDefaultLeadDays(),
++				$contract,
++			);
++		}
++
+ 		if ($action === 'terminate') {
+ 			$terminatedAt = $params['terminatedAt'] ?? $this->clock->today();
+ 			if (!is_string($terminatedAt) || !DateMath::isValid($terminatedAt)) {
+--- a/lib/Service/DeadlineService.php
++++ b/lib/Service/DeadlineService.php
+@@ -33,7 +33,35 @@
+ 
+ 	public function compute(Contract $c): DeadlineResult
+ 	{
+-		return $this->engine->compute($this->contracts->ruleOf($c), $this->clock->today());
++		$rule = $this->contracts->ruleOf($c);
++		if (!self::hasCompleteDeadlineRule($rule)) {
++			return DeadlineResult::none();
++		}
++		return $this->engine->compute($rule, $this->clock->today());
++	}
++
++	/** @param array{term_kind:string,start_date:?string,end_date:?string,renewal_value:?int,renewal_unit:?string,notice_value:?int,notice_unit:?string,notice_anchor:?string} $rule */
++	private static function hasCompleteDeadlineRule(array $rule): bool
++	{
++		if ($rule['notice_anchor'] === null || $rule['notice_value'] === null || $rule['notice_unit'] === null) {
++			return false;
++		}
++		if ($rule['term_kind'] === DeadlineEngine::TERM_INDEFINITE) {
++			return in_array($rule['notice_anchor'], [
++				DeadlineEngine::ANCHOR_ANYTIME,
++				DeadlineEngine::ANCHOR_MONTH_END,
++				DeadlineEngine::ANCHOR_QUARTER_END,
++				DeadlineEngine::ANCHOR_YEAR_END,
++			], true);
++		}
++		if ($rule['end_date'] === null) {
++			return false;
++		}
++		if ($rule['term_kind'] === DeadlineEngine::TERM_AUTO_RENEW) {
++			return $rule['renewal_value'] !== null && $rule['renewal_value'] > 0
++				&& in_array($rule['renewal_unit'], ['months', 'years'], true);
++		}
++		return $rule['term_kind'] === DeadlineEngine::TERM_FIXED;
+ 	}
+ 
+ 	/**
+--- a/templates/contract-form.php
++++ b/templates/contract-form.php
+@@ -90,7 +90,7 @@
+ 					<input class="cc-input" type="date" id="cc-f-start" name="startDate" />
+ 				</div>
+ 				<div class="cc-field" id="cc-f-end-wrap">
+-					<label class="cc-label" for="cc-f-end"><?php p($l->t('Ends')); ?> <span aria-hidden="true">*</span></label>
++					<label class="cc-label" for="cc-f-end"><?php p($l->t('Ends')); ?></label>
+ 					<input class="cc-input" type="date" id="cc-f-end" name="endDate" />
+ 				</div>
+ 			</div>
+@@ -102,6 +102,7 @@
+ 				<div class="cc-field">
+ 					<label class="cc-label" for="cc-f-renewal-unit"><?php p($l->t('Unit')); ?></label>
+ 					<select class="cc-select" id="cc-f-renewal-unit" name="renewalUnit">
++						<option value=""><?php p($l->t('— none —')); ?></option>
+ 						<option value="months" selected><?php p($l->t('Months')); ?></option>
+ 						<option value="years"><?php p($l->t('Years')); ?></option>
+ 					</select>
+@@ -119,6 +120,7 @@
+ 				<div class="cc-field">
+ 					<label class="cc-label" for="cc-f-notice-unit"><?php p($l->t('Unit')); ?></label>
+ 					<select class="cc-select" id="cc-f-notice-unit" name="noticeUnit">
++						<option value=""><?php p($l->t('— none —')); ?></option>
+ 						<option value="months" selected><?php p($l->t('Months')); ?></option>
+ 						<option value="days"><?php p($l->t('Days')); ?></option>
+ 					</select>
+@@ -126,6 +128,7 @@
+ 				<div class="cc-field">
+ 					<label class="cc-label" for="cc-f-anchor"><?php p($l->t('Effective at')); ?></label>
+ 					<select class="cc-select" id="cc-f-anchor" name="noticeAnchor">
++						<option value=""><?php p($l->t('— none —')); ?></option>
+ 						<option value="contract_end" selected><?php p($l->t('Contract end')); ?></option>
+ 						<option value="month_end"><?php p($l->t('End of month')); ?></option>
+ 						<option value="quarter_end"><?php p($l->t('End of quarter')); ?></option>
+--- a/js/pages/contract.js
++++ b/js/pages/contract.js
+@@ -58,9 +58,10 @@
+ 			var kind = termSel.value;
+ 			renewalRow.hidden = kind !== 'auto_renew';
+ 			endWrap.hidden = kind === 'indefinite';
+-			endInput.required = kind !== 'indefinite';
+-			if (kind === 'auto_renew' && !anchorSel.value) anchorSel.value = 'contract_end';
+-			if (kind === 'indefinite' && anchorSel.value === 'contract_end') anchorSel.value = 'anytime';
++			// These forms save drafts. Missing term details stay missing until
++			// the manager chooses them; activation enforces readiness.
++			endInput.required = false;
++			if (kind === 'indefinite' && anchorSel.value === 'contract_end') anchorSel.value = '';
+ 			syncReminderVisibility();
+ 		}
+ 		function syncReminderVisibility() {
+@@ -120,10 +121,10 @@
+ 			set('startDate', c.startDate);
+ 			set('endDate', c.endDate);
+ 			set('renewalValue', c.renewalValue);
+-			set('renewalUnit', c.renewalUnit || 'months');
++			set('renewalUnit', c.renewalUnit);
+ 			set('noticeValue', c.noticeValue);
+-			set('noticeUnit', c.noticeUnit || 'months');
+-			set('noticeAnchor', c.noticeAnchor || 'contract_end');
++			set('noticeUnit', c.noticeUnit);
++			set('noticeAnchor', c.noticeAnchor);
+ 			set('costCenter', c.costCenter);
+ 			set('tagsText', (c.tags || []).join(', '));
+ 			set('notes', c.notes);
+@@ -189,7 +190,7 @@
+ 			if (!d || d.state === 'none') {
+ 				box.appendChild(CC.el('p', {
+ 					class: 'cc-hero__deadline-note',
+-					text: t('No deadline computable — open-ended contracts are cancellable per their notice period.')
++					text: t('No deadline can be computed until the saved term and notice details are complete.')
+ 				}));
+ 				return;
+ 			}
+--- a/l10n/en.js
++++ b/l10n/en.js
+@@ -224,7 +224,7 @@
+ 	"No cost centers in use." : "No cost centers in use.",
+ 	"No cost data visible for your role." : "No cost data visible for your role.",
+ 	"No deadline" : "No deadline",
+-	"No deadline computable — open-ended contracts are cancellable per their notice period." : "No deadline computable — open-ended contracts are cancellable per their notice period.",
++	"No deadline can be computed until the saved term and notice details are complete." : "No deadline can be computed until the saved term and notice details are complete.",
+ 	"No events match these filters." : "No events match these filters.",
+ 	"No events recorded yet." : "No events recorded yet.",
+ 	"No files linked yet." : "No files linked yet.",
+--- a/l10n/en.json
++++ b/l10n/en.json
+@@ -223,7 +223,7 @@
+ 		"No cost centers in use.": "No cost centers in use.",
+ 		"No cost data visible for your role.": "No cost data visible for your role.",
+ 		"No deadline": "No deadline",
+-		"No deadline computable — open-ended contracts are cancellable per their notice period.": "No deadline computable — open-ended contracts are cancellable per their notice period.",
++		"No deadline can be computed until the saved term and notice details are complete.": "No deadline can be computed until the saved term and notice details are complete.",
+ 		"No events match these filters.": "No events match these filters.",
+ 		"No events recorded yet.": "No events recorded yet.",
+ 		"No files linked yet.": "No files linked yet.",

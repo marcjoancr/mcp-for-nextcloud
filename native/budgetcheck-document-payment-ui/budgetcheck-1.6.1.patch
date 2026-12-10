@@ -1,0 +1,213 @@
+diff --git a/appinfo/routes.php b/appinfo/routes.php
+index 4a82350..8dbe6fb 100644
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -110,6 +110,8 @@ return [
+ 		['name' => 'economic_document#readDocument', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 		['name' => 'economic_document#previewPayment', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/payments/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 		['name' => 'economic_document#recordPayment', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/payments', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++		['name' => 'economic_document#previewVoidPayment', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/payment-corrections/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++		['name' => 'economic_document#voidPayment', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/payment-corrections', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 		['name' => 'economic_document#previewAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 		['name' => 'economic_document#createAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 
+diff --git a/js/economic-documents.js b/js/economic-documents.js
+index d5244d3..dc77e7a 100644
+--- a/js/economic-documents.js
++++ b/js/economic-documents.js
+@@ -10,7 +10,7 @@ window.BudgetCheck?.onReady(function ({ Api, Money }) {
+ 	const decimals = Number(root.dataset.decimals);
+ 	const locale = document.documentElement.lang;
+ 	const select = field('select');
+-	const forms = { create: field('create'), payment: field('payment'), allocation: field('allocation') };
++	const forms = { create: field('create'), payment: field('payment'), paymentVoid: field('payment-void'), allocation: field('allocation') };
+ 	let selection = 0;
+ 	let nextAfterId = null;
+ 	let current;
+@@ -72,11 +72,17 @@ window.BudgetCheck?.onReady(function ({ Api, Money }) {
+ 			row.append(...[line.description, money(line.baseMinor), money(line.taxMinor), money(line.totalMinor)].map(item => node('td', item)));
+ 			return row;
+ 		}));
+-		presentList(field('payments'), doc.payments, payment => `${money(payment.amountMinor)} • ${payment.paidOn ?? t('Unknown payment date')}`
+-			+ (payment.treasuryEventId ? ` • ${t('Existing cash event ID')} ${payment.treasuryEventId}` : ''));
++		const paymentLabel = payment => `${money(payment.amountMinor)} • ${payment.paidOn ?? t('Unknown payment date')}`;
++		presentList(field('payments'), doc.payments, payment => paymentLabel(payment)
++			+ (payment.treasuryEventId ? ` • ${t('Existing cash event ID')} ${payment.treasuryEventId}` : '')
++			+ (payment.status === 'voided' ? ` • ${t('Voided')} • ${payment.voidReason ?? ''}` : ''));
+ 		presentList(field('allocations'), doc.expenseReferences, link => `${money(link.amountMinor)} • ${t('Transaction ID')} ${link.transactionId}`);
+ 		if (forms.payment) {
+ 			field('payment-section').hidden = false;
++			const eligiblePayments = doc.payments.filter(payment => payment.status === 'recorded');
++			field('payment-void-section').hidden = eligiblePayments.length === 0;
++			forms.paymentVoid.elements.paymentId.replaceChildren(...eligiblePayments.map(payment =>
++				new Option(`#${payment.id} • ${paymentLabel(payment)}`, String(payment.id))));
+ 			field('allocation-section').hidden = doc.direction !== 'expense';
+ 			forms.allocation.elements.lineId.replaceChildren(...doc.lines.map(line => new Option(line.description, String(line.id))));
+ 		}
+@@ -86,13 +92,13 @@ window.BudgetCheck?.onReady(function ({ Api, Money }) {
+ 		const token = ++selection;
+ 		field('detail').hidden = true;
+ 		current = undefined;
+-		for (const form of [forms.payment, forms.allocation]) {
++		for (const form of [forms.payment, forms.paymentVoid, forms.allocation]) {
+ 			if (form) {
+ 				form.reset();
+ 				form.dispatchEvent(new Event('input'));
+ 			}
+ 		}
+-		if (forms.payment) field('payment-section').hidden = field('allocation-section').hidden = true;
++		if (forms.payment) field('payment-section').hidden = field('payment-void-section').hidden = field('allocation-section').hidden = true;
+ 		if (!id) return;
+ 		const result = await Api.get(`${base}/${id}`);
+ 		if (token !== selection) return;
+@@ -205,6 +211,13 @@ window.BudgetCheck?.onReady(function ({ Api, Money }) {
+ 			const payment = preview.after ?? preview.payment ?? preview;
+ 			return [`${value(payment.amountMinor, current.currencyCode, current.currencyDecimals)} • ${payment.paidOn ?? t('Unknown payment date')}`];
+ 		});
++		confirmation(forms.paymentVoid, () => {
++			const fields = forms.paymentVoid.elements;
++			return { path: `${base}/${current.id}/payment-corrections`, input: { paymentId: Number(fields.paymentId.value), reason: fields.reason.value } };
++		}, preview => {
++			const format = amount => value(amount, current.currencyCode, current.currencyDecimals);
++			return [`${t('Outstanding amount')} • ${format(preview.outstandingBeforeMinor)} → ${format(preview.outstandingAfterMinor)}`, preview.reason];
++		});
+ 		confirmation(forms.allocation, () => {
+ 			const fields = forms.allocation.elements;
+ 			const input = { amountMinor: minor(fields.amount, current.currencyDecimals), requestKey: crypto.randomUUID() };
+diff --git a/lib/Controller/EconomicDocumentController.php b/lib/Controller/EconomicDocumentController.php
+index 483128c..f71b8be 100644
+--- a/lib/Controller/EconomicDocumentController.php
++++ b/lib/Controller/EconomicDocumentController.php
+@@ -70,6 +70,20 @@ final class EconomicDocumentController extends Controller {
+ 		), 201);
+ 	}
+ 
++	#[NoAdminRequired]
++	public function previewVoidPayment(int $workspaceId, int $documentId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->documents->previewVoidPayment(
++			$workspaceId, $documentId, $this->integer('paymentId'), $uid, $this->text('reason'),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function voidPayment(int $workspaceId, int $documentId): JSONResponse {
++		return $this->respond(fn (string $uid): array => ['document' => $this->documents->voidPayment(
++			$workspaceId, $documentId, $this->integer('paymentId'), $uid, $this->text('reason'), $this->previewHash(),
++		)]);
++	}
++
+ 	#[NoAdminRequired]
+ 	public function previewAllocation(int $workspaceId, int $documentId): JSONResponse {
+ 		return $this->respond(fn (string $uid): array => $this->documents->previewAllocation($workspaceId, $documentId, $uid, $this->input(self::ALLOCATION)));
+diff --git a/lib/Service/EconomicDocumentService.php b/lib/Service/EconomicDocumentService.php
+index b32cc40..2108393 100644
+--- a/lib/Service/EconomicDocumentService.php
++++ b/lib/Service/EconomicDocumentService.php
+@@ -253,8 +253,22 @@ final class EconomicDocumentService
+             'ledgerMovementCreated' => false];
+     }
+ 
+-    /** Manager-only explicit void. A request-key retry returns this same voided record and cannot recreate it. */
+-    public function voidPayment(int $workspaceId, int $documentId, int $paymentId, string $actorUid, string $reason): array
++    /** Review the exact documentary payment and its effect on the outstanding amount. */
++    public function previewVoidPayment(int $workspaceId, int $documentId, int $paymentId, string $actorUid, string $reason): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $reason = $this->optionalText($reason, 500, 'reason');
++        if ($reason === null) {
++            throw new \InvalidArgumentException('A reason is required to void a payment record.');
++        }
++        $payment = $this->paymentForVoid($workspaceId, $documentId, $paymentId);
++        $document = $this->loadDocument($workspaceId, $documentId);
++        return $this->voidPaymentReview($workspaceId, $document, $payment, $reason);
++    }
++
++    /** Preserve the payment ID and history when correcting its documentary association. */
++    public function voidPayment(int $workspaceId, int $documentId, int $paymentId, string $actorUid, string $reason, ?string $expectedHash = null): array
+     {
+         $this->assertManager($workspaceId, $actorUid, true);
+         $reason = $this->optionalText($reason, 500, 'reason');
+@@ -263,13 +277,17 @@ final class EconomicDocumentService
+         try {
+             WorkspaceRowLock::acquire($this->db, $workspaceId);
+             $this->assertManager($workspaceId, $actorUid, true);
+-            $qb = $this->db->getQueryBuilder();
+-            $result = $qb->select('*')->from(self::PAYMENTS)
+-                ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
+-                ->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
+-                ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($paymentId, IQueryBuilder::PARAM_INT)))->executeQuery();
+-            try { $payment = $result->fetch(); } finally { $result->closeCursor(); }
+-            if ($payment === false) { throw new AccessDeniedException(); }
++            $payment = $this->paymentForVoid($workspaceId, $documentId, $paymentId);
++            if ($expectedHash !== null) {
++                if ($payment['voided_at'] === null) {
++                    $review = $this->voidPaymentReview($workspaceId, $this->loadDocument($workspaceId, $documentId), $payment, $reason);
++                    if (!hash_equals($expectedHash, $review['previewHash'])) {
++                        throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The payment review changed. Review it again.');
++                    }
++                } elseif ($payment['voided_by'] !== $actorUid || $payment['void_reason'] !== $reason) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This payment was already corrected.');
++                }
++            }
+             if ($payment['voided_at'] === null) {
+                 $this->db->executeStatement('UPDATE *PREFIX*bc_economic_doc_payments SET voided_at = ?, voided_by = ?, void_reason = ? WHERE workspace_id = ? AND document_id = ? AND id = ?',
+                     [$this->utcNow(), $actorUid, $reason, $workspaceId, $documentId, $paymentId]);
+@@ -284,6 +302,36 @@ final class EconomicDocumentService
+         return $this->readDocument($workspaceId, $documentId, $actorUid);
+     }
+ 
++    private function paymentForVoid(int $workspaceId, int $documentId, int $paymentId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::PAYMENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($paymentId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $payment = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($payment === false) {
++            throw new AccessDeniedException();
++        }
++        return $payment;
++    }
++
++    private function voidPaymentReview(int $workspaceId, array $document, array $payment, string $reason): array
++    {
++        if ($payment['voided_at'] !== null) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This payment was already corrected.');
++        }
++        $documentId = (int)$document['id'];
++        $amount = (int)$payment['amount_minor'];
++        $before = (int)$document['total_minor'] - $this->sumPayments($workspaceId, $documentId);
++        $review = [
++            'workspaceId' => $workspaceId, 'documentId' => $documentId, 'paymentId' => (int)$payment['id'],
++            'reason' => $reason, 'amountMinor' => $amount, 'currencyCode' => (string)$document['currency_code'],
++            'outstandingBeforeMinor' => $before, 'outstandingAfterMinor' => $before + $amount,
++        ];
++        return $review + ['previewHash' => hash('sha256', json_encode($review, JSON_THROW_ON_ERROR))];
++    }
++
+     /**
+      * Allocate part of an expense document line to a specific existing booked split share.
+      * Both workspaces are manager-authorized and locked in numeric order. No transaction,
+diff --git a/templates/economic-documents.php b/templates/economic-documents.php
+index 2321279..24d7910 100644
+--- a/templates/economic-documents.php
++++ b/templates/economic-documents.php
+@@ -81,6 +81,16 @@ $canManage = !empty($_['canManageWorkspace']) && !empty($workspace['isActive'])
+ 			<button class="button primary" type="button" data-doc-confirm hidden><?php p($l->t('Confirm payment')); ?></button>
+ 		</form>
+ 	</section>
++	<section class="bc-card bc-section" aria-labelledby="bc-econ-payment-void-title" data-doc-payment-void-section hidden>
++		<h2 id="bc-econ-payment-void-title"><?php p($l->t('Correct document payment')); ?></h2>
++		<form class="bc-form-grid" data-doc-payment-void>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Recorded payment')); ?></span><select class="bc-input" name="paymentId" required></select></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Reason')); ?></span><input class="bc-input" name="reason" maxlength="500" required></label>
++			<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Review correction')); ?></button></div>
++			<div data-doc-review hidden aria-live="polite"></div>
++			<button class="button primary" type="button" data-doc-confirm hidden><?php p($l->t('Confirm correction')); ?></button>
++		</form>
++	</section>
+ 	<section class="bc-card bc-section" aria-labelledby="bc-econ-allocation-title" data-doc-allocation-section hidden>
+ 		<h2 id="bc-econ-allocation-title"><?php p($l->t('Link an existing expense share')); ?></h2>
+ 		<form class="bc-form-grid" data-doc-allocation>

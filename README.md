@@ -19,7 +19,7 @@ Search your files, prepare a meeting, update a task or catch up on Talk from an 
 
 **English** · [Español](README.es.md) · [Català](README.ca.md) · [Português (Brasil)](README.pt-BR.md) · [Português (Portugal)](README.pt-PT.md)
 
-![An MCP client connects over HTTPS to Nextcloud MCP, which applies user permissions and exposes eleven Nextcloud modules.](docs/assets/overview.svg)
+![An MCP client connects over HTTPS to Nextcloud MCP, which applies user permissions and exposes tools through the native Nextcloud apps.](docs/assets/overview.svg)
 
 ## See what you can do
 
@@ -35,9 +35,9 @@ These are example requests, not recorded client transcripts. Available actions d
 | “Find the email thread about the proposal and prepare a reply.” | Search cached headers, read owned messages without marking them read, then prepare a local unsent draft after confirmation. |
 | “Summarize these form responses and export this page to CSV.” | Read permitted results, count answers by question and preview a bounded CSV export to Files. |
 
-## One connection, eleven modules
+## Nextcloud tools and the Check suite
 
-The catalogs cover **eleven modules**, plus guide and status tools. Discovery shows the subset admitted by the installed native APIs, current account permissions and selected connection. Three Deck dependency tools additionally require compatible Nextcloud 34/35 and Deck APIs; qualified Mail and Forms companions enable their extended workflows.
+The catalogs cover eleven core and groupware modules and 21 optional Check modules. The Guide lists what your connection can call. Status reports the MCP version and the Check capability gates for your account. Three Deck dependency tools additionally require compatible Nextcloud 34/35 and Deck APIs; qualified Mail and Forms companions enable their extended workflows.
 
 | Module | Capabilities |
 | --- | --- |
@@ -52,6 +52,8 @@ The catalogs cover **eleven modules**, plus guide and status tools. Discovery sh
 | [Mail](docs/en/reference/tools/mail.md) | Search owned mail, read messages/threads/attachments without marking them read, save attachments to Files and manage local unsent drafts. Qualified sending requires its separate permissions and the operator switch. |
 | [Forms](docs/en/reference/tools/forms.md) | Manage forms, questions, sharing, responses, files, complete exports and recoverable operations through a qualified native companion; legacy page reads and CSV export retain their contracts. |
 | [Server logs](docs/en/reference/tools/logs.md) | Bounded, read-only diagnostics for administrators and authorized IT groups; disabled by default. |
+
+See the [Check suite tool catalog](docs/en/reference/tools.md#check-suite-integrations) for native integrations including BudgetCheck, CustomerCheck, ProjectCheck, InventoryCheck and ContractCheck.
 
 ## Built into your Nextcloud
 
@@ -79,7 +81,7 @@ Replace the example origin with your own Nextcloud URL, including any installati
 
 ## Project and development
 
-This is the independently maintained fork of [MCP for Cloud](https://github.com/sintax-tech/mcp-for-nextcloud) by Sintax (Jhonatan Jaworski). The application manifest declares **2.7.0** and retains app ID **`mcp`**. The Nextcloud App Store edition belongs to the original project; `occ app:install mcp` installs that edition. Use this fork's source and installation procedure when choosing this implementation.
+This is the independently maintained fork of [MCP for Cloud](https://github.com/sintax-tech/mcp-for-nextcloud) by Sintax (Jhonatan Jaworski). The application manifest declares **2.19.0** and retains app ID **`mcp`**. The Nextcloud App Store edition belongs to the original project; `occ app:install mcp` installs that edition. Use this fork's source and installation procedure when choosing this implementation.
 
 Develop on `main` and target pull requests at this fork. Start with [Contributing](CONTRIBUTING.md), [development setup](docs/en/development/setup.md) and the [architecture](docs/en/development/architecture-specification.md). Runtime requirements above differ from the PHP 8.2–8.5 contributor test matrix. Release acceptance applies to the exact tested artifact and environment.
 

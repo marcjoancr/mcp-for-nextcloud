@@ -1,0 +1,489 @@
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -44,6 +44,7 @@
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_transactions',
++		'bc_statement_chains',
+ 		'bc_statement_imports',
+ 		'bc_statement_rows',
+ 		'bc_treasury_accounts',
+--- /dev/null
++++ b/lib/Migration/Version1037Date20261210100000.php
+@@ -0,0 +1,48 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Durable, reviewed, linear links between consecutive statement imports. */
++final class Version1037Date20261210100000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		if (!$schema->hasTable('bc_statement_chains')) {
++			$table = $schema->createTable('bc_statement_chains');
++			$table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++			$table->addColumn('account_id', Types::BIGINT, ['notnull' => true]);
++			$table->addColumn('currency_code', Types::STRING, ['length' => 3, 'notnull' => true]);
++			$table->addColumn('currency_decimals', Types::SMALLINT, ['notnull' => true]);
++			$table->addColumn('prior_import_id', Types::BIGINT, ['notnull' => true]);
++			$table->addColumn('current_import_id', Types::BIGINT, ['notnull' => true]);
++			$table->addColumn('prior_closing_date', Types::DATE, ['notnull' => true]);
++			$table->addColumn('prior_closing_balance_minor', Types::BIGINT, ['notnull' => true]);
++			$table->addColumn('current_closing_date', Types::DATE, ['notnull' => true]);
++			$table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++			$table->addColumn('reviewed_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++			$table->addColumn('reviewed_at', Types::DATETIME, ['notnull' => true]);
++			$table->setPrimaryKey(['id']);
++			$table->addUniqueIndex(['current_import_id'], 'bc_st_chain_current_uq');
++			// A prior statement can have only one successor, so a chain cannot branch.
++			$table->addUniqueIndex(['account_id', 'prior_import_id'], 'bc_st_chain_prior_uq');
++			$table->addIndex(['workspace_id', 'account_id', 'current_import_id'], 'bc_st_chain_lookup_idx');
++			$table->addForeignKeyConstraint($schema->getTable('bc_statement_imports'), ['prior_import_id'], ['id'], ['onDelete' => 'CASCADE'], 'bc_st_chain_prior_fk');
++			$table->addForeignKeyConstraint($schema->getTable('bc_statement_imports'), ['current_import_id'], ['id'], ['onDelete' => 'CASCADE'], 'bc_st_chain_current_fk');
++		}
++		return $schema;
++	}
++}
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -36,6 +36,9 @@
+ 		'bc_payees',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
++		'bc_statement_chains',
++		'bc_statement_imports',
++		'bc_statement_rows',
+ 		'bc_transactions',
+ 		'bc_tx_attachments',
+ 		'bc_tx_split_allocs',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -61,6 +61,9 @@
+ 		'bc_payees',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
++		'bc_statement_chains',
++		'bc_statement_rows',
++		'bc_statement_imports',
+ 		'bc_transactions',
+ 		'bc_tx_attachments',
+ 		'bc_tx_split_allocs',
+--- a/lib/Service/StatementImportService.php
++++ b/lib/Service/StatementImportService.php
+@@ -14,6 +14,8 @@
+ /** Durable statement parsing and matching against already recorded treasury events. */
+ final class StatementImportService
+ {
++	private int $chainStatusDepth = 0;
++
+ 	public function __construct(
+ 		private IDBConnection $db,
+ 		private AccessControlService $access,
+@@ -159,6 +161,11 @@
+ 
+ 	private const PREVIEW_IMPORT_ROWS = 50;
+ 
++	public function supportsStatementChains(): bool
++	{
++		return $this->supportsStatementReconciliation() && $this->db->tableExists('bc_statement_chains');
++	}
++
+ 	public function supportsStatementReconciliation(): bool
+ 	{
+ 		return $this->db->tableExists('bc_statement_imports') && $this->db->tableExists('bc_statement_rows')
+@@ -264,6 +271,103 @@
+ 		];
+ 	}
+ 
++	/** Preview an explicit predecessor/current pair; names and dates are never inferred from import order. */
++	public function previewConsecutiveStatementLink(int $workspaceId, string $userId, int $priorImportId, int $currentImportId): array
++	{
++		$this->assertWriteAccess($workspaceId, $userId);
++		return $this->buildConsecutiveStatementLinkPreview($workspaceId, $userId, $priorImportId, $currentImportId);
++	}
++
++	/** Read one chain receipt for current actor authorization and replay reconciliation. */
++	public function readStatementChainForWorkspace(int $workspaceId, string $userId, int $chainId): array
++	{
++		$this->assertWriteAccess($workspaceId, $userId);
++		if ($chainId < 1 || !$this->db->tableExists('bc_statement_chains')) {
++			throw new \InvalidArgumentException('Statement chain not found.');
++		}
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_statement_chains')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($chainId, \PDO::PARAM_INT)));
++		$row = $qb->executeQuery()->fetch();
++		if ($row === false) { throw new \InvalidArgumentException('Statement chain not found.'); }
++		$this->loadAccount($workspaceId, $userId, (int)$row['account_id']);
++		return [
++			'id' => (int)$row['id'], 'workspaceId' => (int)$row['workspace_id'], 'accountId' => (int)$row['account_id'],
++			'currencyCode' => (string)$row['currency_code'], 'currencyDecimals' => (int)$row['currency_decimals'],
++			'priorImportId' => (int)$row['prior_import_id'], 'currentImportId' => (int)$row['current_import_id'],
++			'priorClosingDate' => (string)$row['prior_closing_date'], 'priorClosingBalanceMinor' => (int)$row['prior_closing_balance_minor'],
++			'currentClosingDate' => (string)$row['current_closing_date'], 'previewHash' => (string)$row['preview_hash'],
++			'reviewedBy' => (string)$row['reviewed_by'], 'reviewedAt' => (string)$row['reviewed_at'],
++		];
++	}
++
++	/** Persist one reviewed, linear statement-period link. Existing imports and row matches are immutable. */
++	public function linkConsecutiveStatements(int $workspaceId, string $userId, int $priorImportId, int $currentImportId, string $expectedPreviewHash): array
++	{
++		$this->assertWriteAccess($workspaceId, $userId);
++		if ($priorImportId < 1 || $currentImportId < 1 || $priorImportId === $currentImportId
++			|| preg_match('/^[a-f0-9]{64}$/D', $expectedPreviewHash) !== 1) {
++			throw new \InvalidArgumentException('Choose two distinct statement imports and provide the reviewed preview hash.');
++		}
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) { $this->db->beginTransaction(); }
++		try {
++			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			$this->assertWriteAccess($workspaceId, $userId);
++			if (!$this->supportsStatementChains()) {
++				throw new \RuntimeException('Statement chain schema is pending.');
++			}
++			$existing = $this->chainForCurrentImport($workspaceId, null, $currentImportId);
++			if ($existing !== null) {
++				if ((int)$existing['prior_import_id'] !== $priorImportId || !hash_equals((string)$existing['preview_hash'], $expectedPreviewHash)) {
++					throw new \InvalidArgumentException('This statement already has a different reviewed predecessor.');
++				}
++				if ($ownsTransaction) { $this->db->commit(); }
++				return ['chainId' => (int)$existing['id'], 'priorImportId' => $priorImportId,
++					'currentImportId' => $currentImportId, 'previewHash' => $expectedPreviewHash, 'replayed' => true];
++			}
++			$preview = $this->buildConsecutiveStatementLinkPreview($workspaceId, $userId, $priorImportId, $currentImportId);
++			if (!hash_equals((string)$preview['previewHash'], $expectedPreviewHash)) {
++				throw new \InvalidArgumentException('Statement chain changed after review. Preview the selected statements again.');
++			}
++			if ($this->chainForPriorImport($workspaceId, (int)$preview['accountId'], $priorImportId) !== null) {
++				throw new \InvalidArgumentException('The selected prior statement already has a successor.');
++			}
++			$now = $this->now();
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('bc_statement_chains')->values([
++				'workspace_id' => $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT),
++				'account_id' => $qb->createNamedParameter((int)$preview['accountId'], \PDO::PARAM_INT),
++				'currency_code' => $qb->createNamedParameter((string)$preview['currencyCode']),
++				'currency_decimals' => $qb->createNamedParameter((int)$preview['currencyDecimals'], \PDO::PARAM_INT),
++				'prior_import_id' => $qb->createNamedParameter($priorImportId, \PDO::PARAM_INT),
++				'current_import_id' => $qb->createNamedParameter($currentImportId, \PDO::PARAM_INT),
++				'prior_closing_date' => $qb->createNamedParameter((string)$preview['prior']['closingDate']),
++				'prior_closing_balance_minor' => $qb->createNamedParameter((int)$preview['prior']['closingBalanceMinor'], \PDO::PARAM_INT),
++				'current_closing_date' => $qb->createNamedParameter((string)$preview['current']['closingDate']),
++				'preview_hash' => $qb->createNamedParameter($expectedPreviewHash),
++				'reviewed_by' => $qb->createNamedParameter($userId),
++				'reviewed_at' => $qb->createNamedParameter($now),
++			])->executeStatement();
++			$chainId = (int)$this->db->lastInsertId('bc_statement_chains');
++			if ($chainId < 1) {
++				throw new \RuntimeException('BudgetCheck did not return the statement chain identity.');
++			}
++			$this->audit->record($userId, 'statement_chain_linked', 'statement_chain', (string)$chainId, [
++				'priorImportId' => $priorImportId, 'currentImportId' => $currentImportId,
++				'accountId' => (int)$preview['accountId'], 'currencyCode' => (string)$preview['currencyCode'],
++				'priorClosingDate' => (string)$preview['prior']['closingDate'], 'currentClosingDate' => (string)$preview['current']['closingDate'],
++			], $workspaceId);
++			if ($ownsTransaction) { $this->db->commit(); }
++			return ['chainId' => $chainId, 'priorImportId' => $priorImportId,
++				'currentImportId' => $currentImportId, 'previewHash' => $expectedPreviewHash, 'replayed' => false];
++		} catch (\Throwable $e) {
++			if ($ownsTransaction && $this->db->inTransaction()) { $this->db->rollBack(); }
++			throw $e;
++		}
++	}
++
+ 	/**
+ 	 * Calculate a statement balance status without changing events or clearing
+ 	 * pending statement rows. Only a dated provided closing balance can become
+@@ -273,6 +377,39 @@
+ 	{
+ 		$this->access->ensureMembership($workspaceId, $userId);
+ 		$account = $this->loadAccount($workspaceId, $userId, $accountId);
++		$selectLatest = $importId === null;
++		if ($importId === null) {
++			$importId = $this->latestDatedImportId($workspaceId, $accountId);
++		}
++		if ($importId !== null) {
++			$chain = $this->chainForCurrentImport($workspaceId, $accountId, $importId);
++			if ($chain !== null) {
++				if ($this->chainStatusDepth >= 128) {
++					return ['status' => 'unknown', 'reason' => 'statement_chain_too_long', 'accountId' => $accountId, 'importId' => $importId];
++				}
++				$outerChainStatus = $this->chainStatusDepth === 0;
++				$ownsSnapshot = $outerChainStatus && !$this->db->inTransaction();
++				if ($ownsSnapshot) { $this->db->beginTransaction(); }
++				$this->chainStatusDepth++;
++				try {
++					if ($outerChainStatus) {
++						WorkspaceRowLock::acquire($this->db, $workspaceId);
++						if ($selectLatest && $this->latestDatedImportId($workspaceId, $accountId) !== $importId) {
++							if ($ownsSnapshot) { $this->db->commit(); }
++							return ['status' => 'unknown', 'reason' => 'latest_statement_changed_during_status_read', 'accountId' => $accountId];
++						}
++					}
++					$status = $this->consecutiveStatus($workspaceId, $userId, $accountId, $importId, $chain, $account);
++					if ($ownsSnapshot) { $this->db->commit(); }
++					return $status;
++				} catch (\Throwable $e) {
++					if ($ownsSnapshot && $this->db->inTransaction()) { $this->db->rollBack(); }
++					throw $e;
++				} finally {
++					$this->chainStatusDepth--;
++				}
++			}
++		}
+ 		$importFilter = $importId === null ? '' : ' AND i.id = ?';
+ 
+ 		// All mutable statement/event totals are read in one SQL statement, so
+@@ -283,9 +420,12 @@
+ 			. '(SELECT COALESCE(SUM(CASE WHEN s.parse_errors IS NULL AND s.duplicate_of_row IS NULL '
+ 			. 'AND s.booked_on >= ? AND s.booked_on <= i.closing_date THEN 1 ELSE 0 END), 0) '
+ 			. 'FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = i.id) AS eligible_rows, '
+-			. '(SELECT COALESCE(SUM(CASE WHEN s.booked_on IS NULL OR s.booked_on < ? '
+-			. 'OR (s.booked_on <= i.closing_date AND (s.parse_errors IS NOT NULL OR s.duplicate_of_row IS NOT NULL OR s.reconciled_event_id IS NULL)) '
++			. '(SELECT COALESCE(SUM(CASE WHEN s.booked_on IS NULL OR s.booked_on < ? OR s.booked_on > i.closing_date '
++			. 'OR s.parse_errors IS NOT NULL OR s.duplicate_of_row IS NOT NULL '
++			. 'OR (s.booked_on <= i.closing_date AND s.reconciled_event_id IS NULL) '
+ 			. 'THEN 1 ELSE 0 END), 0) FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = i.id) AS pending_rows, '
++			. '(SELECT COALESCE(SUM(CASE WHEN s.booked_on < ? OR s.booked_on > i.closing_date THEN 1 ELSE 0 END), 0) '
++			. 'FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = i.id) AS out_of_period_rows, '
+ 			. '(SELECT COUNT(e.id) FROM *PREFIX*bc_treasury_events e WHERE e.workspace_id = ? '
+ 			. 'AND e.event_date >= ? AND e.event_date <= i.closing_date AND (e.from_account_id = ? OR e.to_account_id = ?)) AS event_count, '
+ 			. '(SELECT COALESCE(SUM(CASE WHEN e.to_account_id = ? THEN e.amount_minor '
+@@ -305,6 +445,7 @@
+ 			$workspaceId,
+ 			$account['opening_effective_date'], $workspaceId,
+ 			$account['opening_effective_date'], $workspaceId,
++			$account['opening_effective_date'], $workspaceId,
+ 			$workspaceId, $account['opening_effective_date'], $accountId, $accountId,
+ 			$accountId, $accountId, $workspaceId, $account['opening_effective_date'], $accountId, $accountId,
+ 			$workspaceId, $account['opening_effective_date'], $accountId, $accountId, $workspaceId, $accountId,
+@@ -332,13 +473,17 @@
+ 		$pendingRows = (int)$row['pending_rows'];
+ 		$eventCount = (int)$row['event_count'];
+ 		$unmatchedEvents = (int)$row['unmatched_events'];
++		$outOfPeriodRows = (int)$row['out_of_period_rows'];
+ 		$calculated = (int)$account['opening_balance_minor'] + (int)$row['movement_minor'];
+ 		$statementBalance = (int)$row['closing_balance_minor'];
+ 		$balanceMatches = $calculated === $statementBalance;
+-		$status = $pendingRows === 0 && $unmatchedEvents === 0 && $balanceMatches ? 'reconciled' : 'partial';
++		$rowEventCountsMatch = $eligibleRows === $eventCount;
++		$status = $pendingRows === 0 && $outOfPeriodRows === 0 && $unmatchedEvents === 0 && $rowEventCountsMatch && $balanceMatches ? 'reconciled' : 'partial';
+ 		$reasons = [];
+ 		if ($pendingRows > 0) { $reasons[] = 'pending_statement_rows'; }
++		if ($outOfPeriodRows > 0) { $reasons[] = 'statement_rows_outside_coverage'; }
+ 		if ($unmatchedEvents > 0) { $reasons[] = 'unmatched_cash_events'; }
++		if (!$rowEventCountsMatch) { $reasons[] = 'statement_event_count_mismatch'; }
+ 		if (!$balanceMatches) { $reasons[] = 'closing_balance_mismatch'; }
+ 		if ($eligibleRows === 0 && $eventCount === 0 && !$balanceMatches) { $reasons[] = 'no_proven_movements'; }
+ 		return [
+@@ -347,6 +492,7 @@
+ 			'statementBalanceMinor' => $statementBalance, 'calculatedBalanceMinor' => $calculated, 'coverageFrom' => $openingDate,
+ 			'statementRowsThroughClose' => (int)$row['rows_in_scope'],
+ 			'eligibleStatementRows' => $eligibleRows, 'pendingStatementRows' => $pendingRows,
++			'outOfCoverageStatementRows' => $outOfPeriodRows,
+ 			'cashEventsInRange' => $eventCount, 'unmatchedCashEvents' => $unmatchedEvents,
+ 		];
+ 	}
+@@ -467,6 +613,186 @@
+ 		return ['reconciledCount' => $reconciled, 'replayed' => $replayed, 'rowPreviewHashes' => $confirmedHashes ?? $hashes];
+ 	}
+ 
++	/** @return array<string,mixed> */
++	private function buildConsecutiveStatementLinkPreview(int $workspaceId, string $userId, int $priorImportId, int $currentImportId): array
++	{
++		if ($priorImportId < 1 || $currentImportId < 1 || $priorImportId === $currentImportId
++			|| !$this->db->tableExists('bc_statement_chains')) {
++			throw new \InvalidArgumentException('Choose two distinct statement imports after the chain migration is installed.');
++		}
++		$prior = $this->loadImport($workspaceId, $priorImportId);
++		$current = $this->loadImport($workspaceId, $currentImportId);
++		$accountId = (int)$prior['account_id'];
++		if ($accountId < 1 || (int)$current['account_id'] !== $accountId
++			|| (string)$prior['currency_code'] !== (string)$current['currency_code']
++			|| (int)$prior['currency_decimals'] !== (int)$current['currency_decimals']) {
++			throw new \InvalidArgumentException('Statement chain imports must use the same account and currency.');
++		}
++		$account = $this->loadAccount($workspaceId, $userId, $accountId);
++		if ((string)$account['currency_code'] !== (string)$current['currency_code']
++			|| (int)$account['currency_decimals'] !== (int)$current['currency_decimals']) {
++			throw new \InvalidArgumentException('Statement currency no longer matches its treasury account.');
++		}
++		if ($prior['closing_date'] === null || $prior['closing_balance_minor'] === null
++			|| $current['closing_date'] === null || $current['closing_balance_minor'] === null) {
++			throw new \InvalidArgumentException('Both statements need a reviewed closing date and balance.');
++		}
++		$priorDate = (string)$prior['closing_date'];
++		$currentDate = (string)$current['closing_date'];
++		if ($priorDate < (string)$account['opening_effective_date'] || $priorDate >= $currentDate
++			|| $currentDate > $this->todayInWorkspace($account)) {
++			throw new \InvalidArgumentException('The current statement must close after the prior statement and not in the future.');
++		}
++		$existingCurrent = $this->chainForCurrentImport($workspaceId, $accountId, $currentImportId);
++		if ($existingCurrent !== null && (int)$existingCurrent['prior_import_id'] !== $priorImportId) {
++			throw new \InvalidArgumentException('This current statement already has a different reviewed predecessor.');
++		}
++		$existingSuccessor = $this->chainForPriorImport($workspaceId, $accountId, $priorImportId);
++		if ($existingSuccessor !== null && (int)$existingSuccessor['current_import_id'] !== $currentImportId) {
++			throw new \InvalidArgumentException('The selected prior statement already has a successor.');
++		}
++		$priorStatus = $this->reconciliationStatusForAccount($workspaceId, $userId, $accountId, $priorImportId);
++		if (($priorStatus['status'] ?? null) !== 'reconciled'
++			|| (string)($priorStatus['closingDate'] ?? '') !== $priorDate
++			|| (int)($priorStatus['statementBalanceMinor'] ?? PHP_INT_MIN) !== (int)$prior['closing_balance_minor']) {
++			throw new \InvalidArgumentException('The selected prior statement must currently be fully reconciled.');
++		}
++		$material = [
++			'workspaceId' => $workspaceId, 'accountId' => $accountId,
++			'currencyCode' => (string)$current['currency_code'], 'currencyDecimals' => (int)$current['currency_decimals'],
++			'prior' => ['importId' => $priorImportId, 'closingDate' => $priorDate, 'closingBalanceMinor' => (int)$prior['closing_balance_minor']],
++			'current' => ['importId' => $currentImportId, 'closingDate' => $currentDate, 'closingBalanceMinor' => (int)$current['closing_balance_minor']],
++			'coverage' => 'exclusive-prior-close-through-inclusive-current-close',
++		];
++		return $material + ['previewHash' => hash('sha256', json_encode($material, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE))];
++	}
++
++	/** @return array<string,mixed> */
++	private function consecutiveStatus(int $workspaceId, string $userId, int $accountId, int $currentImportId, array $chain, array $account): array
++	{
++		$priorId = (int)$chain['prior_import_id'];
++		$current = $this->loadImport($workspaceId, $currentImportId);
++		$prior = $this->loadImport($workspaceId, $priorId);
++		$priorDate = (string)$chain['prior_closing_date'];
++		$closingDate = (string)$chain['current_closing_date'];
++		$currency = (string)$chain['currency_code'];
++		$decimals = (int)$chain['currency_decimals'];
++		if ((int)$chain['account_id'] !== $accountId || (int)$prior['account_id'] !== $accountId || (int)$current['account_id'] !== $accountId
++			|| (string)$prior['currency_code'] !== $currency || (string)$current['currency_code'] !== $currency
++			|| (int)$prior['currency_decimals'] !== $decimals || (int)$current['currency_decimals'] !== $decimals
++			|| (string)$prior['closing_date'] !== $priorDate || (string)$current['closing_date'] !== $closingDate
++			|| (int)$prior['closing_balance_minor'] !== (int)$chain['prior_closing_balance_minor']
++			|| $priorDate >= $closingDate || $closingDate > $this->todayInWorkspace($account)) {
++			return ['status' => 'unknown', 'reason' => 'statement_chain_snapshot_changed', 'accountId' => $accountId, 'importId' => $currentImportId];
++		}
++		// Recheck the predecessor against current ledger state: treasury events may be recorded later with earlier dates.
++		$priorStatus = $this->reconciliationStatusForAccount($workspaceId, $userId, $accountId, $priorId);
++		if (($priorStatus['status'] ?? null) !== 'reconciled'
++			|| (string)($priorStatus['closingDate'] ?? '') !== $priorDate
++			|| (int)($priorStatus['statementBalanceMinor'] ?? PHP_INT_MIN) !== (int)$chain['prior_closing_balance_minor']) {
++			return ['status' => 'partial', 'reason' => 'prior_statement_not_reconciled', 'reasons' => ['prior_statement_not_reconciled'],
++				'accountId' => $accountId, 'importId' => $currentImportId, 'priorImportId' => $priorId,
++				'coverageFrom' => $priorDate, 'coverageFromExclusive' => true, 'closingDate' => $closingDate,
++				'openingBalanceMinor' => (int)$chain['prior_closing_balance_minor'],
++				'statementBalanceMinor' => (int)$current['closing_balance_minor'], 'currencyCode' => $currency];
++		}
++
++		$sql = 'SELECT '
++			. '(SELECT COUNT(*) FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = ?) AS total_rows, '
++			. '(SELECT COALESCE(SUM(CASE WHEN s.booked_on IS NOT NULL AND (s.booked_on <= ? OR s.booked_on > ?) THEN 1 ELSE 0 END), 0) '
++			. 'FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = ?) AS out_of_period_rows, '
++			. '(SELECT COALESCE(SUM(CASE WHEN s.parse_errors IS NULL AND s.duplicate_of_row IS NULL AND s.booked_on > ? AND s.booked_on <= ? THEN 1 ELSE 0 END), 0) '
++			. 'FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = ?) AS eligible_rows, '
++			. '(SELECT COALESCE(SUM(CASE WHEN s.booked_on IS NULL OR s.booked_on <= ? OR s.booked_on > ? OR s.parse_errors IS NOT NULL '
++			. 'OR s.duplicate_of_row IS NOT NULL OR s.reconciled_event_id IS NULL THEN 1 ELSE 0 END), 0) '
++			. 'FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = ?) AS pending_rows, '
++			. '(SELECT COUNT(e.id) FROM *PREFIX*bc_treasury_events e WHERE e.workspace_id = ? AND e.currency_code = ? AND e.currency_decimals = ? '
++			. 'AND e.event_date > ? AND e.event_date <= ? AND (e.from_account_id = ? OR e.to_account_id = ?)) AS event_count, '
++			. '(SELECT COALESCE(SUM(CASE WHEN e.to_account_id = ? THEN e.amount_minor WHEN e.from_account_id = ? THEN -e.amount_minor ELSE 0 END), 0) '
++			. 'FROM *PREFIX*bc_treasury_events e WHERE e.workspace_id = ? AND e.currency_code = ? AND e.currency_decimals = ? AND e.event_date > ? AND e.event_date <= ? '
++			. 'AND (e.from_account_id = ? OR e.to_account_id = ?)) AS movement_minor, '
++			. '(SELECT COUNT(e.id) FROM *PREFIX*bc_treasury_events e WHERE e.workspace_id = ? AND e.currency_code = ? AND e.currency_decimals = ? '
++			. 'AND e.event_date > ? AND e.event_date <= ? AND (e.from_account_id = ? OR e.to_account_id = ?) '
++			. 'AND NOT EXISTS (SELECT 1 FROM *PREFIX*bc_statement_rows m WHERE m.workspace_id = ? AND m.account_id = ? '
++			. 'AND m.import_id = ? AND m.reconciled_event_id = e.id)) AS unmatched_events';
++		$params = [
++			$workspaceId, $currentImportId,
++			$priorDate, $closingDate, $workspaceId, $currentImportId,
++			$priorDate, $closingDate, $workspaceId, $currentImportId,
++			$priorDate, $closingDate, $workspaceId, $currentImportId,
++			$workspaceId, $currency, $decimals, $priorDate, $closingDate, $accountId, $accountId,
++			$accountId, $accountId, $workspaceId, $currency, $decimals, $priorDate, $closingDate, $accountId, $accountId,
++			$workspaceId, $currency, $decimals, $priorDate, $closingDate, $accountId, $accountId, $workspaceId, $accountId, $currentImportId,
++		];
++		$result = $this->db->executeQuery($sql, $params);
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			return ['status' => 'unknown', 'reason' => 'statement_status_unavailable', 'accountId' => $accountId, 'importId' => $currentImportId];
++		}
++		$pending = (int)$row['pending_rows'];
++		$outOfPeriod = (int)$row['out_of_period_rows'];
++		$unmatched = (int)$row['unmatched_events'];
++		$calculated = (int)$chain['prior_closing_balance_minor'] + (int)$row['movement_minor'];
++		$statementBalance = (int)$current['closing_balance_minor'];
++		$balanceMatches = $calculated === $statementBalance;
++		$rowEventCountsMatch = (int)$row['eligible_rows'] === (int)$row['event_count'];
++		$reasons = [];
++		if ($pending > 0) { $reasons[] = 'pending_statement_rows'; }
++		if ($outOfPeriod > 0) { $reasons[] = 'statement_rows_outside_coverage'; }
++		if ($unmatched > 0) { $reasons[] = 'unmatched_cash_events'; }
++		if (!$rowEventCountsMatch) { $reasons[] = 'statement_event_count_mismatch'; }
++		if (!$balanceMatches) { $reasons[] = 'closing_balance_mismatch'; }
++		return [
++			'status' => $reasons === [] ? 'reconciled' : 'partial', 'reason' => $reasons[0] ?? null, 'reasons' => $reasons,
++			'accountId' => $accountId, 'importId' => $currentImportId, 'priorImportId' => $priorId,
++			'closingDate' => $closingDate, 'statementBalanceMinor' => $statementBalance, 'calculatedBalanceMinor' => $calculated,
++			'currencyCode' => $currency, 'currencyDecimals' => $decimals,
++			'coverageFrom' => $priorDate, 'coverageFromExclusive' => true, 'openingBalanceMinor' => (int)$chain['prior_closing_balance_minor'],
++			'statementRows' => (int)$row['total_rows'], 'eligibleStatementRows' => (int)$row['eligible_rows'],
++			'pendingStatementRows' => $pending, 'outOfCoverageStatementRows' => $outOfPeriod,
++			'cashEventsInRange' => (int)$row['event_count'], 'unmatchedCashEvents' => $unmatched,
++		];
++	}
++
++	private function latestDatedImportId(int $workspaceId, int $accountId): ?int
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id')->from('bc_statement_imports')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->isNotNull('closing_date'))
++			->andWhere($qb->expr()->isNotNull('closing_balance_minor'))
++			->orderBy('closing_date', 'DESC')->addOrderBy('id', 'DESC')->setMaxResults(1);
++		$value = $qb->executeQuery()->fetchOne();
++		return $value === false ? null : (int)$value;
++	}
++
++	private function chainForCurrentImport(int $workspaceId, ?int $accountId, int $currentImportId): ?array
++	{
++		if (!$this->db->tableExists('bc_statement_chains')) { return null; }
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_statement_chains')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('current_import_id', $qb->createNamedParameter($currentImportId, \PDO::PARAM_INT)));
++		if ($accountId !== null) {
++			$qb->andWhere($qb->expr()->eq('account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)));
++		}
++		$row = $qb->executeQuery()->fetch();
++		return $row === false ? null : $row;
++	}
++
++	private function chainForPriorImport(int $workspaceId, int $accountId, int $priorImportId): ?array
++	{
++		if (!$this->db->tableExists('bc_statement_chains')) { return null; }
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id', 'current_import_id')->from('bc_statement_chains')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('prior_import_id', $qb->createNamedParameter($priorImportId, \PDO::PARAM_INT)));
++		return $qb->executeQuery()->fetch() ?: null;
++	}
++
+ 	private const MAX_CONFIRM_ROWS = 100;
+ 
+ 	private function assertWriteAccess(int $workspaceId, string $userId): void

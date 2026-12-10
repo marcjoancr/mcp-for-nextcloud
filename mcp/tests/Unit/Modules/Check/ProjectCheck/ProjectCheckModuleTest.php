@@ -42,22 +42,35 @@ final class ProjectCheckModuleTest extends TestCase {
         [$module] = $this->fixture();
         $tool = 'projectcheck_create_own_time_entry';
         $plan = $module->preview($tool, ['projectId' => 17, 'date' => '2026-12-01', 'hours' => 2.5, 'description' => 'Review'], 'alice');
+        $teamMember = ['target' => ['projectId' => 17, 'projectName' => 'Build', 'memberUserId' => 'alice']];
         $this->assertEveryWriteToolHasAReadablePlan($module, [
+            'projectcheck_create_internal_project' => ['after' => ['name' => 'Internal operations', 'project_type' => 'internal']],
+            'projectcheck_update_commercial_price' => ['target' => ['id' => 17, 'name' => 'Build'], 'before' => ['status' => 'unknown'],
+                'after' => ['status' => 'agreed', 'type' => 'fixed', 'amount' => '920.00', 'currency' => 'EUR']],
+            'projectcheck_change_project_team_member' => $teamMember + ['after' => ['action' => 'change_role', 'role' => 'Manager']],
+            'projectcheck_append_member_hourly_rate' => $teamMember + ['after' => ['effectiveFrom' => '2026-07-01', 'hourlyRate' => '30.25']],
             $tool => $plan,
             'projectcheck_update_own_time_entry' => ['target' => ['timeEntryId' => 71], 'after' => ['date' => '2026-12-02', 'hours' => 3.25]],
             'projectcheck_create_project' => ['target' => ['customerId' => 7, 'customerName' => 'Acme'], 'after' => ['name' => 'Build', 'status' => 'Active']],
             'projectcheck_change_project_status' => ['target' => ['id' => 17, 'name' => 'Build'], 'before' => ['status' => 'Active'], 'after' => ['status' => 'Completed']],
             'projectcheck_create_customer' => ['after' => ['name' => 'Acme']],
+            'projectcheck_onboard_customer_project' => [
+                'target' => ['customer' => ['mode' => 'new', 'name' => 'New customer']],
+                'projectAfter' => ['name' => 'Build'],
+            ],
+            'projectcheck_update_project' => $module->preview('projectcheck_update_project', [
+                'projectId' => 17, 'name' => 'Updated delivery', 'customerId' => 7, 'priority' => 'High',
+            ], 'alice'),
             'projectcheck_update_project_budget' => ['target' => ['id' => 17, 'name' => 'Build'], 'before' => ['total_budget' => 0], 'after' => ['total_budget' => 1000]],
         ]);
     }
-    public function testTheModulePublishesFourAppQualifiedToolsAndDeniesReadsByDefault(): void {
+    public function testTheModulePublishesAppQualifiedToolsAndDeniesReadsByDefault(): void {
         [$module] = $this->fixture();
         $definitions = $module->definitions();
 
-        self::assertCount(11, $definitions);
-        self::assertSame(array_fill(0, 11, 'projectcheck'), array_column($definitions, 'module'));
-        self::assertSame(array_fill(0, 11, 'projectcheck'), array_column($definitions, 'app'));
+        self::assertCount(19, $definitions);
+        self::assertSame(array_fill(0, 19, 'projectcheck'), array_column($definitions, 'module'));
+        self::assertSame(array_fill(0, 19, 'projectcheck'), array_column($definitions, 'app'));
         self::assertContains('query', ProjectCheckToolCatalog::definition('projectcheck_search_projects')['inputSchema']['required']);
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'read'));
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'create'));
@@ -156,7 +169,13 @@ final class ProjectCheckModuleTest extends TestCase {
 
         $result = $module->call('projectcheck_read_project', ['projectId' => 17], 'alice')['structuredContent'];
 
-        self::assertSame(['id' => 17, 'name' => 'Delivery refresh', 'status' => 'Active', 'projectType' => 'client', 'priority' => 'Medium', 'startDate' => '2026-01-01', 'endDate' => '2026-12-31'], $result['project']);
+        self::assertSame('Delivery refresh', $result['project']['name']);
+        self::assertSame(['id' => 7, 'name' => 'Acme'], $result['project']['customer']);
+        self::assertSame('Browser-visible summary', $result['project']['description']);
+        self::assertSame('Browser-visible details', $result['project']['detailedDescription']);
+        self::assertSame('project', $result['project']['costRateMode']);
+        self::assertSame('2026-12-01T10:00:00+00:00', $result['project']['revision']);
+        self::assertSame('https://nextcloud.example/cloud/index.php/apps/projectcheck/projects/17', $result['project']['url']);
         self::assertSame([
             'total_budget' => 1000.0,
             'used_budget' => 250.0,
@@ -168,6 +187,19 @@ final class ProjectCheckModuleTest extends TestCase {
             'hours_estimated' => true,
             'capacity_basis' => 'project_rate',
         ], $result['budget']);
+    }
+
+    public function testReadProjectExplainsTerminalStatesAndRoleRestrictions(): void {
+        [$module, $native] = $this->fixture();
+
+        $read = static fn (): array => $module->call('projectcheck_read_project', ['projectId' => 17], 'alice')['structuredContent']['statusTransition'];
+        self::assertSame(['targets' => ['Paused', 'Completed'], 'restriction' => null], $read());
+
+        $native->projects->canChangeStatus = false;
+        self::assertSame(['targets' => [], 'restriction' => 'native_permission_required'], $read());
+
+        $native->projects->status = 'Completed';
+        self::assertSame(['targets' => [], 'restriction' => 'no_native_transition'], $read());
     }
 
     public function testCreateOwnTimeEntryIsConfirmedOnceAndReplayReturnsItsIdentity(): void {
@@ -266,7 +298,9 @@ final class ProjectCheckModuleTest extends TestCase {
         $session = $this->createStub(IUserSession::class);
         $session->method('getUser')->willReturn($sessionUser);
         $access = new ProjectCheckAccess($app, $users, $native, $session);
-        $reader = new ProjectCheckReader($access, $native);
+        $urls = $this->createStub(\OCP\IURLGenerator::class);
+        $urls->method('linkToRouteAbsolute')->with('projectcheck.project.show', ['id' => 17])->willReturn('https://nextcloud.example/cloud/index.php/apps/projectcheck/projects/17');
+        $reader = new ProjectCheckReader($access, $native, $urls);
 
         $database = new SqliteDatabase($this, [new Version002700Date20261107000000()]);
         $db = $database->connection();
@@ -313,10 +347,14 @@ final class ProjectCheckModuleTestServices {
             public bool $canAddTime = true;
             public bool $projectAllowsTracking = true;
             public bool $canViewTeam = true;
+            public bool $canChangeStatus = true;
+            public string $status = 'Active';
             public function __construct(private bool $accessible) {}
             public function canUserCreateCustomer(string $uid): bool { return $uid === 'alice'; }
             public function canUserCreateProject(string $uid): bool { return $uid === 'alice'; }
             public function canUserEditProject(string $uid, int $projectId): bool { return $this->canUserAccessProject($uid, $projectId); }
+            public function canUserChangeProjectStatus(string $uid, int $projectId): bool { return $this->canChangeStatus && $this->canUserAccessProject($uid, $projectId); }
+            public function getAllowedStatusTargets(string $status): array { return $status === 'Active' ? ['Paused', 'Completed'] : []; }
             public function canUserViewAllTimeEntries(string $uid): bool { return $uid === 'alice' && $this->canViewTeam; }
             public function canUserSettleProject(string $uid, int $projectId): bool { return $this->canViewTeam && $uid === 'alice' && $projectId === 17; }
             public function canUserAccessProject(string $uid, int $projectId): bool { return $this->accessible && $projectId === 17; }
@@ -327,6 +365,7 @@ final class ProjectCheckModuleTestServices {
                 }
                 $project = new ProjectCheckModuleProject();
                 $project->allowsTracking = $this->projectAllowsTracking;
+                $project->status = $this->status;
                 return $project;
             }
             public function searchProjects(string $query, ?string $userId = null, ?int $limit = null): array { return [new ProjectCheckModuleProject()]; }
@@ -402,7 +441,16 @@ final class ProjectCheckModuleProject {
     public bool $allowsTracking = true;
     public function getId(): int { return 17; }
     public function getName(): string { return 'Delivery refresh'; }
-    public function getStatus(): string { return 'Active'; }
+    public string $status = 'Active';
+    public function getStatus(): string { return $this->status; }
+    public function getCustomerId(): int { return 7; }
+    public function getCustomerName(): string { return 'Acme'; }
+    public function getShortDescription(): string { return 'Browser-visible summary'; }
+    public function getDetailedDescription(): string { return 'Browser-visible details'; }
+    public function getCategory(): string { return 'delivery'; }
+    public function getTags(): string { return 'fixture'; }
+    public function getTagsArray(): array { return ['fixture']; }
+    public function getUpdatedAt(): \DateTimeImmutable { return new \DateTimeImmutable('2026-12-01T10:00:00+00:00'); }
     public function getProjectType(): string { return 'client'; }
     public function getPriority(): string { return 'Medium'; }
     public function getStartDate(): \DateTimeImmutable { return new \DateTimeImmutable('2026-01-01'); }

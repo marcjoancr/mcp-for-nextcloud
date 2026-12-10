@@ -1,0 +1,1045 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index d235c66..7abea8d 100755
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -341,7 +341,7 @@ Vi forbedrer denne appen med bruk i praksis. Feilrapporter, friksjon og idéer h
+ - MySQL/MariaDB eller PostgreSQL
+ 	]]></description>
+ 
+-		<version>1.7.0.1</version>
++		<version>1.7.0.2</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>CustomerCheck</namespace>
+diff --git a/appinfo/routes.php b/appinfo/routes.php
+index a4b310b..f1232a6 100755
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -75,6 +75,8 @@ return [
+ 		['name' => 'company_api#timeline', 'url' => '/api/v1/companies/{id}/timeline', 'verb' => 'GET', 'requirements' => ['id' => '\d+']],
+ 		['name' => 'commercial_terms_api#show', 'url' => '/api/v1/companies/{companyId}/commercial-terms', 'verb' => 'GET', 'requirements' => ['companyId' => '\d+']],
+ 		['name' => 'commercial_terms_api#append', 'url' => '/api/v1/companies/{companyId}/commercial-terms', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+']],
++		['name' => 'commercial_proposal_api#index', 'url' => '/api/v1/companies/{companyId}/commercial-proposals', 'verb' => 'GET', 'requirements' => ['companyId' => '\d+']],
++		['name' => 'commercial_proposal_api#show', 'url' => '/api/v1/companies/{companyId}/commercial-proposals/{proposalId}', 'verb' => 'GET', 'requirements' => ['companyId' => '\d+', 'proposalId' => '\d+']],
+ 
+ 		// ── Command Center M5 (CUC-PLAN-CC §10.2) ────────────────────────
+ 		['name' => 'command_api#command', 'url' => '/api/v1/companies/{id}/command', 'verb' => 'GET', 'requirements' => ['id' => '\d+']],
+diff --git a/js/pages/company-proposals.js b/js/pages/company-proposals.js
+new file mode 100644
+index 0000000..85debd3
+--- /dev/null
++++ b/js/pages/company-proposals.js
+@@ -0,0 +1,147 @@
++(function () {
++  'use strict';
++  const Api = window.CustomerCheckApi;
++  const t = (message, values) => window.t
++    ? window.t('customercheck', message, values)
++    : message.replace(/\{(\w+)\}/g, (label, key) => values?.[key] ?? label);
++  // Commercial proposal history is loaded only for this company and remains separate from billing.
++  (function initCommercialProposals() {
++    const root = document.getElementById('crm-commercial-proposals');
++    if (!root || !Api) return;
++    const companyId = parseInt(root.getAttribute('data-company-id') || '0', 10);
++    const list = root.querySelector('[data-proposal-list]');
++    const status = root.querySelector('[data-proposal-status]');
++    const more = root.querySelector('[data-proposal-more]');
++    let nextBeforeId = null;
++    let busy = false;
++
++    function setStatus(message) { status.textContent = message || ''; }
++    function money(v) {
++      if (v.amountMinor === null || v.amountMinor === undefined) return t(v.priceStatus);
++      const digits = Number.isInteger(v.currencyDecimals) ? v.currencyDecimals : 2;
++      const amount = Number(v.amountMinor) / Math.pow(10, digits);
++      try {
++        return new Intl.NumberFormat(undefined, {
++          style: 'currency', currency: String(v.currencyCode || ''),
++          minimumFractionDigits: digits, maximumFractionDigits: digits,
++        }).format(amount);
++      } catch (_e) {
++        return amount.toFixed(digits) + ' ' + String(v.currencyCode || '');
++      }
++    }
++    function versionLabel(v) {
++      return t(v.priceStatus) + ' · ' + money(v) + ' · ' + t(v.pricingModel)
++        + (v.cadence ? ' · ' + t(v.cadence) : '');
++    }
++    function acceptanceLabel(v) {
++      const a = v && v.acceptance;
++      return a ? t('Accepted by {uid} on {date}', { uid: a.acceptedBy, date: a.acceptedAt }) : t('Not accepted');
++    }
++    function appendText(parent, tag, value, className) {
++      const el = document.createElement(tag);
++      if (className) el.className = className;
++      el.textContent = String(value == null ? '' : value);
++      parent.appendChild(el);
++      return el;
++    }
++    function renderHistory(host, proposal, data) {
++      const versions = [data.current].concat(Array.isArray(data.versions) ? data.versions : []).filter(Boolean);
++      versions.sort((a, b) => Number(b.revision) - Number(a.revision));
++      versions.forEach((v) => {
++        const row = document.createElement('li');
++        appendText(row, 'strong', t('Revision {revision}', { revision: v.revision }));
++        appendText(row, 'p', versionLabel(v));
++        appendText(row, 'p', acceptanceLabel(v), 'crm-muted');
++        if (Array.isArray(v.lines) && v.lines.length) {
++          const lines = document.createElement('ul');
++          v.lines.forEach((line) => appendText(lines, 'li', String(line.label || '') + ' · ' + (line.amountMinor == null ? t('Unknown amount') : money({ priceStatus: 'agreed', amountMinor: line.amountMinor, currencyCode: v.currencyCode, currencyDecimals: v.currencyDecimals })) + (line.optional ? ' · ' + t('Optional') : '')));
++          row.appendChild(lines);
++        }
++        if (v.startsOn || v.basisDate || v.validUntil) {
++          appendText(row, 'p', [v.startStatus, v.startsOn, v.basisDate, v.validUntil].filter(Boolean).join(' · '), 'crm-muted');
++        }
++        host.appendChild(row);
++      });
++      let button = host.querySelector('[data-history-more]');
++      if (data.hasMore) {
++        if (!button) {
++          button = document.createElement('button');
++          button.type = 'button';
++          button.className = 'crm-btn crm-btn--ghost crm-btn--sm';
++          button.setAttribute('data-history-more', '1');
++          button.textContent = t('Load older revisions');
++          host.appendChild(button);
++        }
++        button.onclick = async () => {
++          button.disabled = true;
++          try {
++            const path = '/companies/' + companyId + '/commercial-proposals/' + proposal.id
++              + '?limit=20&beforeRevision=' + encodeURIComponent(String(data.nextBeforeRevision));
++            const page = await Api.get(path);
++            button.remove();
++            const older = page.data || {};
++            renderHistory(host, proposal, { current: null, versions: older.versions || [], hasMore: older.hasMore, nextBeforeRevision: older.nextBeforeRevision });
++          } catch (e) {
++            button.disabled = false;
++            setStatus((e.payload && e.payload.message) || e.message || t('Could not load proposal revisions.'));
++          }
++        };
++      }
++    }
++    function renderProposal(item) {
++      const li = document.createElement('li');
++      li.className = 'crm-list__item';
++      const current = item.current || {};
++      appendText(li, 'strong', t('Proposal #{id} · revision {revision}', { id: item.id, revision: current.revision || item.currentRevision }));
++      appendText(li, 'p', versionLabel(current));
++      appendText(li, 'p', acceptanceLabel(current), 'crm-muted');
++      if (current.scope) appendText(li, 'p', current.scope);
++      const details = document.createElement('details');
++      const summary = document.createElement('summary');
++      summary.textContent = t('Revisions and acceptance');
++      details.appendChild(summary);
++      const history = document.createElement('ul');
++      history.className = 'crm-list';
++      details.appendChild(history);
++      let loaded = false;
++      details.addEventListener('toggle', async () => {
++        if (!details.open || loaded) return;
++        loaded = true;
++        try {
++          const page = await Api.get('/companies/' + companyId + '/commercial-proposals/' + item.id + '?limit=20');
++          history.replaceChildren();
++          renderHistory(history, item, page.data || {});
++        } catch (e) {
++          loaded = false;
++          setStatus((e.payload && e.payload.message) || e.message || t('Could not load proposal revisions.'));
++        }
++      });
++      li.appendChild(details);
++      list.appendChild(li);
++    }
++    async function load(beforeId) {
++      if (busy) return;
++      busy = true;
++      more.disabled = true;
++      setStatus(t('Loading commercial proposals…'));
++      try {
++        const query = ['limit=20'];
++        if (beforeId) query.push('beforeId=' + encodeURIComponent(String(beforeId)));
++        const response = await Api.get('/companies/' + companyId + '/commercial-proposals?' + query.join('&'));
++        const data = response.data || {};
++        const items = Array.isArray(data.items) ? data.items : [];
++        items.forEach(renderProposal);
++        nextBeforeId = data.hasMore ? data.nextBeforeId : null;
++        more.hidden = nextBeforeId === null;
++        setStatus(items.length === 0 && !list.children.length ? t('No commercial proposals recorded.') : '');
++      } catch (e) {
++        setStatus((e.payload && e.payload.message) || e.message || t('Could not load commercial proposals.'));
++      } finally {
++        busy = false;
++        more.disabled = false;
++      }
++    }
++    more.addEventListener('click', () => load(nextBeforeId));
++    load(null);
++  })();
++})();
+diff --git a/lib/Controller/CommercialProposalApiController.php b/lib/Controller/CommercialProposalApiController.php
+new file mode 100644
+index 0000000..00a689f
+--- /dev/null
++++ b/lib/Controller/CommercialProposalApiController.php
+@@ -0,0 +1,72 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\CustomerCheck\Controller;
++
++use OCA\CustomerCheck\Service\AccessControlService;
++use OCA\CustomerCheck\Service\CommercialProposalService;
++use OCA\CustomerCheck\Service\CompanyService;
++use OCA\CustomerCheck\Service\WorkspaceAccessService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IRequest;
++
++/** Company-scoped, read-only proposal API used by the CustomerCheck dossier. */
++class CommercialProposalApiController extends Controller
++{
++	use ApiControllerTrait;
++	use WorkspaceScopedTrait;
++
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private readonly AccessControlService $accessControl,
++		private readonly WorkspaceAccessService $workspaces,
++		private readonly CompanyService $companies,
++		private readonly CommercialProposalService $proposals,
++	) {
++		parent::__construct($appName, $request);
++	}
++
++	#[NoAdminRequired]
++	public function index(int $companyId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'read');
++			$beforeId = (int)$this->request->getParam('beforeId', 0);
++			$result = $this->proposals->listForCompany(
++				$companyId,
++				$ctx['uid'],
++				$beforeId > 0 ? $beforeId : null,
++				(int)$this->request->getParam('limit', 20),
++			);
++			return $this->ok($result);
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function show(int $companyId, int $proposalId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'read');
++			$result = $this->proposals->readForCompany(
++				$proposalId,
++				$ctx['uid'],
++				(int)$this->request->getParam('beforeRevision', 0) > 0
++					? (int)$this->request->getParam('beforeRevision')
++					: null,
++				(int)$this->request->getParam('limit', 20),
++			);
++			if ((int)$result['companyId'] !== $companyId) {
++				throw new \OCA\CustomerCheck\Exception\NotFoundException('Proposal not found.');
++			}
++			return $this->ok($result);
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++}
+diff --git a/lib/Migration/Version1024Date20261210120000.php b/lib/Migration/Version1024Date20261210120000.php
+new file mode 100644
+index 0000000..e87e802
+--- /dev/null
++++ b/lib/Migration/Version1024Date20261210120000.php
+@@ -0,0 +1,84 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\CustomerCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Append-only commercial proposal versions and explicit acceptance evidence. */
++class Version1024Date20261210120000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		/** @var ISchemaWrapper $schema */
++		$schema = $schemaClosure();
++
++		if (!$schema->hasTable('crm_cmp_prop')) {
++			$t = $schema->createTable('crm_cmp_prop');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('company_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('stable_key', Types::STRING, ['notnull' => true, 'length' => 96]);
++			$t->addColumn('create_hash', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('current_revision', Types::INTEGER, ['notnull' => true, 'default' => 0]);
++			$t->addColumn('created_by', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++			$t->addColumn('updated_at', Types::DATETIME, ['notnull' => true]);
++			$t->setPrimaryKey(['id']);
++			$t->addUniqueIndex(['workspace_id', 'company_id', 'stable_key'], 'crm_cp_key_uniq');
++			$t->addIndex(['company_id', 'id'], 'crm_cp_company_idx');
++			$t->addForeignKeyConstraint($schema->getTable('crm_company'), ['company_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cp_company_fk');
++			$t->addForeignKeyConstraint($schema->getTable('crm_workspace'), ['workspace_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cp_ws_fk');
++		}
++
++		if (!$schema->hasTable('crm_cmp_ver')) {
++			$t = $schema->createTable('crm_cmp_ver');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('proposal_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++			$t->addColumn('price_status', Types::STRING, ['notnull' => true, 'length' => 16]);
++			$t->addColumn('pricing_model', Types::STRING, ['notnull' => true, 'length' => 24]);
++			$t->addColumn('amount_minor', Types::BIGINT, ['notnull' => false]);
++			$t->addColumn('setup_amount_minor', Types::BIGINT, ['notnull' => false]);
++			$t->addColumn('currency_code', Types::STRING, ['notnull' => false, 'length' => 3]);
++			$t->addColumn('currency_decimals', Types::SMALLINT, ['notnull' => false]);
++			$t->addColumn('cadence', Types::STRING, ['notnull' => false, 'length' => 16]);
++			$t->addColumn('tax_treatment', Types::STRING, ['notnull' => true, 'length' => 20]);
++			$t->addColumn('basis_date', Types::DATE, ['notnull' => false]);
++			$t->addColumn('starts_on', Types::DATE, ['notnull' => false]);
++			$t->addColumn('start_status', Types::STRING, ['notnull' => true, 'length' => 16]);
++			$t->addColumn('valid_until', Types::DATE, ['notnull' => false]);
++			$t->addColumn('scope_text', Types::TEXT, ['notnull' => false]);
++			$t->addColumn('billing_responsible_uid', Types::STRING, ['notnull' => false, 'length' => 64]);
++			$t->addColumn('lines_json', Types::TEXT, ['notnull' => true]);
++			$t->addColumn('created_by', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++			$t->setPrimaryKey(['id']);
++			$t->addUniqueIndex(['proposal_id', 'revision'], 'crm_cv_rev_uniq');
++			$t->addIndex(['proposal_id', 'created_at'], 'crm_cv_prop_idx');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_prop'), ['proposal_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cv_prop_fk');
++		}
++
++		if (!$schema->hasTable('crm_cmp_acc')) {
++			$t = $schema->createTable('crm_cmp_acc');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('proposal_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('version_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++			$t->addColumn('accepted_by', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('accepted_at', Types::DATETIME, ['notnull' => true]);
++			$t->setPrimaryKey(['id']);
++			$t->addUniqueIndex(['proposal_id', 'version_id'], 'crm_ca_ver_uniq');
++			$t->addIndex(['proposal_id', 'revision'], 'crm_ca_prop_idx');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_prop'), ['proposal_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_ca_prop_fk');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_ver'), ['version_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_ca_ver_fk');
++		}
++
++		return $schema;
++	}
++}
+diff --git a/lib/Repair/SchemaTableCatalog.php b/lib/Repair/SchemaTableCatalog.php
+index 6f833c4..abad508 100644
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -28,10 +28,13 @@ final class SchemaTableCatalog
+ 		'crm_agreement',
+ 		'crm_cl_tmpl',
+ 		'crm_cl_tmpl_item',
++		'crm_cmp_acc',
++		'crm_cmp_prop',
++		'crm_cmp_ver',
+ 		'crm_commit',
+ 		'crm_company',
+-		'crm_comterms',
+ 		'crm_comterm_rev',
++		'crm_comterms',
+ 		'crm_cust_prm',
+ 		'crm_deal',
+ 		'crm_deal_cl_file',
+diff --git a/lib/Repair/UninstallDropTables.php b/lib/Repair/UninstallDropTables.php
+index 9cea97a..0bf7f6e 100755
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -52,10 +52,13 @@ final class UninstallDropTables implements IRepairStep
+ 		'crm_agreement',
+ 		'crm_cl_tmpl',
+ 		'crm_cl_tmpl_item',
++		'crm_cmp_acc',
++		'crm_cmp_prop',
++		'crm_cmp_ver',
+ 		'crm_commit',
+ 		'crm_company',
+-		'crm_comterms',
+ 		'crm_comterm_rev',
++		'crm_comterms',
+ 		'crm_cust_prm',
+ 		'crm_deal',
+ 		'crm_deal_cl_file',
+diff --git a/lib/Service/CommercialProposalService.php b/lib/Service/CommercialProposalService.php
+new file mode 100644
+index 0000000..328f70e
+--- /dev/null
++++ b/lib/Service/CommercialProposalService.php
+@@ -0,0 +1,621 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\CustomerCheck\Service;
++
++use OCA\CustomerCheck\Constants;
++use OCA\CustomerCheck\Exception\ConflictException;
++use OCA\CustomerCheck\Exception\NotFoundException;
++use OCA\CustomerCheck\Exception\ValidationException;
++use OCA\CustomerCheck\Support\DbTransaction;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IUserManager;
++
++/**
++ * Versioned commercial proposals, separate from license agreements and billing.
++ * Version rows and acceptance evidence are append-only; only the proposal's
++ * current-revision pointer changes.
++ */
++class CommercialProposalService
++{
++	private const MAX_MINOR = 9999999999999;
++	private const MAX_LINES = 100;
++
++	public function __construct(
++		private readonly AccessControlService $access,
++		private readonly CompanyService $companies,
++		private readonly WorkspaceAccessService $workspaces,
++		private readonly IUserManager $users,
++		private readonly IDBConnection $db,
++		private readonly ITimeFactory $timeFactory,
++		private readonly \OCP\IL10N $l10n,
++	) {
++	}
++
++	/**
++	 * Create revision 1. Reusing the scoped stable key replays only the exact
++	 * normalized initial intent; a changed payload conflicts.
++	 * @return array<string,mixed>
++	 */
++	public function createForCompany(int $companyId, string $stableKey, array $terms, string $actorUid): array
++	{
++		$company = $this->companies->get($companyId);
++		$workspaceId = (int)($company->getWorkspaceId() ?? 0);
++		$this->assertAccess($actorUid, $companyId, $workspaceId, 'write');
++		if ($company->isArchived()) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies cannot receive new proposals.');
++		}
++		$key = trim($stableKey);
++		if ($key === '' || strlen($key) > 96) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'stableKey', 'Stable proposal key must contain 1 to 96 bytes.');
++		}
++		$now = $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++		$owns = DbTransaction::begin($this->db);
++		try {
++			$this->companies->lockRow($companyId);
++			$company = $this->companies->get($companyId);
++			$this->assertAccess($actorUid, $companyId, $workspaceId, 'write');
++			if ($company->isArchived()) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies cannot receive new proposals.');
++			}
++			$normalized = $this->normalizeTerms($terms, $workspaceId);
++			$hash = hash('sha256', json_encode($normalized, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++			$existing = $this->findByStableKey($workspaceId, $companyId, $key);
++			if ($existing !== null) {
++				if (!hash_equals((string)$existing['create_hash'], $hash)) {
++					throw new ConflictException('This stable proposal key was already used for different initial terms.');
++				}
++				$proposalId = (int)$existing['id'];
++				$result = $this->readAuthorized($proposalId, $actorUid, 'read');
++				DbTransaction::commit($this->db, $owns);
++				return $result;
++			}
++
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('crm_cmp_prop')->values([
++				'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++				'company_id' => $qb->createNamedParameter($companyId, IQueryBuilder::PARAM_INT),
++				'stable_key' => $qb->createNamedParameter($key),
++				'create_hash' => $qb->createNamedParameter($hash),
++				'current_revision' => $qb->createNamedParameter(0, IQueryBuilder::PARAM_INT),
++				'created_by' => $qb->createNamedParameter($actorUid),
++				'created_at' => $qb->createNamedParameter($now),
++				'updated_at' => $qb->createNamedParameter($now),
++			])->executeStatement();
++			$proposalId = (int)$this->db->lastInsertId('crm_cmp_prop');
++			if ($proposalId < 1) {
++				throw new \RuntimeException('CustomerCheck did not return a proposal identity.');
++			}
++			$this->insertVersion($proposalId, 1, $normalized, $actorUid, $now);
++			$update = $this->db->getQueryBuilder();
++			$update->update('crm_cmp_prop')
++				->set('current_revision', $update->createNamedParameter(1, IQueryBuilder::PARAM_INT))
++				->where($update->expr()->eq('id', $update->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)))
++				->executeStatement();
++			$result = $this->readAuthorized($proposalId, $actorUid, 'read');
++			DbTransaction::commit($this->db, $owns);
++			return $result;
++		} catch (\Throwable $e) {
++			DbTransaction::rollBack($this->db, $owns);
++			throw $e;
++		}
++	}
++
++	/** Validate and normalize a proposed version under the same company write gate. */
++	public function previewForCompany(int $companyId, array $terms, string $actorUid): array
++	{
++		$company = $this->companies->get($companyId);
++		$workspaceId = (int)($company->getWorkspaceId() ?? 0);
++		$this->assertAccess($actorUid, $companyId, $workspaceId, 'write');
++		if ($company->isArchived()) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++		}
++		return $this->normalizeTerms($terms, $workspaceId);
++	}
++
++	/** Append a new immutable version if the reviewed current revision is fresh. */
++	public function appendVersion(int $proposalId, int $expectedRevision, array $terms, string $actorUid): array
++	{
++		$header = $this->header($proposalId);
++		$company = $this->companies->get((int)$header['company_id']);
++		$workspaceId = (int)$header['workspace_id'];
++		$this->assertAccess($actorUid, (int)$header['company_id'], $workspaceId, 'write');
++		if ($company->isArchived()) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++		}
++		$owns = DbTransaction::begin($this->db);
++		try {
++			$this->companies->lockRow((int)$header['company_id']);
++			$company = $this->companies->get((int)$header['company_id']);
++			$this->assertAccess($actorUid, (int)$header['company_id'], $workspaceId, 'write');
++			if ($company->isArchived()) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++			}
++			$normalized = $this->normalizeTerms($terms, $workspaceId);
++			$locked = $this->lockHeader($proposalId);
++			if ((int)$locked['current_revision'] !== $expectedRevision) {
++				throw new ConflictException('The proposal changed; reload it before adding a version.');
++			}
++			$revision = $expectedRevision + 1;
++			$now = $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++			$this->insertVersion($proposalId, $revision, $normalized, $actorUid, $now);
++			$update = $this->db->getQueryBuilder();
++			$update->update('crm_cmp_prop')
++				->set('current_revision', $update->createNamedParameter($revision, IQueryBuilder::PARAM_INT))
++				->set('updated_at', $update->createNamedParameter($now))
++				->where($update->expr()->eq('id', $update->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)))
++				->executeStatement();
++			$result = $this->readAuthorized($proposalId, $actorUid, 'read');
++			DbTransaction::commit($this->db, $owns);
++			return $result;
++		} catch (\Throwable $e) {
++			DbTransaction::rollBack($this->db, $owns);
++			throw $e;
++		}
++	}
++
++	/** Record explicit acceptance of one exact revision; never accepts a successor. */
++	public function acceptVersion(int $proposalId, int $revision, string $actorUid): array
++	{
++		$header = $this->header($proposalId);
++		$company = $this->companies->get((int)$header['company_id']);
++		$this->assertAccess($actorUid, (int)$header['company_id'], (int)$header['workspace_id'], 'write');
++		if ($company->isArchived()) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++		}
++		$owns = DbTransaction::begin($this->db);
++		try {
++			$this->companies->lockRow((int)$header['company_id']);
++			$company = $this->companies->get((int)$header['company_id']);
++			$this->assertAccess($actorUid, (int)$header['company_id'], (int)$header['workspace_id'], 'write');
++			if ($company->isArchived()) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++			}
++			$this->lockHeader($proposalId);
++			$version = $this->version($proposalId, $revision);
++			if (!in_array($version['price_status'], ['agreed', 'free'], true)) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'priceStatus', 'Only an agreed or free version can be accepted.');
++			}
++			$existing = $this->acceptance($proposalId, (int)$version['id']);
++			if ($existing !== null) {
++				if ((string)$existing['accepted_by'] !== $actorUid) {
++					throw new ConflictException('This proposal version was already accepted by another actor.');
++				}
++				$result = $this->readAuthorized($proposalId, $actorUid, 'read');
++				$result['accepted'] = $this->shapeAcceptance($existing);
++				DbTransaction::commit($this->db, $owns);
++				return $result;
++			}
++			$now = $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('crm_cmp_acc')->values([
++				'proposal_id' => $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT),
++				'version_id' => $qb->createNamedParameter((int)$version['id'], IQueryBuilder::PARAM_INT),
++				'revision' => $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT),
++				'accepted_by' => $qb->createNamedParameter($actorUid),
++				'accepted_at' => $qb->createNamedParameter($now),
++			])->executeStatement();
++			$accepted = $this->acceptance($proposalId, (int)$version['id']);
++			if ($accepted === null) {
++				throw new \RuntimeException('CustomerCheck did not return the proposal acceptance record.');
++			}
++			$result = $this->readAuthorized($proposalId, $actorUid, 'read');
++			$result['accepted'] = $this->shapeAcceptance($accepted);
++			DbTransaction::commit($this->db, $owns);
++			return $result;
++		} catch (\Throwable $e) {
++			DbTransaction::rollBack($this->db, $owns);
++			throw $e;
++		}
++	}
++
++	/** Read current terms plus a stable page of prior revisions. */
++	public function readForCompany(int $proposalId, string $actorUid, ?int $beforeRevision = null, int $limit = 50): array
++	{
++		return $this->readAuthorized($proposalId, $actorUid, 'read', $beforeRevision, $limit);
++	}
++
++	/** Fetch one exact revision without requiring it to occur on a history page. */
++	public function readRevisionForCompany(int $proposalId, int $revision, string $actorUid): array
++	{
++		$header = $this->header($proposalId);
++		$this->assertAccess($actorUid, (int)$header['company_id'], (int)$header['workspace_id'], 'read');
++		$version = $this->withAcceptance($this->shapeVersion($this->version($proposalId, $revision)), $proposalId);
++		return [
++			'proposalId' => (int)$header['id'],
++			'workspaceId' => (int)$header['workspace_id'],
++			'companyId' => (int)$header['company_id'],
++			'currentRevision' => (int)$header['current_revision'],
++			'version' => $version,
++		];
++	}
++
++	/** Bounded newest-first company dossier listing with a stable ID cursor. */
++	public function listForCompany(int $companyId, string $actorUid, ?int $beforeId = null, int $limit = 20): array
++	{
++		$company = $this->companies->get($companyId);
++		$workspaceId = (int)($company->getWorkspaceId() ?? 0);
++		$this->assertAccess($actorUid, $companyId, $workspaceId, 'read');
++		$limit = max(1, min(100, $limit));
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id')->from('crm_cmp_prop')
++			->where($qb->expr()->eq('company_id', $qb->createNamedParameter($companyId, IQueryBuilder::PARAM_INT)))
++			->orderBy('id', 'DESC');
++		if ($beforeId !== null && $beforeId > 0) {
++			$qb->andWhere($qb->expr()->lt('id', $qb->createNamedParameter($beforeId, IQueryBuilder::PARAM_INT)));
++		}
++		$qb->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$ids = [];
++		while (($row = $result->fetch()) !== false) {
++			$ids[] = (int)$row['id'];
++		}
++		$result->closeCursor();
++		$hasMore = count($ids) > $limit;
++		if ($hasMore) {
++			array_pop($ids);
++		}
++		$items = [];
++		foreach ($ids as $id) {
++			$proposal = $this->readAuthorized($id, $actorUid, 'read', null, 1);
++			$items[] = array_intersect_key($proposal, array_fill_keys([
++				'id', 'companyId', 'stableKey', 'currentRevision', 'createdAt', 'updatedAt', 'current',
++			], true));
++		}
++		return [
++			'items' => $items,
++			'limit' => $limit,
++			'beforeId' => $beforeId,
++			'hasMore' => $hasMore,
++			'nextBeforeId' => $hasMore && $items !== [] ? (int)$items[array_key_last($items)]['id'] : null,
++		];
++	}
++
++	private function readAuthorized(int $proposalId, string $actorUid, string $capability, ?int $beforeRevision = null, int $limit = 50): array
++	{
++		$header = $this->header($proposalId);
++		$this->assertAccess($actorUid, (int)$header['company_id'], (int)$header['workspace_id'], $capability);
++		$limit = max(1, min(100, $limit));
++		$currentRevision = (int)$header['current_revision'];
++		$cursor = $beforeRevision === null ? $currentRevision : min($currentRevision, max(1, $beforeRevision));
++		$current = $this->withAcceptance($this->shapeVersion($this->version($proposalId, $currentRevision)), $proposalId);
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_ver')
++			->where($qb->expr()->eq('proposal_id', $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->lt('revision', $qb->createNamedParameter($cursor, IQueryBuilder::PARAM_INT)))
++			->orderBy('revision', 'DESC')
++			->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$versions = [];
++		while (($row = $result->fetch()) !== false) {
++			$versions[] = $this->withAcceptance($this->shapeVersion($row), $proposalId);
++		}
++		$result->closeCursor();
++		$hasMore = count($versions) > $limit;
++		if ($hasMore) {
++			array_pop($versions);
++		}
++		return [
++			'id' => (int)$header['id'],
++			'workspaceId' => (int)$header['workspace_id'],
++			'companyId' => (int)$header['company_id'],
++			'stableKey' => (string)$header['stable_key'],
++			'currentRevision' => (int)$header['current_revision'],
++			'createdBy' => (string)$header['created_by'],
++			'createdAt' => (string)$header['created_at'],
++			'updatedAt' => (string)$header['updated_at'],
++			'current' => $current,
++			'versions' => $versions,
++			'hasMore' => $hasMore,
++			'nextBeforeRevision' => $hasMore && $versions !== [] ? (int)$versions[array_key_last($versions)]['revision'] : null,
++			'limit' => $limit,
++		];
++	}
++
++	private function assertAccess(string $actorUid, int $companyId, int $workspaceId, string $capability): void
++	{
++		$user = $this->users->get($actorUid);
++		if ($user === null || !$user->isEnabled() || !$this->access->canUseApp($actorUid)) {
++			throw new \OCA\CustomerCheck\Exception\AppAccessDeniedException();
++		}
++		$this->workspaces->assertUserCanAccessCompany($actorUid, $workspaceId, $capability);
++		$company = $this->companies->get($companyId);
++		$this->workspaces->assertCompanyInWorkspace((int)($company->getWorkspaceId() ?? 0), $workspaceId);
++	}
++
++	private function normalizeTerms(array $input, int $workspaceId): array
++	{
++		$priceStatus = (string)($input['priceStatus'] ?? '');
++		$pricingModel = (string)($input['pricingModel'] ?? '');
++		if (!in_array($priceStatus, ['pending', 'estimated', 'agreed', 'free'], true)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'priceStatus', 'Choose pending, estimated, agreed, or free.');
++		}
++		if (!in_array($pricingModel, ['fixed', 'recurring', 'time_materials'], true)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'pricingModel', 'Choose fixed, recurring, or time/materials.');
++		}
++		$amount = $this->minor($input['amountMinor'] ?? null, 'amountMinor');
++		$setup = $this->minor($input['setupAmountMinor'] ?? null, 'setupAmountMinor');
++		if ($priceStatus === 'pending' && $amount !== null) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'amountMinor', 'Pending price must remain unknown (null).');
++		}
++		if ($priceStatus === 'free' && $amount !== 0) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'amountMinor', 'Free price must be represented by an explicit zero amount.');
++		}
++		$currency = $input['currencyCode'] ?? null;
++		if ($currency !== null) {
++			$currency = strtoupper(trim((string)$currency));
++			if (!preg_match('/^[A-Z]{3}$/D', $currency)) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'currencyCode', 'Currency code must be a three-letter ISO code.');
++			}
++		}
++		$currencyDecimals = $input['currencyDecimals'] ?? null;
++		if ($currencyDecimals !== null && (!is_int($currencyDecimals) || $currencyDecimals < 0 || $currencyDecimals > 4)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'currencyDecimals', 'Currency precision must be an integer from 0 to 4.');
++		}
++		if (($currency === null) !== ($currencyDecimals === null)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'currencyDecimals', 'Currency code and its minor-unit precision must be supplied together.');
++		}
++		if (($amount !== null || $setup !== null) && $currency === null) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'currencyCode', 'An amount requires an explicit currency code.');
++		}
++		$cadence = $input['cadence'] ?? null;
++		if ($pricingModel === 'recurring') {
++			if (!in_array($cadence, ['monthly', 'annual'], true)) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'cadence', 'Recurring pricing requires monthly or annual cadence.');
++			}
++		} else {
++			if ($cadence !== null && $cadence !== '') {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'cadence', 'Cadence is only valid for recurring pricing.');
++			}
++			$cadence = null;
++		}
++		$tax = (string)($input['taxTreatment'] ?? 'unknown');
++		if (!in_array($tax, ['unknown', 'included', 'excluded', 'not_applicable'], true)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'taxTreatment', 'Unsupported tax treatment.');
++		}
++		$startStatus = (string)($input['startStatus'] ?? 'unknown');
++		if (!in_array($startStatus, ['unknown', 'provisional', 'confirmed'], true)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'startStatus', 'Choose unknown, provisional, or confirmed.');
++		}
++		$startsOn = $this->date($input['startsOn'] ?? null, 'startsOn');
++		if (($startStatus === 'unknown' && $startsOn !== null) || ($startStatus === 'confirmed' && $startsOn === null)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'startsOn', 'Unknown start has no date; confirmed start requires a date.');
++		}
++		$basisDate = $this->date($input['basisDate'] ?? null, 'basisDate');
++		$validUntil = $this->date($input['validUntil'] ?? null, 'validUntil');
++		if ($basisDate !== null && $validUntil !== null && $validUntil < $basisDate) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'validUntil', 'Validity end cannot be before its basis date.');
++		}
++		$scope = $input['scope'] ?? null;
++		if ($scope !== null && (!is_string($scope) || mb_strlen($scope) > 5000)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'scope', 'Scope must be at most 5000 characters.');
++		}
++		$responsible = $input['billingResponsibleUid'] ?? null;
++		if ($responsible !== null) {
++			$responsible = trim((string)$responsible);
++			$user = $this->users->get($responsible);
++			if ($user === null || !$user->isEnabled()) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'billingResponsibleUid', 'Billing responsible must be an enabled member of the workspace.');
++			}
++			try {
++				$this->workspaces->resolveForUser($responsible, $workspaceId, false);
++			} catch (\OCA\CustomerCheck\Exception\AppAccessDeniedException|\OCA\CustomerCheck\Exception\NotFoundException) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'billingResponsibleUid', 'Billing responsible must be an enabled member of the workspace.');
++			}
++		}
++		$lines = $input['lines'] ?? [];
++		if (!is_array($lines) || !array_is_list($lines) || count($lines) > self::MAX_LINES) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'lines', 'Lines must be an array of at most 100 entries.');
++		}
++		$normalizedLines = [];
++		foreach ($lines as $index => $line) {
++			if (!is_array($line)) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'lines', 'Each line must be an object.');
++			}
++			$label = trim((string)($line['label'] ?? ''));
++			$kind = (string)($line['kind'] ?? 'extra');
++			$lineAmount = $this->minor($line['amountMinor'] ?? null, 'lines.' . $index . '.amountMinor');
++			$optional = $line['optional'] ?? false;
++			if ($label === '' || mb_strlen($label) > 200 || !in_array($kind, ['base', 'setup', 'extra'], true) || !is_bool($optional)) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'lines', 'Line label, kind, or optional flag is invalid.');
++			}
++			if ($lineAmount !== null && $currency === null) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'currencyCode', 'A priced line requires an explicit currency code.');
++			}
++			$normalizedLines[] = ['label' => $label, 'kind' => $kind, 'optional' => $optional, 'amountMinor' => $lineAmount];
++		}
++		if ($priceStatus === 'agreed' && $amount === null) {
++			$hasAgreedRateLine = $pricingModel === 'time_materials'
++				&& array_filter($normalizedLines, static fn (array $line): bool => $line['amountMinor'] !== null) !== [];
++			if (!$hasAgreedRateLine) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'amountMinor', 'Agreed fixed or recurring price requires an exact amount; time/materials must include an exact rate line.');
++			}
++		}
++
++		return [
++			'priceStatus' => $priceStatus,
++			'pricingModel' => $pricingModel,
++			'amountMinor' => $amount,
++			'setupAmountMinor' => $setup,
++			'currencyCode' => $currency,
++			'currencyDecimals' => $currencyDecimals,
++			'cadence' => $cadence,
++			'taxTreatment' => $tax,
++			'basisDate' => $basisDate,
++			'startsOn' => $startsOn,
++			'startStatus' => $startStatus,
++			'validUntil' => $validUntil,
++			'scope' => $scope,
++			'billingResponsibleUid' => $responsible,
++			'lines' => $normalizedLines,
++		];
++	}
++
++	private function minor(mixed $value, string $field): ?int
++	{
++		if ($value === null) {
++			return null;
++		}
++		if (!is_int($value) || $value < 0 || $value > self::MAX_MINOR) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, $field, 'Amount must be a non-negative integer in minor currency units.');
++		}
++		return $value;
++	}
++
++	private function date(mixed $value, string $field): ?string
++	{
++		if ($value === null || $value === '') {
++			return null;
++		}
++		if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value)) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, $field, 'Date must use YYYY-MM-DD.');
++		}
++		$date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
++		if ($date === false || $date->format('Y-m-d') !== $value) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, $field, 'Date is not a valid calendar date.');
++		}
++		return $value;
++	}
++
++	private function insertVersion(int $proposalId, int $revision, array $terms, string $actorUid, string $now): int
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('crm_cmp_ver')->values([
++			'proposal_id' => $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT),
++			'revision' => $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT),
++			'price_status' => $qb->createNamedParameter($terms['priceStatus']),
++			'pricing_model' => $qb->createNamedParameter($terms['pricingModel']),
++			'amount_minor' => $qb->createNamedParameter($terms['amountMinor'], $terms['amountMinor'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT),
++			'setup_amount_minor' => $qb->createNamedParameter($terms['setupAmountMinor'], $terms['setupAmountMinor'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT),
++			'currency_code' => $qb->createNamedParameter($terms['currencyCode'], $terms['currencyCode'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'currency_decimals' => $qb->createNamedParameter($terms['currencyDecimals'], $terms['currencyDecimals'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT),
++			'cadence' => $qb->createNamedParameter($terms['cadence'], $terms['cadence'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'tax_treatment' => $qb->createNamedParameter($terms['taxTreatment']),
++			'basis_date' => $qb->createNamedParameter($terms['basisDate'], $terms['basisDate'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'starts_on' => $qb->createNamedParameter($terms['startsOn'], $terms['startsOn'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'start_status' => $qb->createNamedParameter($terms['startStatus']),
++			'valid_until' => $qb->createNamedParameter($terms['validUntil'], $terms['validUntil'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'scope_text' => $qb->createNamedParameter($terms['scope'], $terms['scope'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'billing_responsible_uid' => $qb->createNamedParameter($terms['billingResponsibleUid'], $terms['billingResponsibleUid'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++			'lines_json' => $qb->createNamedParameter(json_encode($terms['lines'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)),
++			'created_by' => $qb->createNamedParameter($actorUid),
++			'created_at' => $qb->createNamedParameter($now),
++		])->executeStatement();
++		return (int)$this->db->lastInsertId('crm_cmp_ver');
++	}
++
++	private function findByStableKey(int $workspaceId, int $companyId, string $stableKey): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_prop')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('company_id', $qb->createNamedParameter($companyId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('stable_key', $qb->createNamedParameter($stableKey)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return $row === false ? null : $row;
++	}
++
++	private function header(int $proposalId): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_prop')->where($qb->expr()->eq('id', $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			throw new NotFoundException($this->l10n->t('Proposal not found.'));
++		}
++		return $row;
++	}
++
++	private function lockHeader(int $proposalId): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_prop')
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)))
++			->forUpdate();
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			throw new NotFoundException($this->l10n->t('Proposal not found.'));
++		}
++		return $row;
++	}
++
++	private function version(int $proposalId, int $revision): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_ver')
++			->where($qb->expr()->eq('proposal_id', $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('revision', $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			throw new NotFoundException($this->l10n->t('Proposal version not found.'));
++		}
++		return $row;
++	}
++
++	private function acceptance(int $proposalId, int $versionId): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_acc')
++			->where($qb->expr()->eq('proposal_id', $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('version_id', $qb->createNamedParameter($versionId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return $row === false ? null : $row;
++	}
++
++	private function withAcceptance(array $version, int $proposalId): array
++	{
++		$accepted = $this->acceptance($proposalId, (int)$version['id']);
++		$version['acceptance'] = $accepted === null ? null : $this->shapeAcceptance($accepted);
++		return $version;
++	}
++
++	private function shapeAcceptance(array $row): array
++	{
++		return [
++			'id' => (int)$row['id'],
++			'versionId' => (int)$row['version_id'],
++			'revision' => (int)$row['revision'],
++			'acceptedBy' => (string)$row['accepted_by'],
++			'acceptedAt' => (string)$row['accepted_at'],
++		];
++	}
++
++	private function shapeVersion(array $row): array
++	{
++		$lines = json_decode((string)$row['lines_json'], true);
++		return [
++			'id' => (int)$row['id'],
++			'revision' => (int)$row['revision'],
++			'priceStatus' => (string)$row['price_status'],
++			'pricingModel' => (string)$row['pricing_model'],
++			'amountMinor' => $row['amount_minor'] === null ? null : (int)$row['amount_minor'],
++			'setupAmountMinor' => $row['setup_amount_minor'] === null ? null : (int)$row['setup_amount_minor'],
++			'currencyCode' => $row['currency_code'] === null ? null : (string)$row['currency_code'],
++			'currencyDecimals' => $row['currency_decimals'] === null ? null : (int)$row['currency_decimals'],
++			'cadence' => $row['cadence'] === null ? null : (string)$row['cadence'],
++			'taxTreatment' => (string)$row['tax_treatment'],
++			'basisDate' => $row['basis_date'] === null ? null : (string)$row['basis_date'],
++			'startsOn' => $row['starts_on'] === null ? null : (string)$row['starts_on'],
++			'startStatus' => (string)$row['start_status'],
++			'validUntil' => $row['valid_until'] === null ? null : (string)$row['valid_until'],
++			'scope' => $row['scope_text'] === null ? null : (string)$row['scope_text'],
++			'billingResponsibleUid' => $row['billing_responsible_uid'] === null ? null : (string)$row['billing_responsible_uid'],
++			'lines' => is_array($lines) ? $lines : [],
++			'createdBy' => (string)$row['created_by'],
++			'createdAt' => (string)$row['created_at'],
++		];
++	}
++}
+diff --git a/templates/company-detail.php b/templates/company-detail.php
+index 0cc0177..17c3037 100755
+--- a/templates/company-detail.php
++++ b/templates/company-detail.php
+@@ -10,6 +10,7 @@ $company = $_['company'];
+ $mail = $_['mail'] ?? ['mode' => 'manual_only', 'note' => '', 'related' => [], 'deepLinks' => [], 'touches' => []];
+ /** @var \OCA\CustomerCheck\Service\DisplayLabelService|null $labels */
+ $labels = $_['labels'] ?? null;
++\OCP\Util::addScript('customercheck', 'pages/company-proposals');
+ include __DIR__ . '/common/page-start.php';
+ ?>
+ <?php
+@@ -748,6 +749,20 @@ $linkedBundleCollapsed = !$ticketsHasData && !$invoicesHasData && !$projectsHasD
+ 	</div>
+ </section>
+ 
++<section class="crm-card" id="crm-commercial-proposals" aria-labelledby="crm-commercial-proposals-title" data-company-id="<?php p((int)$company->getId()); ?>">
++	<header class="crm-card__header">
++		<div class="crm-card__header-text">
++			<h2 id="crm-commercial-proposals-title" class="crm-card__title"><?php p($l->t('Commercial proposals')); ?></h2>
++			<p class="crm-card__lead"><?php p($l->t('Price intent and accepted versions. This does not show invoiced or collected amounts.')); ?></p>
++		</div>
++	</header>
++	<div class="crm-card__body">
++		<p data-proposal-status role="status" aria-live="polite"><?php p($l->t('Loading commercial proposals…')); ?></p>
++		<ul data-proposal-list class="crm-list" aria-labelledby="crm-commercial-proposals-title"></ul>
++		<button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" data-proposal-more hidden><?php p($l->t('Load more')); ?></button>
++	</div>
++</section>
++
+ <section class="crm-card" id="crm-contracts" aria-labelledby="crm-contracts-title">
+ 		<header class="crm-card__header">
+ 			<div class="crm-card__header-text">

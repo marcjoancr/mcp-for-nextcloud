@@ -14,6 +14,8 @@ use Closure;
 final class TicketCheckNativeServices {
     public const APP = 'ticketcheck';
     public const VERSION = '2.7.0';
+    public const DEFECT_INTAKE_VERSION = '2.7.0.1';
+    public const QUALIFIED_VERSIONS = [self::VERSION, self::DEFECT_INTAKE_VERSION];
 
     /** @param Closure(string):object $resolve */
     public function __construct(private Closure $resolve) {}

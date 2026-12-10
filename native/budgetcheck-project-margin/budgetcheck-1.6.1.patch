@@ -1,0 +1,456 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.10</version>
++	<version>1.6.1.11</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -417,6 +417,13 @@
+ 		$context->registerService(\OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade::class, function ($c) {
+ 			return new \OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade($c->query(ProjectWorkspaceLinkService::class));
+ 		});
++		$context->registerService(\OCA\BudgetCheck\Service\ProjectMarginReviewService::class, function ($c): \OCA\BudgetCheck\Service\ProjectMarginReviewService {
++			return new \OCA\BudgetCheck\Service\ProjectMarginReviewService(
++				$c->query(\OCP\IDBConnection::class), $c->query(AccessControlService::class),
++				$c->query(WorkspaceService::class), $c->query(ProjectWorkspaceLinkService::class),
++				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
++			);
++		});
+ 
+ 		$context->registerService(ProcurementReceiptLinkService::class, function ($c): ProcurementReceiptLinkService {
+ 			$authorizeReceipt = static function (string $actorUid, int $orderSheetId, int $movementId) use ($c): array {
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -36,6 +36,7 @@
+ 		'bc_internal_debt_reversals',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
++		'bc_project_margin_reviews',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_statement_chains',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -61,6 +61,7 @@
+ 		'bc_mobile_push',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
++		'bc_project_margin_reviews',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_statement_chains',
+--- /dev/null
++++ b/lib/Migration/Version1040Date20261210180000.php
+@@ -0,0 +1,38 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++final class Version1040Date20261210180000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_project_margin_reviews')) {
++            $table = $schema->createTable('bc_project_margin_reviews');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('link_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('year_month', 'string', ['length' => 7, 'notnull' => true]);
++            $table->addColumn('version', 'integer', ['notnull' => true]);
++            $table->addColumn('fingerprint', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('assessment_json', 'text', ['notnull' => true]);
++            $table->addColumn('statement', 'string', ['length' => 500, 'notnull' => true]);
++            $table->addColumn('reviewed_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('reviewed_at', 'datetime', ['notnull' => true]);
++            $table->setPrimaryKey(['id']);
++            $table->addUniqueIndex(['workspace_id', 'link_id', 'year_month', 'version'], 'bc_margin_period_ver_uq');
++            $table->addIndex(['workspace_id', 'link_id', 'year_month'], 'bc_margin_period_idx');
++        }
++        return $schema;
++    }
++}
+--- /dev/null
++++ b/lib/Service/ProjectMarginReviewService.php
+@@ -0,0 +1,365 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\ValidationException;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++
++/** Stores bounded, append-only assessments of linked project-month evidence. */
++final class ProjectMarginReviewService
++{
++    private const ASSESSMENT_FIELDS = [
++        'currencyCode', 'taxBasis', 'incomeMinor', 'expenseMinor', 'internalLaborMinor', 'otherExpenseMinor',
++        'marginMinor', 'revenueTransactionIds', 'expenseTransactionIds', 'timeEntryCount', 'recordedHours',
++        'internalLaborBasis', 'laborAssignments',
++    ];
++
++    public function __construct(
++        private readonly IDBConnection $db,
++        private readonly AccessControlService $access,
++        private readonly WorkspaceService $workspaces,
++        private readonly ProjectWorkspaceLinkService $links,
++        private readonly ITimeFactory $timeFactory,
++    ) {
++    }
++
++    public function supportsProjectMargin(): bool
++    {
++        return $this->db->tableExists('bc_project_margin_reviews')
++            && $this->links->supportsProjectWorkspaceLinks();
++    }
++
++    /** Acquire ProjectCheck then BudgetCheck locks and revalidate the exact active pair. */
++    public function lock(int $projectId, int $workspaceId): void
++    {
++        if (!$this->db->inTransaction()) {
++            throw new \LogicException('Project margin source reads require an open transaction.');
++        }
++        if ($projectId < 1 || $workspaceId < 1) {
++            throw new ValidationException('Project and workspace IDs must be positive.');
++        }
++        $this->links->lockProjectRows([$projectId]);
++        WorkspaceRowLock::acquire($this->db, $workspaceId);
++        $link = $this->activeLinkForWorkspace($workspaceId, $projectId, null, false);
++        if ($link === null) {
++            throw new AccessDeniedException();
++        }
++    }
++
++    public function latest(int $workspaceId, int $linkId, string $yearMonth, string $uid): ?array
++    {
++        $this->scope($workspaceId, $linkId, $uid, false);
++        $this->validateMonth($yearMonth);
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_margin_reviews')
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('link_id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('year_month', $qb->createNamedParameter($yearMonth)))
++            ->orderBy('version', 'DESC')->setMaxResults(1);
++        return $this->hydrate($this->fetchOne($qb));
++    }
++
++    public function read(int $workspaceId, int $linkId, int $reviewId, string $uid): array
++    {
++        $this->scope($workspaceId, $linkId, $uid, false);
++        if ($reviewId < 1) {
++            throw new ValidationException('Review ID must be positive.');
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_margin_reviews')
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter($reviewId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('link_id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)));
++        $row = $this->fetchOne($qb);
++        if ($row === null) {
++            throw new AccessDeniedException();
++        }
++        return $this->hydrate($row) ?? throw new AccessDeniedException();
++    }
++
++    public function record(
++        int $workspaceId,
++        int $linkId,
++        string $yearMonth,
++        int $expectedVersion,
++        string $fingerprint,
++        array $assessment,
++        string $statement,
++        string $uid,
++    ): array {
++        $this->validateMonth($yearMonth);
++        if ($expectedVersion < 0 || !preg_match('/\A[a-f0-9]{64}\z/D', $fingerprint)) {
++            throw new ValidationException('Expected version or evidence fingerprint is invalid.');
++        }
++        $statement = trim($statement);
++        if ($statement === '' || mb_strlen($statement) > 500) {
++            throw new ValidationException('A review statement of 1–500 characters is required.');
++        }
++        $assessment = $this->validateAssessment($assessment);
++        $scope = $this->scope($workspaceId, $linkId, $uid, true);
++
++        $ownsTransaction = !$this->db->inTransaction();
++        if ($ownsTransaction) {
++            $this->db->beginTransaction();
++        }
++        try {
++            $this->lock((int)$scope['projectId'], $workspaceId);
++            // Recheck both scopes under the shared lock before checking the version.
++            $scope = $this->scope($workspaceId, $linkId, $uid, true);
++            $current = $this->latestRow($workspaceId, $linkId, $yearMonth);
++            $currentVersion = $current === null ? 0 : (int)$current['version'];
++            if ($currentVersion !== $expectedVersion) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The project margin review changed. Read the latest version and review the evidence again.');
++            }
++            $version = $currentVersion + 1;
++            $qb = $this->db->getQueryBuilder();
++            $qb->insert('bc_project_margin_reviews')->values([
++                'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++                'link_id' => $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT),
++                'year_month' => $qb->createNamedParameter($yearMonth),
++                'version' => $qb->createNamedParameter($version, IQueryBuilder::PARAM_INT),
++                'fingerprint' => $qb->createNamedParameter($fingerprint),
++                'assessment_json' => $qb->createNamedParameter(json_encode($assessment, JSON_THROW_ON_ERROR)),
++                'statement' => $qb->createNamedParameter($statement),
++                'reviewed_by' => $qb->createNamedParameter($uid),
++                'reviewed_at' => $qb->createNamedParameter($this->timeFactory->getDateTime('now', new \DateTimeZone('UTC'))->format('Y-m-d H:i:s')),
++            ]);
++            $qb->executeStatement();
++            $id = (int)$this->db->lastInsertId('bc_project_margin_reviews');
++            $row = $this->readRowById($workspaceId, $linkId, $id);
++            if ($ownsTransaction) {
++                $this->db->commit();
++            }
++            return $this->hydrate($row) ?? throw new \RuntimeException('The project margin review was not persisted.');
++        } catch (\Throwable $error) {
++            if ($ownsTransaction && $this->db->inTransaction()) {
++                $this->db->rollBack();
++            }
++            throw $error;
++        }
++    }
++
++    /** @return array{projectId:int,workspaceId:int,linkId:int} */
++    private function scope(int $workspaceId, int $linkId, string $uid, bool $write): array
++    {
++        if ($workspaceId < 1 || $linkId < 1 || $uid === '' || !$this->access->canUseApp($uid)) {
++            throw new AccessDeniedException();
++        }
++        try {
++            $workspace = $this->workspaces->getForUser($workspaceId, $uid);
++            if (($workspace['type'] ?? null) !== WorkspaceService::TYPE_PROJECT) {
++                throw new AccessDeniedException();
++            }
++            if ($write) {
++                $this->access->ensureMinimumRole($workspaceId, $uid, AccessControlService::ROLE_MANAGER);
++            }
++            $link = $this->activeLinkForWorkspace($workspaceId, null, $uid, $write);
++            if ($link === null || (int)$link['id'] !== $linkId || (int)$link['workspaceId'] !== $workspaceId) {
++                throw new AccessDeniedException();
++            }
++            return ['projectId' => (int)$link['projectId'], 'workspaceId' => $workspaceId, 'linkId' => $linkId];
++        } catch (AccessDeniedException $error) {
++            throw $error;
++        } catch (\Throwable) {
++            throw new AccessDeniedException();
++        }
++    }
++
++    private function activeLinkForWorkspace(int $workspaceId, ?int $projectId, ?string $uid, bool $write): ?array
++    {
++        if ($uid === null) {
++            // lock() has already obtained ProjectCheck and workspace locks. Re-read the current pair via
++            // The caller supplies the IDs previously authorized through the linked read path.
++            return $this->activeLinkSnapshot($workspaceId, $projectId);
++        }
++        $result = $this->links->readForWorkspace($workspaceId, $uid);
++        $link = $result['link'] ?? null;
++        if (!is_array($link) || ($link['state'] ?? null) !== 'active'
++            || ($projectId !== null && (int)$link['projectId'] !== $projectId)) {
++            return null;
++        }
++        if ($write) {
++            $authorized = $this->links->readHistoricalLinkForActor((int)$link['id'], $uid, 'link')['link'] ?? null;
++            if (!is_array($authorized) || (int)$authorized['projectId'] !== (int)$link['projectId']
++                || (int)$authorized['workspaceId'] !== $workspaceId || ($authorized['state'] ?? null) !== 'active') {
++                throw new AccessDeniedException();
++            }
++        }
++        return $link;
++    }
++
++    private function activeLinkSnapshot(int $workspaceId, ?int $projectId): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('id', 'project_id', 'workspace_id', 'state')->from('bc_project_workspace_links')
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++        if ($projectId !== null) {
++            $qb->andWhere($qb->expr()->eq('project_id', $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT)));
++        }
++        $row = $this->fetchOne($qb);
++        return $row === null ? null : ['id' => (int)$row['id'], 'projectId' => (int)$row['project_id'], 'workspaceId' => (int)$row['workspace_id'], 'state' => (string)$row['state']];
++    }
++
++    private function validateAssessment(array $assessment): array
++    {
++        $keys = array_keys($assessment);
++        sort($keys);
++        $expected = self::ASSESSMENT_FIELDS;
++        sort($expected);
++        if ($keys !== $expected) {
++            throw new ValidationException('The project margin assessment contains unsupported fields.');
++        }
++        if (!is_string($assessment['currencyCode']) || !preg_match('/\A[A-Z]{3}\z/D', $assessment['currencyCode'])
++            || !in_array($assessment['taxBasis'], [null, 'net', 'gross'], true)) {
++            throw new ValidationException('The assessment currency or tax basis is invalid.');
++        }
++        foreach (['incomeMinor', 'expenseMinor', 'internalLaborMinor', 'otherExpenseMinor', 'timeEntryCount'] as $field) {
++            if (!is_int($assessment[$field]) || $assessment[$field] < 0) {
++                throw new ValidationException('The assessment contains an invalid amount or count.');
++            }
++        }
++        if ((!is_int($assessment['recordedHours']) && !is_float($assessment['recordedHours']))
++            || !is_finite((float)$assessment['recordedHours']) || $assessment['recordedHours'] < 0
++            || ($assessment['timeEntryCount'] === 0 && (float)$assessment['recordedHours'] !== 0.0)
++            || ($assessment['timeEntryCount'] > 0 && (float)$assessment['recordedHours'] <= 0)
++            || $assessment['internalLaborBasis'] !== 'reviewed_booked_expenses') {
++            throw new ValidationException('The recorded hours or labor-cost basis is invalid.');
++        }
++        if (!is_int($assessment['marginMinor']) || $assessment['marginMinor'] !== $assessment['incomeMinor'] - $assessment['expenseMinor']) {
++            throw new ValidationException('The assessment margin does not reconcile to income and expenses.');
++        }
++        if ($assessment['otherExpenseMinor'] !== $assessment['expenseMinor'] - $assessment['internalLaborMinor']) {
++            throw new ValidationException('The assessment expense components do not reconcile.');
++        }
++        $revenue = $this->positiveIds($assessment['revenueTransactionIds'], 1000);
++        $expenses = $this->positiveIds($assessment['expenseTransactionIds'], 1000);
++        $assignments = $assessment['laborAssignments'];
++        if (!is_array($assignments) || count($assignments) > 100) {
++            throw new ValidationException('The assessment has too many labor assignments.');
++        }
++        $laborIds = $timeIds = [];
++        $laborTotal = 0;
++        $normalized = [];
++        foreach ($assignments as $assignment) {
++            if (!is_array($assignment) || array_diff(array_keys($assignment), ['expenseId', 'timeEntryIds', 'costMinor']) !== []
++                || !is_int($assignment['expenseId'] ?? null) || !in_array($assignment['expenseId'], $expenses, true)
++                || isset($laborIds[$assignment['expenseId']]) || !is_int($assignment['costMinor'] ?? null)
++                || $assignment['costMinor'] < 0) {
++                throw new ValidationException('A labor allocation is invalid.');
++            }
++            $ids = $this->positiveIds($assignment['timeEntryIds'] ?? null);
++            if ($ids === [] || count($ids) > 100) {
++                throw new ValidationException('Each labor allocation needs bounded time-entry coverage.');
++            }
++            foreach ($ids as $timeId) {
++                if (isset($timeIds[$timeId])) {
++                    throw new ValidationException('A time entry can only be assigned once.');
++                }
++                $timeIds[$timeId] = true;
++            }
++            $laborIds[$assignment['expenseId']] = true;
++            if ($assignment['costMinor'] > PHP_INT_MAX - $laborTotal) {
++                throw new ValidationException('The assessment amount exceeds the supported range.');
++            }
++            $laborTotal += $assignment['costMinor'];
++            $normalized[] = ['expenseId' => $assignment['expenseId'], 'timeEntryIds' => $ids, 'costMinor' => $assignment['costMinor']];
++        }
++        if (count($revenue) > 1000 || count($expenses) > 1000 || $assessment['timeEntryCount'] !== count($timeIds)
++            || $laborTotal !== $assessment['internalLaborMinor']) {
++            throw new ValidationException('The assessment evidence does not reconcile.');
++        }
++        return [
++            'currencyCode' => $assessment['currencyCode'], 'taxBasis' => $assessment['taxBasis'],
++            'incomeMinor' => $assessment['incomeMinor'], 'expenseMinor' => $assessment['expenseMinor'],
++            'internalLaborMinor' => $assessment['internalLaborMinor'], 'otherExpenseMinor' => $assessment['otherExpenseMinor'],
++            'marginMinor' => $assessment['marginMinor'], 'revenueTransactionIds' => $revenue,
++            'expenseTransactionIds' => $expenses, 'timeEntryCount' => $assessment['timeEntryCount'],
++            'recordedHours' => (float)$assessment['recordedHours'], 'internalLaborBasis' => 'reviewed_booked_expenses',
++            'laborAssignments' => $normalized,
++        ];
++    }
++
++    private function positiveIds(mixed $value, int $maxItems = 100): array
++    {
++        if (!is_array($value) || count($value) > $maxItems) {
++            throw new ValidationException('The assessment evidence IDs are invalid.');
++        }
++        $ids = [];
++        foreach ($value as $id) {
++            if (!is_int($id) || $id < 1 || isset($ids[$id])) {
++                throw new ValidationException('The assessment evidence IDs must be positive and unique.');
++            }
++            $ids[$id] = true;
++        }
++        $result = array_keys($ids);
++        sort($result, SORT_NUMERIC);
++        return $result;
++    }
++
++    private function validateMonth(string $yearMonth): void
++    {
++        if (!preg_match('/\A[0-9]{4}-(0[1-9]|1[0-2])\z/D', $yearMonth)) {
++            throw new ValidationException('The review period must be a calendar month in YYYY-MM format.');
++        }
++    }
++
++    private function latestRow(int $workspaceId, int $linkId, string $yearMonth): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_margin_reviews')
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('link_id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('year_month', $qb->createNamedParameter($yearMonth)))
++            ->orderBy('version', 'DESC')->setMaxResults(1);
++        return $this->fetchOne($qb);
++    }
++
++    private function readRowById(int $workspaceId, int $linkId, int $id): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('bc_project_margin_reviews')
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('link_id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)));
++        return $this->fetchOne($qb);
++    }
++
++    private function fetchOne(IQueryBuilder $qb): ?array
++    {
++        $result = $qb->executeQuery();
++        try {
++            $row = $result->fetch();
++            return $row === false ? null : $row;
++        } finally {
++            $result->closeCursor();
++        }
++    }
++
++    private function hydrate(?array $row): ?array
++    {
++        if ($row === null) {
++            return null;
++        }
++        $assessment = json_decode((string)$row['assessment_json'], true, 16, JSON_THROW_ON_ERROR);
++        if (!is_array($assessment)) {
++            throw new \UnexpectedValueException('Stored margin assessment is invalid.');
++        }
++        return [
++            'id' => (int)$row['id'], 'workspaceId' => (int)$row['workspace_id'],
++            'linkId' => (int)$row['link_id'], 'yearMonth' => (string)$row['year_month'],
++            'version' => (int)$row['version'], 'fingerprint' => (string)$row['fingerprint'],
++            'assessment' => $assessment, 'statement' => (string)$row['statement'],
++            'reviewedBy' => (string)$row['reviewed_by'], 'reviewedAt' => (string)$row['reviewed_at'],
++        ];
++    }
++}

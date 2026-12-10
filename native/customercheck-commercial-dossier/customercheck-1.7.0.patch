@@ -1,0 +1,533 @@
+--- /dev/null
++++ b/lib/Service/CommercialDossierLinks.php
+@@ -0,0 +1,400 @@
++<?php
++
++declare (strict_types=1);
++namespace OCA\CustomerCheck\Service;
++
++use OCA\CustomerCheck\Exception\ConflictException;
++use OCA\CustomerCheck\Exception\NotFoundException;
++use OCA\CustomerCheck\Exception\ValidationException;
++use OCA\CustomerCheck\Support\DbTransaction;
++use OCP\App\IAppManager;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IUserManager;
++/** CustomerCheck-owned commercial dossier edges with append-only audit events. */
++class CommercialDossierLinks
++{
++    /**
++     * Endpoint inspectors must apply the endpoint app's current read/write scope.
++     * @param \Closure(int,string,bool,bool):?array $dealInspector
++     * @param \Closure(int,string,bool,bool):?array $contractInspector
++     * @param \Closure(int,int,string):array $projectLinkReader
++     */
++    public function __construct(private readonly IDBConnection $db, private readonly CompanyService $companies, private readonly WorkspaceAccessService $workspaces, private readonly CommercialProposalService $proposals, private readonly AccessControlService $access, private readonly IUserManager $users, private readonly IAppManager $apps, private readonly ITimeFactory $clock, private readonly \Closure $dealInspector, private readonly \Closure $contractInspector, private readonly \Closure $projectLinkReader)
++    {
++    }
++    public function supportsDossierLinks(): bool
++    {
++        return $this->db->tableExists('crm_dos_link') && $this->db->tableExists('crm_dos_evt');
++    }
++    public function previewAttach(int $companyId, array $edge, string $uid): array
++    {
++        [$company, $workspaceId] = $this->company($companyId, $uid, 'write');
++        if ($company->isArchived()) {
++            throw new ValidationException('validation', 'Archived companies cannot change dossier links.');
++        }
++        $intent = $this->edge($companyId, $workspaceId, $edge, $uid, false, true);
++        $intent['snapshot'] = $this->inspectTarget($intent, $uid, false, true);
++        return ['target' => $intent, 'previewHash' => $this->hash($intent)];
++    }
++    public function attach(int $companyId, array $edge, string $previewHash, string $uid): array
++    {
++        $preview = $this->previewAttach($companyId, $edge, $uid);
++        if (!hash_equals($preview['previewHash'], trim($previewHash))) {
++            throw new ConflictException('Dossier link changed after review. Preview it again before confirming.');
++        }
++        $intent = $preview['target'];
++        $owns = DbTransaction::begin($this->db);
++        try {
++            $this->inspectTarget($intent, $uid, true, true);
++            $this->companies->lockRow($companyId);
++            [$company, $workspaceId] = $this->company($companyId, $uid, 'write');
++            if ($workspaceId !== (int) $intent['workspaceId'] || $company->isArchived()) {
++                throw new ConflictException('Company changed after review.');
++            }
++            $locked = $this->edge($companyId, $workspaceId, $edge, $uid, true, true);
++            $locked['snapshot'] = $this->inspectTarget($locked, $uid, true, true);
++            $hash = $this->hash($locked);
++            if (!hash_equals($preview['previewHash'], $hash)) {
++                throw new ConflictException('Dossier endpoint changed after review. Preview the link again.');
++            }
++            $activeKey = $this->activeKey($locked);
++            $existing = $this->byActiveKey($activeKey);
++            if ($existing !== null) {
++                if ((int) $existing['company_id'] !== $companyId || !$this->sameEdge($existing, $locked)) {
++                    throw new ConflictException('This dossier endpoint already has an active link.');
++                }
++                $result = $this->readLink($companyId, (int) $existing['id'], $uid);
++                DbTransaction::commit($this->db, $owns);
++                return $result;
++            }
++            $now = $this->now();
++            $id = $this->insertLink($locked, $activeKey, $hash, $uid, $now);
++            $this->event($id, 'attach', 1, $uid, $hash, null, $now);
++            $result = $this->readLink($companyId, $id, $uid);
++            DbTransaction::commit($this->db, $owns);
++            return $result;
++        } catch (\Throwable $e) {
++            DbTransaction::rollBack($this->db, $owns);
++            throw $e;
++        }
++    }
++    public function previewDetach(int $companyId, int $linkId, int $expectedVersion, string $reason, string $uid): array
++    {
++        [$company, $workspaceId] = $this->company($companyId, $uid, 'write');
++        if ($company->isArchived()) {
++            throw new ValidationException('validation', 'Archived companies cannot change dossier links.');
++        }
++        $row = $this->row($linkId);
++        $this->scope($row, $companyId, $workspaceId);
++        $this->activeVersion($row, $expectedVersion);
++        $reason = trim($reason);
++        if ($reason === '' || strlen($reason) > 500) {
++            throw new ValidationException('validation', 'A detach reason of 1 to 500 bytes is required.');
++        }
++        $target = ['linkId' => $linkId, 'companyId' => $companyId, 'workspaceId' => $workspaceId, 'expectedVersion' => $expectedVersion, 'reason' => $reason, 'edge' => $this->fromRow($row)];
++        $target['snapshot'] = $this->inspectTarget($target['edge'], $uid, false, true);
++        return ['target' => $target, 'previewHash' => $this->hash($target)];
++    }
++    public function detach(int $companyId, int $linkId, int $expectedVersion, string $reason, string $previewHash, string $uid): array
++    {
++        $preview = $this->previewDetach($companyId, $linkId, $expectedVersion, $reason, $uid);
++        if (!hash_equals($preview['previewHash'], trim($previewHash))) {
++            throw new ConflictException('Dossier link changed after review. Preview detach again.');
++        }
++        $target = $preview['target'];
++        $edge = $target['edge'];
++        $owns = DbTransaction::begin($this->db);
++        try {
++            $this->inspectTarget($edge, $uid, true, true);
++            $this->companies->lockRow($companyId);
++            [$company, $workspaceId] = $this->company($companyId, $uid, 'write');
++            if ($company->isArchived()) {
++                throw new ValidationException('validation', 'Archived companies cannot change dossier links.');
++            }
++            $row = $this->row($linkId);
++            $this->scope($row, $companyId, $workspaceId);
++            $this->activeVersion($row, $expectedVersion);
++            $target['snapshot'] = $this->inspectTarget($edge, $uid, true, true);
++            $hash = $this->hash($target);
++            if (!hash_equals($preview['previewHash'], $hash)) {
++                throw new ConflictException('Dossier endpoint changed after review. Preview detach again.');
++            }
++            $next = $expectedVersion + 1;
++            $now = $this->now();
++            $qb = $this->db->getQueryBuilder();
++            $qb->update('crm_dos_link')->set('state', $qb->createNamedParameter('detached'))->set('active_key', $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL))->set('version', $qb->createNamedParameter($next, IQueryBuilder::PARAM_INT))->set('detach_reason', $qb->createNamedParameter(trim($reason)))->set('updated_by', $qb->createNamedParameter($uid))->set('updated_at', $qb->createNamedParameter($now))->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))->andWhere($qb->expr()->eq('version', $qb->createNamedParameter($expectedVersion, IQueryBuilder::PARAM_INT)))->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++            if ($qb->executeStatement() !== 1) {
++                throw new ConflictException('Dossier link changed concurrently.');
++            }
++            $this->event($linkId, 'detach', $next, $uid, $hash, trim($reason), $now);
++            $out = $this->readLink($companyId, $linkId, $uid);
++            DbTransaction::commit($this->db, $owns);
++            return $out;
++        } catch (\Throwable $e) {
++            DbTransaction::rollBack($this->db, $owns);
++            throw $e;
++        }
++    }
++    public function readLink(int $companyId, int $linkId, string $uid): array
++    {
++        [, $ws] = $this->company($companyId, $uid, 'read');
++        $row = $this->row($linkId);
++        $this->scope($row, $companyId, $ws);
++        $edge = $this->fromRow($row);
++        $snapshot = null;
++        $this->edge($companyId, $ws, $edge, $uid, false, false);
++        try {
++            $snapshot = $this->inspectTarget($edge, $uid, false, false);
++        } catch (NotFoundException $e) {
++            throw new NotFoundException('Dossier link not found.');
++        }
++        return $this->present($row, $snapshot, true);
++    }
++    public function listForCompany(int $companyId, string $uid, string $kind, ?int $beforeId, int $limit): array
++    {
++        $this->company($companyId, $uid, 'read');
++        if (!in_array($kind, ['opportunity', 'contract'], true)) {
++            throw new ValidationException('validation', 'Unknown dossier link kind.');
++        }
++        $limit = max(1, min(100, $limit));
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('crm_dos_link')->where($qb->expr()->eq('company_id', $qb->createNamedParameter($companyId, IQueryBuilder::PARAM_INT)))->andWhere($qb->expr()->eq('kind', $qb->createNamedParameter($kind)));
++        if ($beforeId !== null) {
++            $qb->andWhere($qb->expr()->lt('id', $qb->createNamedParameter($beforeId, IQueryBuilder::PARAM_INT)));
++        }
++        $qb->orderBy('id', 'DESC')->setMaxResults($limit + 1);
++        $res = $qb->executeQuery();
++        $rows = [];
++        try {
++            while (($r = $res->fetch()) !== false) {
++                $rows[] = $r;
++            }
++        } finally {
++            $res->closeCursor();
++        }
++        $hasMore = count($rows) > $limit;
++        if ($hasMore) {
++            array_pop($rows);
++        }
++        $items = [];
++        foreach ($rows as $r) {
++            try {
++                $items[] = $this->readLink($companyId, (int) $r['id'], $uid);
++            } catch (NotFoundException) {
++            }
++        }
++        return ['items' => $items, 'nextBeforeId' => $hasMore && $rows !== [] ? (int) end($rows)['id'] : null, 'hasMore' => $hasMore];
++    }
++    /** Existing accepted-project links, discovered with an honest keyset over raw link IDs. */
++    public function listProjectLinksForCompany(int $companyId, string $uid, ?int $beforeId, int $limit): array
++    {
++        $this->company($companyId, $uid, 'read');
++        $limit = max(1, min(100, $limit));
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('id')->from('crm_cmp_pc_proj_link')->where($qb->expr()->eq('company_id', $qb->createNamedParameter($companyId, IQueryBuilder::PARAM_INT)));
++        if ($beforeId !== null) {
++            $qb->andWhere($qb->expr()->lt('id', $qb->createNamedParameter($beforeId, IQueryBuilder::PARAM_INT)));
++        }
++        $qb->orderBy('id', 'DESC')->setMaxResults($limit + 1);
++        $res = $qb->executeQuery();
++        $rows = [];
++        try {
++            while (($r = $res->fetch()) !== false) {
++                $rows[] = (int) $r['id'];
++            }
++        } finally {
++            $res->closeCursor();
++        }
++        $hasMore = count($rows) > $limit;
++        if ($hasMore) {
++            array_pop($rows);
++        }
++        $items = [];
++        foreach ($rows as $id) {
++            try {
++                $item = ($this->projectLinkReader)($companyId, $id, $uid);
++                if (($item['projectDetailsVisible'] ?? false) === true) {
++                    $items[] = $item;
++                }
++            } catch (NotFoundException) {
++            }
++        }
++        return ['items' => $items, 'nextBeforeId' => $hasMore && $rows !== [] ? (int) end($rows) : null, 'hasMore' => $hasMore];
++    }
++    private function edge(int $companyId, int $ws, array $e, string $uid, bool $lock, bool $write): array
++    {
++        $kind = (string) ($e['kind'] ?? '');
++        $proposalId = (int) ($e['proposalId'] ?? 0);
++        if ($proposalId < 1 || !in_array($kind, ['opportunity', 'contract'], true)) {
++            throw new ValidationException('validation', 'Invalid dossier link edge.');
++        }
++        $x = ['kind' => $kind, 'companyId' => $companyId, 'workspaceId' => $ws, 'proposalId' => $proposalId, 'revision' => null, 'acceptanceId' => null, 'dealId' => null, 'contractId' => null];
++        if ($kind === 'opportunity') {
++            $dealId = (int) ($e['dealId'] ?? 0);
++            if ($dealId < 1) {
++                throw new ValidationException('validation', 'A deal ID is required.');
++            }
++            $x['dealId'] = $dealId;
++            $proposal = $this->proposals->readForCompany($proposalId, $uid, 1);
++            if ((int) ($proposal['companyId'] ?? 0) !== $companyId || (int) ($proposal['workspaceId'] ?? 0) !== $ws) {
++                throw new NotFoundException('Proposal not found.');
++            }
++        } else {
++            $rev = (int) ($e['revision'] ?? 0);
++            $accept = (int) ($e['acceptanceId'] ?? 0);
++            $contract = (int) ($e['contractId'] ?? 0);
++            if ($rev < 1 || $accept < 1 || $contract < 1) {
++                throw new ValidationException('validation', 'Revision, acceptance and contract IDs are required.');
++            }
++            $this->acceptedProposal($companyId, $ws, $proposalId, $rev, $accept, $uid);
++            $this->requireContractApp($uid);
++            $x['revision'] = $rev;
++            $x['acceptanceId'] = $accept;
++            $x['contractId'] = $contract;
++        }
++        return $x;
++    }
++    private function acceptedProposal(int $company, int $ws, int $proposal, int $revision, int $acceptance, string $uid): array
++    {
++        $p = $this->proposals->readRevisionForCompany($proposal, $revision, $uid);
++        $v = $p['version'] ?? [];
++        $a = $v['acceptance'] ?? null;
++        if ((int) ($p['companyId'] ?? 0) !== $company || (int) ($p['workspaceId'] ?? 0) !== $ws || !is_array($a) || (int) ($a['id'] ?? 0) !== $acceptance || (int) ($a['revision'] ?? 0) !== $revision || (int) ($a['versionId'] ?? 0) !== (int) ($v['id'] ?? 0)) {
++            throw new NotFoundException('Accepted proposal revision not found.');
++        }
++        return $p;
++    }
++    private function inspectTarget(array $e, string $uid, bool $lock, bool $write): array
++    {
++        if ($e['kind'] === 'opportunity') {
++            $x = ($this->dealInspector)((int) $e['dealId'], $uid, $lock, $write);
++            if (!is_array($x) || (int) ($x['id'] ?? 0) !== (int) $e['dealId'] || (int) ($x['companyId'] ?? 0) !== (int) $e['companyId']) {
++                throw new NotFoundException('Dossier link endpoint not found.');
++            }
++            return ['id' => (int) $e['dealId'], 'title' => (string) ($x['title'] ?? ''), 'stage' => (string) ($x['stage'] ?? '')];
++        }
++        $this->requireContractApp($uid);
++        $x = ($this->contractInspector)((int) $e['contractId'], $uid, $lock, $write);
++        if (!is_array($x) || (int) ($x['id'] ?? 0) !== (int) $e['contractId']) {
++            throw new NotFoundException('Dossier link endpoint not found.');
++        }
++        return ['id' => (int) $e['contractId'], 'revision' => (int) ($x['revision'] ?? 0), 'status' => (string) ($x['status'] ?? '')];
++    }
++    private function requireContractApp(string $uid): void
++    {
++        $user = $this->users->get($uid);
++        if ($user === null || !$user->isEnabled() || !$this->apps->isEnabledForUser('contractcheck', $user)) {
++            throw new NotFoundException('Dossier link endpoint not found.');
++        }
++    }
++    private function company(int $id, string $uid, string $cap): array
++    {
++        $u = $this->users->get($uid);
++        if ($u === null || !$u->isEnabled() || !$this->access->canUseApp($uid)) {
++            throw new NotFoundException('Company not found.');
++        }
++        $c = $this->companies->get($id);
++        $ws = (int) ($c->getWorkspaceId() ?? 0);
++        $this->workspaces->assertUserCanAccessCompany($uid, $ws, $cap);
++        return [$c, $ws];
++    }
++    private function activeKey(array $e): string
++    {
++        return $e['kind'] === 'opportunity' ? 'opportunity:' . $e['proposalId'] : 'contract:' . $e['acceptanceId'];
++    }
++    private function byActiveKey(string $key): ?array
++    {
++        return $this->one('crm_dos_link', 'active_key', $key);
++    }
++    private function row(int $id): array
++    {
++        $r = $this->one('crm_dos_link', 'id', $id);
++        if ($r === null) {
++            throw new NotFoundException('Dossier link not found.');
++        }
++        return $r;
++    }
++    private function one(string $table, string $column, mixed $value): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from($table)->where($qb->expr()->eq($column, $qb->createNamedParameter($value)))->setMaxResults(1);
++        $r = $qb->executeQuery();
++        try {
++            $x = $r->fetch();
++        } finally {
++            $r->closeCursor();
++        }
++        return $x === false ? null : $x;
++    }
++    private function scope(array $r, int $company, int $ws): void
++    {
++        if ((int) $r['company_id'] !== $company || (int) $r['workspace_id'] !== $ws) {
++            throw new NotFoundException('Dossier link not found.');
++        }
++    }
++    private function activeVersion(array $r, int $v): void
++    {
++        if ($r['state'] !== 'active' || (int) $r['version'] !== $v) {
++            throw new ConflictException('Dossier link is no longer active at the reviewed version.');
++        }
++    }
++    private function fromRow(array $r): array
++    {
++        return ['kind' => (string) $r['kind'], 'companyId' => (int) $r['company_id'], 'workspaceId' => (int) $r['workspace_id'], 'proposalId' => (int) $r['proposal_id'], 'revision' => $r['revision'] === null ? null : (int) $r['revision'], 'acceptanceId' => $r['acceptance_id'] === null ? null : (int) $r['acceptance_id'], 'dealId' => $r['deal_id'] === null ? null : (int) $r['deal_id'], 'contractId' => $r['contract_id'] === null ? null : (int) $r['contract_id']];
++    }
++    private function sameEdge(array $r, array $e): bool
++    {
++        $x = $this->fromRow($r);
++        foreach (['kind', 'proposalId', 'revision', 'acceptanceId', 'dealId', 'contractId'] as $k) {
++            if ($x[$k] !== ($e[$k] ?? null)) {
++                return false;
++            }
++        }
++        return true;
++    }
++    private function present(array $r, ?array $snapshot, bool $history): array
++    {
++        $out = ['id' => (int) $r['id'], 'kind' => (string) $r['kind'], 'companyId' => (int) $r['company_id'], 'proposalId' => (int) $r['proposal_id'], 'revision' => $r['revision'] === null ? null : (int) $r['revision'], 'acceptanceId' => $r['acceptance_id'] === null ? null : (int) $r['acceptance_id'], 'dealId' => $r['deal_id'] === null ? null : (int) $r['deal_id'], 'contractId' => $r['contract_id'] === null ? null : (int) $r['contract_id'], 'version' => (int) $r['version'], 'state' => (string) $r['state'], 'createdBy' => (string) $r['created_by'], 'createdAt' => (string) $r['created_at'], 'detachReason' => $r['detach_reason'] === null ? null : (string) $r['detach_reason'], 'endpoint' => $snapshot];
++        if ($history) {
++            $out['history'] = $this->events((int) $r['id']);
++        }
++        return $out;
++    }
++    private function insertLink(array $e, string $key, string $hash, string $uid, string $now): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $vals = ['active_key' => $qb->createNamedParameter($key), 'kind' => $qb->createNamedParameter($e['kind']), 'company_id' => $qb->createNamedParameter($e['companyId'], IQueryBuilder::PARAM_INT), 'workspace_id' => $qb->createNamedParameter($e['workspaceId'], IQueryBuilder::PARAM_INT), 'proposal_id' => $qb->createNamedParameter($e['proposalId'], IQueryBuilder::PARAM_INT), 'revision' => $e['revision'] === null ? $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL) : $qb->createNamedParameter($e['revision'], IQueryBuilder::PARAM_INT), 'acceptance_id' => $e['acceptanceId'] === null ? $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL) : $qb->createNamedParameter($e['acceptanceId'], IQueryBuilder::PARAM_INT), 'deal_id' => $e['dealId'] === null ? $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL) : $qb->createNamedParameter($e['dealId'], IQueryBuilder::PARAM_INT), 'contract_id' => $e['contractId'] === null ? $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL) : $qb->createNamedParameter($e['contractId'], IQueryBuilder::PARAM_INT), 'state' => $qb->createNamedParameter('active'), 'version' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT), 'attach_preview_hash' => $qb->createNamedParameter($hash), 'detach_reason' => $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL), 'created_by' => $qb->createNamedParameter($uid), 'created_at' => $qb->createNamedParameter($now), 'updated_by' => $qb->createNamedParameter($uid), 'updated_at' => $qb->createNamedParameter($now)];
++        $qb->insert('crm_dos_link')->values($vals)->executeStatement();
++        return (int) $this->db->lastInsertId('crm_dos_link');
++    }
++    private function event(int $id, string $type, int $version, string $uid, string $hash, ?string $reason, string $now): void
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert('crm_dos_evt')->values(['link_id' => $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT), 'event_type' => $qb->createNamedParameter($type), 'version' => $qb->createNamedParameter($version, IQueryBuilder::PARAM_INT), 'actor_uid' => $qb->createNamedParameter($uid), 'preview_hash' => $qb->createNamedParameter($hash), 'reason' => $reason === null ? $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL) : $qb->createNamedParameter($reason), 'recorded_at' => $qb->createNamedParameter($now)])->executeStatement();
++    }
++    private function events(int $id): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from('crm_dos_evt')->where($qb->expr()->eq('link_id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))->orderBy('id', 'ASC')->setMaxResults(100);
++        $res = $qb->executeQuery();
++        $o = [];
++        try {
++            while (($r = $res->fetch()) !== false) {
++                $o[] = ['id' => (int) $r['id'], 'type' => (string) $r['event_type'], 'version' => (int) $r['version'], 'actorUid' => (string) $r['actor_uid'], 'previewHash' => (string) $r['preview_hash'], 'reason' => $r['reason'] === null ? null : (string) $r['reason'], 'recordedAt' => (string) $r['recorded_at']];
++            }
++        } finally {
++            $res->closeCursor();
++        }
++        return $o;
++    }
++    private function now(): string
++    {
++        return $this->clock->getDateTime()->format('Y-m-d H:i:s');
++    }
++    private function hash(array $x): string
++    {
++        return hash('sha256', json_encode($x, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++    }
++}
+--- /dev/null
++++ b/lib/Migration/Version1027Date20261211000000.php
+@@ -0,0 +1,66 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\CustomerCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Owns durable commercial dossier links and their append-only audit events. */
++class Version1027Date20261211000000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('crm_dos_link')) {
++            $table = $schema->createTable('crm_dos_link');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('active_key', Types::STRING, ['length' => 80, 'notnull' => false]);
++            $table->addColumn('kind', Types::STRING, ['length' => 16, 'notnull' => true]);
++            $table->addColumn('company_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('proposal_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('revision', Types::INTEGER, ['notnull' => false]);
++            $table->addColumn('acceptance_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('deal_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('contract_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('state', Types::STRING, ['length' => 16, 'notnull' => true]);
++            $table->addColumn('version', Types::INTEGER, ['notnull' => true, 'default' => 1]);
++            $table->addColumn('attach_preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('detach_reason', Types::STRING, ['length' => 500, 'notnull' => false]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->addColumn('updated_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('updated_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id']);
++            $table->addUniqueIndex(['active_key'], 'crm_dos_active_uq');
++            $table->addIndex(['company_id', 'id'], 'crm_dos_company_idx');
++            $table->addIndex(['company_id', 'kind', 'id'], 'crm_dos_kind_idx');
++            $table->addForeignKeyConstraint($schema->getTable('crm_company'), ['company_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_dos_company_fk');
++        }
++
++        if (!$schema->hasTable('crm_dos_evt')) {
++            $table = $schema->createTable('crm_dos_evt');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('link_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('event_type', Types::STRING, ['length' => 16, 'notnull' => true]);
++            $table->addColumn('version', Types::INTEGER, ['notnull' => true]);
++            $table->addColumn('actor_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('reason', Types::STRING, ['length' => 500, 'notnull' => false]);
++            $table->addColumn('recorded_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id']);
++            $table->addIndex(['link_id', 'id'], 'crm_dos_evt_link_idx');
++            $table->addForeignKeyConstraint($schema->getTable('crm_dos_link'), ['link_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_dos_evt_link_fk');
++        }
++
++        return $schema;
++    }
++}
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -539,1 +539,30 @@
+-		// ── CUC2 companion licensing (COMPANION-APP §5) ──────────────────
++		$context->registerService(\OCA\CustomerCheck\Service\CommercialDossierLinks::class, function ($c) {
++			$dealInspector = static function (int $id, string $uid, bool $lock, bool $write) use ($c): ?array {
++				$user = $c->get(\OCP\IUserManager::class)->get($uid);
++				if ($user === null || !$user->isEnabled() || !$c->get(\OCP\App\IAppManager::class)->isEnabledForUser('customercheck', $user)) {
++					return null;
++				}
++				$deals = $c->get(\OCA\CustomerCheck\Service\DealService::class);
++				$deal = $deals->get($id);
++				if ($lock) {
++					$c->get(\OCA\CustomerCheck\Db\DealMapper::class)->lockRow($id);
++					$deal = $deals->get($id);
++				}
++				$company = $c->get(\OCA\CustomerCheck\Service\CompanyService::class)->get((int)$deal->getCompanyId());
++				$c->get(\OCA\CustomerCheck\Service\WorkspaceAccessService::class)->assertUserCanAccessCompany($uid, (int)$company->getWorkspaceId(), $write ? 'write' : 'read');
++				return ['id'=>(int)$deal->getId(), 'companyId'=>(int)$deal->getCompanyId(), 'title'=>(string)$deal->getTitle(), 'stage'=>(string)$deal->getStage()];
++			};
++			$contractInspector = static function (int $id, string $uid, bool $lock, bool $write) use ($c): ?array {
++				$user = $c->get(\OCP\IUserManager::class)->get($uid);
++				if ($user === null || !$user->isEnabled() || !$c->get(\OCP\App\IAppManager::class)->isEnabledForUser('contractcheck', $user)) { return null; }
++				return \OCP\Server::get(\OCA\ContractCheck\Facade\CommercialDossierContractFacade::class)->inspect($id, $uid, $lock, $write);
++			};
++			$projectReader = static fn (int $companyId, int $linkId, string $uid): array => $c->get(\OCA\CustomerCheck\Service\AcceptedProposalProjectLinkService::class)->readForWorkspace($companyId, $linkId, $uid);
++			return new \OCA\CustomerCheck\Service\CommercialDossierLinks(
++				$c->get(\OCP\IDBConnection::class), $c->get(CompanyService::class), $c->get(WorkspaceAccessService::class),
++				$c->get(\OCA\CustomerCheck\Service\CommercialProposalService::class), $c->get(AccessControlService::class),
++				$c->get(\OCP\IUserManager::class), $c->get(\OCP\App\IAppManager::class),
++				$c->get(\OCP\AppFramework\Utility\ITimeFactory::class), $dealInspector, $contractInspector, $projectReader,
++			);
++		});
++		// ── CUC2 companion licensing (COMPANION-APP §5) ──────────────────
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -344,1 +344,1 @@
+-		<version>1.7.0.3</version>
++		<version>1.7.0.4</version>
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -45,6 +45,8 @@
+ 		'crm_deal_cl_item',
+ 		'crm_dealrot',
+ 		'crm_digest_log',
++		'crm_dos_evt',
++		'crm_dos_link',
+ 		'crm_edit_conflict',
+ 		'crm_email_touch',
+ 		'crm_entity_rev',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -69,6 +69,8 @@
+ 		'crm_deal_cl_item',
+ 		'crm_dealrot',
+ 		'crm_digest_log',
++		'crm_dos_evt',
++		'crm_dos_link',
+ 		'crm_edit_conflict',
+ 		'crm_email_touch',
+ 		'crm_entity_rev',

@@ -21,7 +21,7 @@ final class ReadInternalDebt implements Tool {
     public static function definition(): ToolDefinition {
         return BudgetCheckQuery::definition(
             'budgetcheck_read_internal_debt',
-            'Read an internal debt and a page of recorded payments as a BudgetCheck workspace manager.',
+            'Read an internal debt and its settlements as a workspace manager or a participant with workspace access.',
             InternalDebtSchema::TARGET + InternalDebtSchema::PAGE,
             ['workspaceId', 'debtId'],
         );

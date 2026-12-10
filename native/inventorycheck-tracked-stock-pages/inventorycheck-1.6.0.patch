@@ -1,0 +1,239 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index 3e37cc2..27707e3 100644
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -317,7 +317,7 @@ Vi forbedrer denne appen med bruk i praksis. Feilrapporter, friksjon og idéer h
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/04.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+-	<version>1.6.0.3</version>
++	<version>1.6.0.4</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>InventoryCheck</namespace>
+diff --git a/appinfo/version b/appinfo/version
+index dd23255..09804d9 100644
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.6.0.3
++1.6.0.4
+diff --git a/lib/Db/LotMapper.php b/lib/Db/LotMapper.php
+index 3e592f8..86defbe 100644
+--- a/lib/Db/LotMapper.php
++++ b/lib/Db/LotMapper.php
+@@ -50,6 +50,27 @@ class LotMapper extends QBMapper
+ 		}
+ 	}
+ 
++	/**
++	 * Expiry metadata for an already bounded set of exact codes.
++	 * @param list<string> $lotCodes
++	 * @return array<string, Lot> keyed by exact lot_code
++	 */
++	public function findByItemAndCodes(int $itemId, array $lotCodes): array
++	{
++		if ($lotCodes === []) {
++			return [];
++		}
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from($this->getTableName())
++			->where($qb->expr()->eq('item_id', $qb->createNamedParameter($itemId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->in('lot_code', $qb->createNamedParameter($lotCodes, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_STR_ARRAY)));
++		$out = [];
++		foreach ($this->findEntities($qb) as $lot) {
++			$out[$lot->getLotCode()] = $lot;
++		}
++		return $out;
++	}
++
+ 	/**
+ 	 * MF-04 upsert inside the receive transaction (must be called under the
+ 	 * item-row lock): first-seen (item, lot) takes the supplied expiry;
+diff --git a/lib/Db/MovementMapper.php b/lib/Db/MovementMapper.php
+index 6393dec..3e262aa 100644
+--- a/lib/Db/MovementMapper.php
++++ b/lib/Db/MovementMapper.php
+@@ -253,6 +253,48 @@ class MovementMapper extends QBMapper
+ 		return $out;
+ 	}
+ 
++	/**
++	 * Keyset page of signed tracked-code quantities for exactly one item and
++	 * location. Only codes with movement evidence in this location are emitted.
++	 * The cursor and ordering use the database's native lot_code comparison.
++	 *
++	 * @return array{items:list<array{lotCode:string,qty:int}>,nextAfterCode:?string}
++	 */
++	public function trackedCodePageAtLocation(
++		int $itemId,
++		int $locationId,
++		?string $afterCode,
++		int $limit,
++	): array {
++		$limit = max(1, min(100, $limit));
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('lot_code')
++			->selectAlias($qb->func()->sum('qty_delta'), 'total')
++			->from($this->getTableName())
++			->where($qb->expr()->eq('item_id', $qb->createNamedParameter($itemId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('location_id', $qb->createNamedParameter($locationId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->isNotNull('lot_code'))
++			->andWhere($qb->expr()->neq('lot_code', $qb->createNamedParameter('')));
++		if ($afterCode !== null) {
++			$qb->andWhere($qb->expr()->gt('lot_code', $qb->createNamedParameter($afterCode)));
++		}
++		$qb->groupBy('lot_code')->orderBy('lot_code', 'ASC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$rows = [];
++		while ($row = $result->fetch()) {
++			$rows[] = ['lotCode' => (string)$row['lot_code'], 'qty' => (int)$row['total']];
++		}
++		$result->closeCursor();
++		$hasMore = count($rows) > $limit;
++		if ($hasMore) {
++			array_pop($rows);
++		}
++		return [
++			'items' => $rows,
++			'nextAfterCode' => $hasMore && $rows !== [] ? $rows[array_key_last($rows)]['lotCode'] : null,
++		];
++	}
++
+ 	/**
+ 	 * IV-LOT-EXPIRY-PACK: remaining qty per lot of one item — the single
+ 	 * aggregate behind the FEFO picker (one query, never per-lot loops).
+diff --git a/lib/Migration/Version1023Date20261210130000.php b/lib/Migration/Version1023Date20261210130000.php
+new file mode 100644
+index 0000000..66611ae
+--- /dev/null
++++ b/lib/Migration/Version1023Date20261210130000.php
+@@ -0,0 +1,27 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\InventoryCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++final class Version1023Date20261210130000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		$table = $schema->getTable('iv_movements');
++		if ($table->hasIndex('iv_mov_item_loc_code')) {
++			return null;
++		}
++		$table->addIndex(['item_id', 'location_id', 'lot_code'], 'iv_mov_item_loc_code');
++		return $schema;
++	}
++}
+diff --git a/lib/Service/LocationAclService.php b/lib/Service/LocationAclService.php
+index 16196fb..0313bb3 100755
+--- a/lib/Service/LocationAclService.php
++++ b/lib/Service/LocationAclService.php
+@@ -175,6 +175,20 @@ class LocationAclService
+ 		return $this->withDescendants(array_values(array_unique($ids)));
+ 	}
+ 
++	/** Require a real location and the actor's current native location ACL. */
++	public function assertVisibleLocation(string $uid, int $locationId): void
++	{
++		if ($locationId < 1) {
++			throw new NotFoundException('unknown_location');
++		}
++		try {
++			$this->locations->findById($locationId);
++		} catch (\OCP\AppFramework\Db\DoesNotExistException) {
++			throw new NotFoundException('unknown_location');
++		}
++		$this->assertCanAccess($uid, $locationId);
++	}
++
+ 	public function canAccessLocation(string $uid, int $locationId): bool
+ 	{
+ 		$visible = $this->visibleLocationIds($uid);
+diff --git a/lib/Service/LotService.php b/lib/Service/LotService.php
+index 5c8015b..2883c8e 100644
+--- a/lib/Service/LotService.php
++++ b/lib/Service/LotService.php
+@@ -9,6 +9,7 @@ use OCA\InventoryCheck\Db\Lot;
+ use OCA\InventoryCheck\Db\LotMapper;
+ use OCA\InventoryCheck\Db\MovementMapper;
+ use OCA\InventoryCheck\Exception\NotFoundException;
++use OCA\InventoryCheck\Exception\ValidationException;
+ use OCP\AppFramework\Db\DoesNotExistException;
+ 
+ /**
+@@ -83,6 +84,63 @@ final class LotService
+ 		return $rows;
+ 	}
+ 
++	/**
++	 * Bounded, exact-location keyset page for MCP tracked-stock reads. Unlike
++	 * the FEFO picker, this returns only codes with movement evidence in the
++	 * selected location and sorts by lotCode for stable continuation.
++	 *
++	 * @return array{itemId:int,trackMode:string,scope:array{kind:string,locationId:int},items:list<array{lotId:int,lotCode:string,qty:int,expiresAt:?int,expiresInDays:?int,state:string}>,nextAfterCode:?string,asOf:int}
++	 */
++	public function lotsWithStockAtLocationPage(
++		string $actorUid,
++		int $itemId,
++		int $locationId,
++		int $limit = 50,
++		?string $afterCode = null,
++	): array {
++		try {
++			$item = $this->items->findById($itemId);
++		} catch (DoesNotExistException) {
++			throw new NotFoundException('unknown_item');
++		}
++		$trackMode = $item->getTrackMode();
++		if (!in_array($trackMode, ['lot', 'serial'], true)) {
++			throw new ValidationException('lot_code_not_applicable');
++		}
++		$this->locationAcl->assertVisibleLocation($actorUid, $locationId);
++		if ($afterCode !== null && (!CodeRules::isValidLotCode($afterCode) || CodeRules::trim($afterCode) !== $afterCode)) {
++			throw new ValidationException('validation_failed');
++		}
++		$limit = max(1, min(100, $limit));
++		$now = $this->clock->now();
++		$codes = $this->movements->trackedCodePageAtLocation($itemId, $locationId, $afterCode, $limit);
++		$metadata = $this->lots->findByItemAndCodes(
++			$itemId,
++			array_column($codes['items'], 'lotCode'),
++		);
++		$warnSec = $this->restock->expiryWarnDays() * 86400;
++		$rows = [];
++		foreach ($codes['items'] as $entry) {
++			$lot = $metadata[$entry['lotCode']] ?? null;
++			$rows[] = $this->row(
++				$lot === null ? 0 : (int)$lot->getId(),
++				$entry['lotCode'],
++				$entry['qty'],
++				$lot?->getExpiresAt(),
++				$now,
++				$warnSec,
++			);
++		}
++		return [
++			'itemId' => $itemId,
++			'trackMode' => $trackMode,
++			'scope' => ['kind' => 'location', 'locationId' => $locationId],
++			'items' => $rows,
++			'nextAfterCode' => $codes['nextAfterCode'],
++			'asOf' => $now,
++		];
++	}
++
+ 	/**
+ 	 * Übersicht watch card (MH-05): in-stock lots expiring within the
+ 	 * configured window, scoped to actor-visible locations, item labels

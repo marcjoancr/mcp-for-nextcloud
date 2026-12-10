@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace OCA\Mcp\AppInfo;
 
 use OCA\Mcp\Modules\Check\Access\CheckWriteGrants;
+use OCA\Mcp\Modules\Check\Reading\CheckSourceReader;
+use OCA\Mcp\Mcp\Tools\ToolRegistry;
 use OCA\Mcp\Modules\Check\CustomerCheck;
 use OCA\Mcp\Modules\Check\ProjectCheck;
 use OCA\Mcp\Modules\Check\ContractCheck;
@@ -32,6 +34,7 @@ use OCA\Mcp\Modules\Check\MaintenanceCheck;
 use OCA\Mcp\Modules\Check\Execution\CheckLocalWrite;
 use OCA\Mcp\Mcp\Confirmation\PlanState;
 use OCA\Mcp\Mcp\Operations\OperationJournal;
+use OCP\App\IAppManager;
 use OCP\IDBConnection;
 use OCP\AppFramework\Bootstrap\IRegistrationContext;
 use OCA\Mcp\Mcp\Tools\Tool;
@@ -50,6 +53,8 @@ final class CheckRegistration {
             static fn (ContainerInterface $c) => new CustomerCheck\Integration\CustomerCheckNativeServices(
                 static fn (string $service): object => $c->get($service),
                 static fn (string $service): object => \OCP\Server::get($service),
+                apps: $c->get(\OCP\App\IAppManager::class),
+                db: $c->get(IDBConnection::class),
             ));
         $context->registerService(CustomerCheck\Writing\CustomerCheckProjectCustomerLink::class,
             static fn (ContainerInterface $c) => new CustomerCheck\Writing\CustomerCheckProjectCustomerLink(
@@ -66,11 +71,26 @@ final class CheckRegistration {
                 $grants->allows(...),
             );
         });
+        $context->registerService(CheckSourceReader::class,
+            static fn (ContainerInterface $c) => new CheckSourceReader(
+                static fn (string $name, array $args, string $uid): array => $c->get(ToolRegistry::class)->call($name, $args, $uid),
+                static fn (string $uid, string $name): bool => $c->get(ToolRegistry::class)->allowsTool($uid, $name),
+            ));
+        $context->registerService(CustomerCheck\Reading\CommercialDossier::class,
+            static function (ContainerInterface $c): CustomerCheck\Reading\CommercialDossier {
+                $reader = $c->get(CheckSourceReader::class);
+                $sources = new CustomerCheck\Reading\CommercialDossierSources(
+                    $reader, $c->get(CustomerCheck\Writing\CustomerCheckDossierLinks::class),
+                );
+                return new CustomerCheck\Reading\CommercialDossier($reader->read(...), $sources->links(...));
+            });
         $context->registerService(CustomerCheck\CustomerCheckModule::class,
             static fn (ContainerInterface $c) => new CustomerCheck\CustomerCheckModule([
                 'customercheck_list_workspaces' => static fn () => $c->get(CustomerCheck\Tools\ListWorkspaces::class),
                 'customercheck_search_companies' => static fn () => $c->get(CustomerCheck\Tools\SearchCompanies::class),
                 'customercheck_read_company' => static fn () => $c->get(CustomerCheck\Tools\ReadCompany::class),
+                'customercheck_read_commercial_dossier' => static fn () => $c->get(CustomerCheck\Tools\ReadCommercialDossier::class),
+                'customercheck_read_dossier_link_history' => static fn () => $c->get(CustomerCheck\Tools\ReadDossierLinkHistory::class),
                 'customercheck_list_contacts' => static fn () => $c->get(CustomerCheck\Tools\ListContacts::class),
                 'customercheck_list_deals' => static fn () => $c->get(CustomerCheck\Tools\ListDeals::class),
                 'customercheck_list_activities' => static fn () => $c->get(CustomerCheck\Tools\ListActivities::class),
@@ -84,12 +104,51 @@ final class CheckRegistration {
                 'customercheck_create_activity' => static fn () => $c->get(CustomerCheck\Tools\CreateActivity::class),
                 'customercheck_complete_activity' => static fn () => $c->get(CustomerCheck\Tools\CompleteActivity::class),
                 'customercheck_link_projectcheck_customer' => static fn () => $c->get(CustomerCheck\Tools\LinkProjectCheckCustomer::class),
-            ], $c->get(CustomerCheck\Access\CustomerCheckAccess::class), $c->get(LoggerInterface::class)));
+                'customercheck_read_projectcheck_customer_link' => static fn () => $c->get(CustomerCheck\Tools\ReadProjectCheckCustomerLink::class),
+                'customercheck_unlink_projectcheck_customer' => static fn () => $c->get(CustomerCheck\Tools\UnlinkProjectCheckCustomer::class),
+                'customercheck_read_agreement' => static fn () => $c->get(CustomerCheck\Tools\ReadAgreement::class),
+                'customercheck_create_agreement' => static fn () => $c->get(CustomerCheck\Tools\CreateAgreement::class),
+                'customercheck_update_agreement' => static fn () => $c->get(CustomerCheck\Tools\UpdateAgreement::class),
+                'customercheck_set_company_archived' => static fn () => $c->get(CustomerCheck\Tools\SetCompanyArchived::class),
+                'customercheck_read_commercial_terms' => static fn () => $c->get(CustomerCheck\Tools\ReadCommercialTerms::class),
+                'customercheck_append_commercial_terms' => static fn () => $c->get(CustomerCheck\Tools\AppendCommercialTerms::class),
+                'customercheck_list_commercial_proposals' => static fn () => $c->get(CustomerCheck\Tools\ListCommercialProposals::class),
+                'customercheck_read_commercial_proposal' => static fn () => $c->get(CustomerCheck\Tools\ReadCommercialProposal::class),
+                'customercheck_create_commercial_proposal' => static fn () => $c->get(CustomerCheck\Tools\CreateCommercialProposal::class),
+                'customercheck_append_commercial_proposal_version' => static fn () => $c->get(CustomerCheck\Tools\AppendCommercialProposalVersion::class),
+                'customercheck_accept_commercial_proposal_version' => static fn () => $c->get(CustomerCheck\Tools\AcceptCommercialProposalVersion::class),
+                'customercheck_read_commercial_proposal_evidence' => static fn () => $c->get(CustomerCheck\Tools\ReadCommercialProposalEvidence::class),
+                'customercheck_attach_commercial_proposal_evidence' => static fn () => $c->get(CustomerCheck\Tools\AttachCommercialProposalEvidence::class),
+                'customercheck_read_accepted_proposal_project' => static fn () => $c->get(CustomerCheck\Tools\ReadAcceptedProposalProject::class),
+                'customercheck_link_accepted_proposal_project' => static fn () => $c->get(CustomerCheck\Tools\LinkAcceptedProposalProject::class),
+                'customercheck_detach_accepted_proposal_project' => static fn () => $c->get(CustomerCheck\Tools\DetachAcceptedProposalProject::class),
+                'customercheck_link_proposal_opportunity' => static fn () => $c->get(CustomerCheck\Tools\LinkProposalOpportunity::class),
+                'customercheck_detach_proposal_opportunity' => static fn () => $c->get(CustomerCheck\Tools\DetachProposalOpportunity::class),
+                'customercheck_link_accepted_proposal_contract' => static fn () => $c->get(CustomerCheck\Tools\LinkAcceptedProposalContract::class),
+                'customercheck_detach_accepted_proposal_contract' => static fn () => $c->get(CustomerCheck\Tools\DetachAcceptedProposalContract::class),
+            ],
+                $c->get(CustomerCheck\Access\CustomerCheckAccess::class),
+                $c->get(LoggerInterface::class),
+                $c->get(CustomerCheck\Integration\CustomerCheckNativeServices::class)->supportsCommercialTerms(...),
+                $c->get(CustomerCheck\Integration\CustomerCheckNativeServices::class)->supportsCommercialProposals(...),
+                $c->get(CustomerCheck\Integration\CustomerCheckNativeServices::class)->supportsCommercialProposalEvidence(...),
+                $c->get(CustomerCheck\Integration\CustomerCheckNativeServices::class)->supportsAcceptedProjectLinks(...),
+                $c->get(CustomerCheck\Integration\CustomerCheckNativeServices::class)->supportsDossierLinks(...),
+                $c->get(CustomerCheck\Integration\CustomerCheckNativeServices::class)->supportsDossierContracts(...),
+            ));
 
         $context->registerService(ProjectCheck\Integration\ProjectCheckNativeServices::class,
-            static fn (ContainerInterface $c) => new ProjectCheck\Integration\ProjectCheckNativeServices($c->get(...)));
+            static fn (ContainerInterface $c) => new ProjectCheck\Integration\ProjectCheckNativeServices(
+                $c->get(...), $c->get(\OCP\App\IAppManager::class), $c->get(\OCP\IDBConnection::class),
+            ));
         $context->registerService(ProjectCheck\Writing\ProjectCheckTimeEntries::class,
             static fn (ContainerInterface $c) => new ProjectCheck\Writing\ProjectCheckTimeEntries(
+                $c->get(ProjectCheck\Access\ProjectCheckAccess::class),
+                $c->get(ProjectCheck\Integration\ProjectCheckNativeServices::class),
+                $c->get(ProjectCheck\Integration\ProjectCheckTimeEntryLock::class)->acquire(...),
+            ));
+        $context->registerService(ProjectCheck\Writing\ProjectCheckBillingTransitions::class,
+            static fn (ContainerInterface $c) => new ProjectCheck\Writing\ProjectCheckBillingTransitions(
                 $c->get(ProjectCheck\Access\ProjectCheckAccess::class),
                 $c->get(ProjectCheck\Integration\ProjectCheckNativeServices::class),
                 $c->get(ProjectCheck\Integration\ProjectCheckTimeEntryLock::class)->acquire(...),
@@ -99,6 +158,9 @@ final class CheckRegistration {
                 self::factories($c, ProjectCheck\ProjectCheckToolCatalog::classes()),
                 $c->get(ProjectCheck\Access\ProjectCheckAccess::class),
                 $c->get(LoggerInterface::class),
+                $c->get(ProjectCheck\Integration\ProjectCheckNativeServices::class)->supportsProjectDetails(...),
+                $c->get(ProjectCheck\Integration\ProjectCheckNativeServices::class)->supportsBillingTransitions(...),
+                $c->get(ProjectCheck\Integration\ProjectCheckNativeServices::class)->supportsMissingPriceReport(...),
             ));
         $context->registerService(ContractCheck\Integration\ContractCheckNativeServices::class,
             static fn (ContainerInterface $c) => new ContractCheck\Integration\ContractCheckNativeServices($c->get(...)));
@@ -115,11 +177,41 @@ final class CheckRegistration {
             static fn (ContainerInterface $c) => new ContractCheck\Tools\CreateReviewTask(
                 $c->get(ContractCheck\Writing\ContractCheckReviewTaskWriter::class),
             ));
+        $context->registerService(ContractCheck\Writing\ContractCheckRenewalTaskWriter::class,
+            static fn (ContainerInterface $c) => new ContractCheck\Writing\ContractCheckRenewalTaskWriter(
+                $c->get(ContractCheck\Access\ContractCheckAccess::class),
+                $c->get(ContractCheck\Writing\StableRenewalTaskDav::class),
+                $c->get(ContractCheck\Db\RenewalTaskBindingStore::class),
+                $c->get(\OCA\Mcp\Mcp\Confirmation\SharedCollectionNotice::class),
+                $c->get(PlanState::class),
+                $c->get(OperationJournal::class),
+                $c->get(IDBConnection::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
+        $context->registerService(ContractCheck\Tools\ManageRenewalTask::class,
+            static fn (ContainerInterface $c) => new ContractCheck\Tools\ManageRenewalTask(
+                $c->get(ContractCheck\Writing\ContractCheckRenewalTaskWriter::class),
+            ));
         $context->registerService(ContractCheck\ContractCheckModule::class,
             static fn (ContainerInterface $c) => new ContractCheck\ContractCheckModule(
                 self::factories($c, ContractCheck\ContractCheckToolCatalog::classes()),
                 $c->get(ContractCheck\Access\ContractCheckAccess::class),
                 $c->get(LoggerInterface::class),
+                static fn (): bool => in_array($c->get(IAppManager::class)->getAppVersion(ContractCheck\Integration\ContractCheckNativeServices::APP), [
+                    ContractCheck\Integration\ContractCheckNativeServices::COST_PARTY_VERSION,
+                    ContractCheck\Integration\ContractCheckNativeServices::BUDGET_DOCUMENT_LINK_VERSION,
+                    ContractCheck\Integration\ContractCheckNativeServices::COMMERCIAL_DOSSIER_VERSION,
+                ], true),
+                static fn (): bool => $c->get(IDBConnection::class)->tableExists('mcp_cc_renewal_tasks'),
+                static fn (): bool => in_array($c->get(IAppManager::class)->getAppVersion(BudgetCheck\Integration\BudgetCheckNativeServices::APP), [
+                    BudgetCheck\Integration\BudgetCheckNativeServices::CONTRACT_DOCUMENT_LINK_COMPANION_VERSION,
+                    BudgetCheck\Integration\BudgetCheckNativeServices::PROCUREMENT_RECEIPT_UI_VERSION,
+                    BudgetCheck\Integration\BudgetCheckNativeServices::PROJECT_MARGIN_COMPANION_VERSION,
+                    BudgetCheck\Integration\BudgetCheckNativeServices::TRANSACTION_IMPORT_COMPANION_VERSION,
+                    BudgetCheck\Integration\BudgetCheckNativeServices::EXPENSE_REIMBURSEMENT_COMPANION_VERSION,
+                ], true)
+                    && $c->get(IDBConnection::class)->tableExists('cc_budget_doc_links')
+                    && $c->get(ContractCheck\Integration\ContractCheckNativeServices::class)->supportsBudgetDocumentLinks(),
             ));
         $context->registerService(InventoryCheck\Integration\InventoryCheckNativeServices::class,
             static fn (ContainerInterface $c) => new InventoryCheck\Integration\InventoryCheckNativeServices($c->get(...)));
@@ -146,9 +238,62 @@ final class CheckRegistration {
                 self::factories($c, InventoryCheck\InventoryCheckToolCatalog::classes()),
                 $c->get(InventoryCheck\Access\InventoryCheckAccess::class),
                 $c->get(LoggerInterface::class),
+                static function () use ($c): string {
+                    $apps = $c->get(IAppManager::class);
+                    if (!in_array($apps->getAppVersion(InventoryCheck\Integration\InventoryCheckNativeServices::APP),
+                        [InventoryCheck\Integration\InventoryCheckNativeServices::CYCLE_COUNT_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::ASSETS_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::TRACKED_MOVEMENT_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::TRACKED_STOCK_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::ASSET_LOANS_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::ASSET_FILES_VERSION], true)) {
+                        return 'native_extension_required';
+                    }
+                    return $c->get(InventoryCheck\Integration\InventoryCheckNativeServices::class)->cycleCountStatus();
+                },
+                static function () use ($c): string {
+                    $apps = $c->get(IAppManager::class);
+                    if (!in_array($apps->getAppVersion(InventoryCheck\Integration\InventoryCheckNativeServices::APP),
+                        [InventoryCheck\Integration\InventoryCheckNativeServices::ASSETS_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::TRACKED_MOVEMENT_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::TRACKED_STOCK_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::ASSET_LOANS_VERSION,
+                            InventoryCheck\Integration\InventoryCheckNativeServices::ASSET_FILES_VERSION], true)) {
+                        return 'native_extension_required';
+                    }
+                    return $c->get(InventoryCheck\Integration\InventoryCheckNativeServices::class)->assetStatus();
+                },
+                $c->get(InventoryCheck\Integration\InventoryCheckNativeServices::class)->trackedStockPageStatus(...),
+                $c->get(InventoryCheck\Integration\InventoryCheckNativeServices::class)->assetLoanStatus(...),
+                $c->get(InventoryCheck\Integration\InventoryCheckNativeServices::class)->assetFileStatus(...),
             ));
         $context->registerService(BudgetCheck\Integration\BudgetCheckNativeServices::class,
             static fn (ContainerInterface $c) => new BudgetCheck\Integration\BudgetCheckNativeServices($c->get(...)));
+        $context->registerService(BudgetCheck\Writing\BudgetCheckWorkspaceSettings::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Writing\BudgetCheckWorkspaceSettings(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(BudgetCheck\Presentation\WorkspaceRecord::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Writing\BudgetCheckCategories::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Writing\BudgetCheckCategories(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Budgets\BudgetCheckTargetManagement::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Budgets\BudgetCheckTargetManagement(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Writing\BudgetCheckRecurringRules::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Writing\BudgetCheckRecurringRules(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(IDBConnection::class),
+            ));
         $context->registerService(BudgetCheck\Writing\BudgetCheckTargets::class,
             static fn (ContainerInterface $c) => new BudgetCheck\Writing\BudgetCheckTargets(
                 $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
@@ -174,10 +319,88 @@ final class CheckRegistration {
                 $c->get(BudgetCheck\Receipts\BudgetCheckReceiptLinks::class),
                 $c->get(CheckWriteGrants::class)->allows(...),
             ));
+        $context->registerService(BudgetCheck\Tools\ListTransactionReceipts::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Tools\ListTransactionReceipts(
+                $c->get(BudgetCheck\Receipts\BudgetCheckReceiptLinks::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
         $context->registerService(BudgetCheck\Tools\ReadProjectOperations::class,
             static fn (ContainerInterface $c) => new BudgetCheck\Tools\ReadProjectOperations(
                 $c->get(BudgetCheck\Reading\BudgetCheckReader::class),
                 static fn (string $uid, int $id): array => $c->get(ProjectCheck\Reading\ProjectCheckReader::class)->readProject(['projectId' => $id], $uid),
+                $c->get(BudgetCheck\Reports\LinkedProjectPeriod::class),
+            ));
+        $context->registerService(BudgetCheck\Reports\ProjectMarginReview::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Reports\ProjectMarginReview(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(BudgetCheck\ProjectWorkspaceLinks\BudgetCheckProjectWorkspaceLinks::class),
+                $c->get(BudgetCheck\Reading\BudgetCheckReader::class),
+                $c->get(BudgetCheck\Reports\ProjectMarginSources::class),
+                $c->get(\OCP\AppFramework\Utility\ITimeFactory::class),
+                $c->get(ProjectCheck\Access\ProjectCheckAccess::class)->requireProjectEditor(...),
+            ));
+        $context->registerService(BudgetCheck\Reports\LinkedProjectPeriod::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Reports\LinkedProjectPeriod(
+                $c->get(BudgetCheck\ProjectWorkspaceLinks\BudgetCheckProjectWorkspaceLinks::class),
+                $c->get(BudgetCheck\Reading\BudgetCheckReader::class),
+                static fn (array $scope, string $uid): array => $c->get(ProjectCheck\Reading\ProjectCheckReader::class)->listProjectTimeEntries($scope, $uid),
+                $c->get(BudgetCheck\Reports\ProjectDocumentEvidence::class),
+                $c->get(BudgetCheck\Reports\ProjectMarginReview::class),
+            ));
+        $context->registerService(BudgetCheck\Treasury\BudgetCheckTreasury::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Treasury\BudgetCheckTreasury(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Treasury\StatementSourceFile::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Treasury\StatementSourceFile(
+                $c->get(\OCP\Files\IRootFolder::class),
+                $c->get(\OCA\Mcp\Access\ResourceScope\FilesAccessGuard::class),
+            ));
+        $context->registerService(BudgetCheck\Treasury\BudgetCheckStatements::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Treasury\BudgetCheckStatements(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(BudgetCheck\Treasury\StatementSourceFile::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Documents\BudgetCheckEconomicDocuments::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Documents\BudgetCheckEconomicDocuments(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(BudgetCheck\Receipts\BudgetCheckReceiptFiles::class),
+                $c->get(IDBConnection::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
+        $context->registerService(BudgetCheck\Documents\BudgetCheckCounterparties::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Documents\BudgetCheckCounterparties(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\AnnualPlans\BudgetCheckAnnualPlans::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\AnnualPlans\BudgetCheckAnnualPlans(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(IDBConnection::class),
+            ));
+        $context->registerService(BudgetCheck\Reports\BudgetCheckPendingWork::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\Reports\BudgetCheckPendingWork(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
+                $c->get(BudgetCheck\Debts\InternalDebtOperations::class),
+                $c->get(BudgetCheck\Documents\BudgetCheckEconomicDocuments::class),
+                $c->get(BudgetCheck\Reading\BudgetCheckReader::class),
+                $c->get(BudgetCheck\Receipts\BudgetCheckReceiptLinks::class),
+                $c->get(BudgetCheck\AnnualPlans\BudgetCheckAnnualPlans::class),
+                $c->get(CheckWriteGrants::class)->allows(...),
+            ));
+        $context->registerService(BudgetCheck\ProjectWorkspaceLinks\BudgetCheckProjectWorkspaceLinks::class,
+            static fn (ContainerInterface $c) => new BudgetCheck\ProjectWorkspaceLinks\BudgetCheckProjectWorkspaceLinks(
+                $c->get(BudgetCheck\Access\BudgetCheckAccess::class),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class),
             ));
         $context->registerService(BudgetCheck\BudgetCheckModule::class,
             static fn (ContainerInterface $c) => new BudgetCheck\BudgetCheckModule(
@@ -186,6 +409,43 @@ final class CheckRegistration {
                 $c->get(LoggerInterface::class),
                 $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->supportsFileReferences(...),
                 $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->supportsInternalDebts(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->internalDebtStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->fileReferenceStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->partnerBalanceStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->expenseSplitStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->amountRevisionStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->occurrenceHistoryStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->treasuryStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->statementStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->economicDocumentStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->annualPlanStatus(...),
+                static function () use ($c): string {
+                    $apps = $c->get(IAppManager::class);
+                    if (!in_array($apps->getAppVersion(BudgetCheck\Integration\BudgetCheckNativeServices::APP), [
+                        BudgetCheck\Integration\BudgetCheckNativeServices::PROJECT_LINKS_COMPANION_VERSION,
+                        BudgetCheck\Integration\BudgetCheckNativeServices::MONTH_CLOSE_COMPANION_VERSION,
+                        BudgetCheck\Integration\BudgetCheckNativeServices::CONTRACT_DOCUMENT_LINK_COMPANION_VERSION,
+                        BudgetCheck\Integration\BudgetCheckNativeServices::PROCUREMENT_RECEIPT_UI_VERSION,
+                        BudgetCheck\Integration\BudgetCheckNativeServices::PROJECT_MARGIN_COMPANION_VERSION,
+                        BudgetCheck\Integration\BudgetCheckNativeServices::TRANSACTION_IMPORT_COMPANION_VERSION,
+                        BudgetCheck\Integration\BudgetCheckNativeServices::EXPENSE_REIMBURSEMENT_COMPANION_VERSION,
+                    ], true)
+                        || !in_array($apps->getAppVersion(ProjectCheck\Integration\ProjectCheckNativeServices::APP), [
+                        ProjectCheck\Integration\ProjectCheckNativeServices::PROJECT_LINKS_VERSION,
+                        ProjectCheck\Integration\ProjectCheckNativeServices::BILLING_TRANSITION_VERSION,
+                    ], true)) {
+                        return 'native_extension_required';
+                    }
+                    return $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->projectWorkspaceLinkStatus();
+                },
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->monthlyCloseStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->economicIntakeStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->statementChainStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->cashCommitmentStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->procurementLinkStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->projectMarginStatus(...),
+                $c->get(BudgetCheck\Import\BudgetCheckTransactionImport::class)->nativeStatus(...),
+                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->reimbursementLinkStatus(...),
             ));
         $context->registerService(MaintenanceCheck\Integration\MaintenanceCheckNativeServices::class,
             static fn (ContainerInterface $c) => new MaintenanceCheck\Integration\MaintenanceCheckNativeServices($c->get(...)));
@@ -268,6 +528,12 @@ final class CheckRegistration {
             ));
         $context->registerService(ExpenseCheck\Integration\ExpenseCheckNativeServices::class,
             static fn (ContainerInterface $c) => new ExpenseCheck\Integration\ExpenseCheckNativeServices($c->get(...)));
+        $context->registerService(ExpenseCheck\Reading\ProjectExpenseTotalsReader::class,
+            static fn (ContainerInterface $c) => new ExpenseCheck\Reading\ProjectExpenseTotalsReader(
+                $c->get(ExpenseCheck\Access\ExpenseCheckAccess::class),
+                $c->get(ProjectCheck\Access\ProjectCheckAccess::class),
+                $c->get(ExpenseCheck\Integration\ExpenseCheckNativeServices::class),
+            ));
         $context->registerService(ExpenseCheck\Writing\ExpenseCheckReceiptFiling::class,
             static fn (ContainerInterface $c) => new ExpenseCheck\Writing\ExpenseCheckReceiptFiling(
                 $c->get(ExpenseCheck\Access\ExpenseCheckAccess::class),
@@ -283,6 +549,7 @@ final class CheckRegistration {
                 self::factories($c, ExpenseCheck\ExpenseCheckToolCatalog::classes()),
                 $c->get(ExpenseCheck\Access\ExpenseCheckAccess::class),
                 $c->get(LoggerInterface::class),
+                $c->get(ExpenseCheck\Integration\ExpenseCheckNativeServices::class)->projectTotalsStatus(...),
             ));
         $context->registerService(DutyCheck\Integration\DutyCheckNativeServices::class,
             static fn (ContainerInterface $c) => new DutyCheck\Integration\DutyCheckNativeServices($c->get(...)));

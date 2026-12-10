@@ -37,7 +37,11 @@ final class InventoryCheckAdjustments {
         }
         $reason = $this->rules->normalizeReason($arguments['reason'] ?? null);
         $reasonCode = $this->rules->normalizeReasonCode($arguments['reasonCode'] ?? null);
-        $lotCode = $this->rules->normalizeLotCode($arguments['lotCode'] ?? null, (string)($target['item']['trackMode'] ?? 'none'));
+        $trackMode = (string)($target['item']['trackMode'] ?? 'none');
+        if ($delta < 0) {
+            $this->native->requireTrackedSource($trackMode);
+        }
+        $lotCode = $this->rules->normalizeLotCode($arguments['lotCode'] ?? null, $trackMode);
         $displayDelta = (string)$this->rules->toDisplay($delta);
         if ($delta > 0) {
             $displayDelta = '+' . $displayDelta;
@@ -49,7 +53,7 @@ final class InventoryCheckAdjustments {
                 'itemName' => (string)($target['item']['name'] ?? ''),
                 'locationId' => (int)$target['location']['id'],
                 'locationName' => (string)($target['location']['name'] ?? ''),
-                'trackMode' => (string)($target['item']['trackMode'] ?? 'none'),
+                'trackMode' => $trackMode,
             ],
             'change' => [
                 'deltaStorage' => $delta,

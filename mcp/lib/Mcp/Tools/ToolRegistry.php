@@ -14,6 +14,7 @@ use OCA\Mcp\Mcp\Tools\Discovery\ToolPublication;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability;
 
 use OCA\Mcp\Mcp\Guide\ToolGuide;
+use Closure;
 
 use OCA\Mcp\Mcp\Tools\Validation\UnknownToolException;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
@@ -31,11 +32,15 @@ use OCA\Mcp\Access\Policy\Resolution\GrantUnknown;
 class ToolRegistry {
     private ?ToolGuide $guide = null;
 
-    /** @param list<ToolModule> $modules explicit module list, in tools/list order */
+    /**
+     * @param list<ToolModule> $modules explicit module list, in tools/list order
+     * @param null|Closure(list<ToolModule>, string):array $checkCapabilities deployment capability provider
+     */
     public function __construct(
         private array $modules,
         private ToolAvailability $availability,
         private ToolExecutor $executor,
+        private ?Closure $checkCapabilities = null,
     ) {}
 
     /**
@@ -80,6 +85,25 @@ class ToolRegistry {
      */
     public function definitions(string $userId): array {
         return $this->visibleDefinitions($userId, true);
+    }
+
+    /** @return array<string, array<string, array<string, string>>> */
+    public function checkCapabilities(string $userId): array {
+        return $this->checkCapabilities !== null ? ($this->checkCapabilities)($this->modules, $userId) : [];
+    }
+
+    public function admitsWriteIn(string $name, string $uid, array $moduleClasses): bool {
+        foreach ($this->modules as $module) {
+            if (!in_array($module::class, $moduleClasses, true)) {
+                continue;
+            }
+            foreach ($module->definitions() as $definition) {
+                if ($definition['name'] === $name && WriteGate::isWrite($definition)) {
+                    return $this->availability->permits($module, $uid) && $this->availability->allowed($definition, $uid);
+                }
+            }
+        }
+        return false;
     }
 
     /** Selectable definitions, before applying the subject's MCP grants. */

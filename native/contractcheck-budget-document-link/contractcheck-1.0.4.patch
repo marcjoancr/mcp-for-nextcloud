@@ -1,0 +1,688 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index a76cd7a..ac47651 100644
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -63,7 +63,7 @@ Eine deterministische Fristen-Engine rechnet den nächsten Kündigungstermin fü
+ - MySQL oder PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.0.4.2</version>
++	<version>1.0.4.3</version>
+ 	<licence>agpl</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de/">Software by Design GbR</author>
+ 	<namespace>ContractCheck</namespace>
+diff --git a/appinfo/version b/appinfo/version
+index ac378a1..af11884 100644
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.0.4.2
++1.0.4.3
+diff --git a/lib/AppInfo/Application.php b/lib/AppInfo/Application.php
+index 4f2387b..6034fe1 100644
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -141,6 +141,79 @@ class Application extends App implements IBootstrap
+ 			);
+ 		});
+ 
++		$context->registerService(\OCA\ContractCheck\Service\ContractBudgetDocumentLinkService::class, function ($c): \OCA\ContractCheck\Service\ContractBudgetDocumentLinkService {
++			$db = $c->get(IDBConnection::class);
++			$authorizeBudget = static function (int $workspaceId, int $documentId, ?int $allocationId, string $uid) use ($c, $db): array {
++				$apps = $c->get(IAppManager::class);
++				$user = $c->get(\OCP\IUserManager::class)->get($uid);
++				if ($user === null || !$user->isEnabled() || !$apps->isEnabledForUser('budgetcheck', $user)
++					|| $apps->getAppVersion('budgetcheck') !== '1.6.1.9') {
++					throw new \OCA\ContractCheck\Exception\NotFoundException('BudgetCheck document not found');
++				}
++				try {
++					$access = \OCP\Server::get(\OCA\BudgetCheck\Service\AccessControlService::class);
++					$workspaces = \OCP\Server::get(\OCA\BudgetCheck\Service\WorkspaceService::class);
++					if (!$access->canUseApp($uid)) {
++						throw new \OCA\ContractCheck\Exception\NotFoundException('BudgetCheck document not found');
++					}
++					$access->ensureMinimumRole($workspaceId, $uid, \OCA\BudgetCheck\Service\AccessControlService::ROLE_MANAGER);
++					$workspaces->getForUser($workspaceId, $uid);
++					if (!$db->tableExists('bc_economic_docs') || ($allocationId !== null
++						&& (!$db->tableExists('bc_economic_doc_allocs') || !$db->tableExists('bc_economic_doc_lines')))) {
++						throw new \OCA\ContractCheck\Exception\NotFoundException('BudgetCheck document not found');
++					}
++					$qb = $db->getQueryBuilder();
++					$result = $qb->select('id', 'preview_hash')->from('bc_economic_docs')
++						->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)))
++						->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($documentId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)))
++						->executeQuery();
++					try { $document = $result->fetch(); } finally { $result->closeCursor(); }
++					if ($document === false) {
++						throw new \OCA\ContractCheck\Exception\NotFoundException('BudgetCheck document not found');
++					}
++					$allocationIdentity = '';
++					if ($allocationId !== null) {
++						$qb = $db->getQueryBuilder();
++						$result = $qb->select('a.id', 'a.expense_workspace_id')->from('bc_economic_doc_allocs', 'a')
++							->innerJoin('a', 'bc_economic_doc_lines', 'l', $qb->expr()->andX(
++								$qb->expr()->eq('l.workspace_id', 'a.workspace_id'),
++								$qb->expr()->eq('l.id', 'a.document_line_id'),
++							))
++							->where($qb->expr()->eq('a.workspace_id', $qb->createNamedParameter($workspaceId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)))
++							->andWhere($qb->expr()->eq('a.id', $qb->createNamedParameter($allocationId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)))
++							->andWhere($qb->expr()->eq('l.document_id', $qb->createNamedParameter($documentId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)))
++							->executeQuery();
++						try { $allocation = $result->fetch(); } finally { $result->closeCursor(); }
++						if ($allocation === false) {
++							throw new \OCA\ContractCheck\Exception\NotFoundException('BudgetCheck allocation not found');
++						}
++						// Match the native economic-document detail policy without
++						// walking every document line/allocation: each reference is
++						// visible only to a manager of its linked expense workspace.
++						$expenseWorkspaceId = (int)$allocation['expense_workspace_id'];
++						$access->ensureMinimumRole($expenseWorkspaceId, $uid, \OCA\BudgetCheck\Service\AccessControlService::ROLE_MANAGER);
++						$workspaces->getForUser($expenseWorkspaceId, $uid);
++						$allocationIdentity = ':' . (int)$allocation['id'];
++					}
++					return ['documentIdentity' => $workspaceId . ':' . $documentId . ':' . (string)$document['preview_hash'] . $allocationIdentity];
++				} catch (\OCA\ContractCheck\Exception\NotFoundException $error) {
++					throw $error;
++				} catch (\Throwable) {
++					throw new \OCA\ContractCheck\Exception\NotFoundException('BudgetCheck document not found');
++				}
++			};
++			return new \OCA\ContractCheck\Service\ContractBudgetDocumentLinkService(
++				$db,
++				$c->get(\OCA\ContractCheck\Service\ContractService::class),
++				$c->get(AccessService::class),
++				$c->get(\OCA\ContractCheck\Db\ContractDocumentMapper::class),
++				$c->get(IRootFolder::class),
++				$c->get(\OCA\ContractCheck\Service\AuditService::class),
++				$c->get(\OCA\ContractCheck\Service\Clock::class),
++				$authorizeBudget(...),
++			);
++		});
++
+ 		$context->registerMiddleware(AccessMiddleware::class);
+ 		$context->registerNotifierService(Notifier::class);
+ 		$context->registerDashboardWidget(DeadlineWidget::class);
+diff --git a/lib/Db/ContractCheckTableCatalog.php b/lib/Db/ContractCheckTableCatalog.php
+index e04a7e5..5aafa06 100644
+--- a/lib/Db/ContractCheckTableCatalog.php
++++ b/lib/Db/ContractCheckTableCatalog.php
+@@ -18,6 +18,7 @@ final class ContractCheckTableCatalog
+ 	 */
+ 	public const TABLES = [
+ 		'cc_contracts',
++		'cc_budget_doc_links',
+ 		'cc_costs',
+ 		'cc_documents',
+ 		'cc_events',
+diff --git a/lib/Migration/Version1003Date20261210110000.php b/lib/Migration/Version1003Date20261210110000.php
+new file mode 100644
+index 0000000..7cda002
+--- /dev/null
++++ b/lib/Migration/Version1003Date20261210110000.php
+@@ -0,0 +1,54 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Alexander Mäule <info@software-by-design.de>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\ContractCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Durable exact references from ContractCheck files to BudgetCheck economic documents/allocations. */
++final class Version1003Date20261210110000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		if ($schema->hasTable('cc_budget_doc_links')) {
++			return $schema;
++		}
++		$table = $schema->createTable('cc_budget_doc_links');
++		$table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++		$table->addColumn('contract_id', 'bigint', ['notnull' => true]);
++		$table->addColumn('contract_document_id', 'bigint', ['notnull' => true]);
++		// Retained privately so historical authorization can be checked after
++		// the ContractCheck document association is removed.
++		$table->addColumn('source_file_id', 'bigint', ['notnull' => true]);
++		$table->addColumn('budget_workspace_id', 'bigint', ['notnull' => true]);
++		$table->addColumn('budget_document_id', 'bigint', ['notnull' => true]);
++		$table->addColumn('allocation_id', 'bigint', ['notnull' => true, 'default' => 0]);
++		$table->addColumn('state', 'string', ['notnull' => true, 'length' => 12, 'default' => 'linked']);
++		$table->addColumn('request_key', 'string', ['notnull' => true, 'length' => 64]);
++		$table->addColumn('intent_hash', 'string', ['notnull' => true, 'length' => 64]);
++		$table->addColumn('preview_hash', 'string', ['notnull' => true, 'length' => 64]);
++		$table->addColumn('revision', 'bigint', ['notnull' => true, 'default' => 1]);
++		$table->addColumn('created_by', 'string', ['notnull' => true, 'length' => 64]);
++		$table->addColumn('created_at', 'datetime', ['notnull' => true]);
++		$table->addColumn('detached_by', 'string', ['notnull' => false, 'length' => 64]);
++		$table->addColumn('detached_at', 'datetime', ['notnull' => false]);
++		$table->addColumn('detach_request_key', 'string', ['notnull' => false, 'length' => 64]);
++		$table->addColumn('detach_reason', 'string', ['notnull' => false, 'length' => 500]);
++		$table->setPrimaryKey(['id']);
++		$table->addUniqueIndex(['contract_id', 'request_key']);
++		$table->addUniqueIndex(['contract_document_id', 'budget_workspace_id', 'budget_document_id', 'allocation_id']);
++		$table->addIndex(['contract_id', 'id']);
++		$table->addIndex(['contract_document_id', 'state', 'id']);
++		$table->addIndex(['budget_workspace_id', 'budget_document_id', 'id']);
++		return $schema;
++	}
++}
+diff --git a/lib/Repair/SchemaTableCatalog.php b/lib/Repair/SchemaTableCatalog.php
+index f7231f0..281f21b 100644
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -22,6 +22,7 @@ final class SchemaTableCatalog
+ 	/** @var list<string> */
+ 	public const EXPECTED_TABLES = [
+ 		'cc_contracts',
++		'cc_budget_doc_links',
+ 		'cc_costs',
+ 		'cc_documents',
+ 		'cc_events',
+diff --git a/lib/Repair/UninstallDropTables.php b/lib/Repair/UninstallDropTables.php
+index 488e9d0..6346de0 100644
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -46,6 +46,7 @@ final class UninstallDropTables implements IRepairStep
+ 	 */
+ 	public const TABLES = [
+ 		'cc_contracts',
++		'cc_budget_doc_links',
+ 		'cc_costs',
+ 		'cc_documents',
+ 		'cc_events',
+diff --git a/lib/Service/ContractBudgetDocumentLinkService.php b/lib/Service/ContractBudgetDocumentLinkService.php
+new file mode 100644
+index 0000000..c4b9070
+--- /dev/null
++++ b/lib/Service/ContractBudgetDocumentLinkService.php
+@@ -0,0 +1,406 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Alexander Mäule <info@software-by-design.de>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\ContractCheck\Service;
++
++use Closure;
++use OCA\ContractCheck\Db\ContractDocumentMapper;
++use OCA\ContractCheck\Exception\ConflictException;
++use OCA\ContractCheck\Exception\NotFoundException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\Files\File;
++use OCP\Files\IRootFolder;
++use OCP\IDBConnection;
++
++/**
++ * ContractCheck-owned exact references to BudgetCheck economic documents and
++ * existing allocations. Stores IDs and lifecycle metadata only: no money,
++ * ledger rows, file bytes, project inference, or payment evidence.
++ */
++final class ContractBudgetDocumentLinkService
++{
++	private const TABLE = 'cc_budget_doc_links';
++
++	/**
++	 * $authorizeBudget must recheck BudgetCheck app enablement, its app gate,
++	 * workspace manager role, exact document membership and optional exact
++	 * allocation-to-document membership. It returns only the validated IDs.
++	 * @param Closure(int,int,int|null,string):array $authorizeBudget
++	 */
++	public function __construct(
++		private readonly IDBConnection $db,
++		private readonly ContractService $contracts,
++		private readonly AccessService $contractAccess,
++		private readonly ContractDocumentMapper $contractDocuments,
++		private readonly IRootFolder $rootFolder,
++		private readonly AuditService $audit,
++		private readonly Clock $clock,
++		private readonly Closure $authorizeBudget,
++	) {
++	}
++
++	/** Non-mutating review of one exact ContractCheck file and BudgetCheck document/allocation pair. */
++	public function previewLink(
++		int $contractId,
++		int $contractDocumentId,
++		int $budgetWorkspaceId,
++		int $budgetDocumentId,
++		?int $allocationId,
++		string $requestKey,
++		string $actorUid,
++	): array {
++		$requestKey = $this->requestKey($requestKey);
++		$identity = $this->authorizePair($contractId, $contractDocumentId, $budgetWorkspaceId, $budgetDocumentId, $allocationId, $actorUid);
++		$intent = $identity + ['requestKey' => $requestKey, 'actorUid' => $actorUid];
++		$hash = hash('sha256', $this->canonical($intent));
++		return [
++			'contractId' => $contractId,
++			'contractDocumentId' => $contractDocumentId,
++			'budgetWorkspaceId' => $budgetWorkspaceId,
++			'budgetDocumentId' => $budgetDocumentId,
++			'allocationId' => $allocationId,
++			'requestKey' => $requestKey,
++			'previewHash' => $hash,
++			'amountCopied' => false,
++			'ledgerMovementCreated' => false,
++		];
++	}
++
++	/** Confirm the reviewed exact IDs atomically with the ContractCheck audit row. */
++	public function confirmLink(
++		int $contractId,
++		int $contractDocumentId,
++		int $budgetWorkspaceId,
++		int $budgetDocumentId,
++		?int $allocationId,
++		string $requestKey,
++		string $expectedPreviewHash,
++		string $actorUid,
++	): array {
++		$requestKey = $this->requestKey($requestKey);
++		$this->assertHash($expectedPreviewHash);
++		$this->authorizePair($contractId, $contractDocumentId, $budgetWorkspaceId, $budgetDocumentId, $allocationId, $actorUid);
++		return $this->transaction(function () use ($contractId, $contractDocumentId, $budgetWorkspaceId, $budgetDocumentId, $allocationId, $requestKey, $expectedPreviewHash, $actorUid): array {
++			$this->lockPair($budgetWorkspaceId, $contractId, $contractDocumentId);
++			$identity = $this->authorizePair($contractId, $contractDocumentId, $budgetWorkspaceId, $budgetDocumentId, $allocationId, $actorUid);
++			$intent = $identity + ['requestKey' => $requestKey, 'actorUid' => $actorUid];
++			$intentHash = hash('sha256', $this->canonical($intent));
++			$actualPreview = hash('sha256', $this->canonical($intent));
++			if (!hash_equals($expectedPreviewHash, $actualPreview)) {
++				throw new ConflictException('The reviewed relationship changed; preview it again.');
++			}
++
++			$existing = $this->findByRequestKey($contractId, $requestKey);
++			if ($existing !== null) {
++				if (!hash_equals((string)$existing['intent_hash'], $intentHash)
++					|| !hash_equals((string)$existing['preview_hash'], $expectedPreviewHash)) {
++					throw new ConflictException('This relationship request key was used with different IDs.');
++				}
++				return $this->publicRow($existing, true);
++			}
++			if ($this->findByTarget($contractDocumentId, $budgetWorkspaceId, $budgetDocumentId, $allocationId ?? 0) !== null) {
++				throw new ConflictException('This exact relationship already exists or was detached; use its existing history.');
++			}
++
++			$now = $this->clock->now();
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert(self::TABLE)
++				->values([
++					'contract_id' => $qb->createNamedParameter($contractId, IQueryBuilder::PARAM_INT),
++					'contract_document_id' => $qb->createNamedParameter($contractDocumentId, IQueryBuilder::PARAM_INT),
++					'source_file_id' => $qb->createNamedParameter((int)$identity['sourceFileId'], IQueryBuilder::PARAM_INT),
++					'budget_workspace_id' => $qb->createNamedParameter($budgetWorkspaceId, IQueryBuilder::PARAM_INT),
++					'budget_document_id' => $qb->createNamedParameter($budgetDocumentId, IQueryBuilder::PARAM_INT),
++					'allocation_id' => $qb->createNamedParameter($allocationId ?? 0, IQueryBuilder::PARAM_INT),
++					'state' => $qb->createNamedParameter('linked'),
++					'request_key' => $qb->createNamedParameter($requestKey),
++					'intent_hash' => $qb->createNamedParameter($intentHash),
++					'preview_hash' => $qb->createNamedParameter($expectedPreviewHash),
++					'revision' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT),
++					'created_by' => $qb->createNamedParameter($actorUid),
++					'created_at' => $qb->createNamedParameter($now->format('Y-m-d H:i:s')),
++				]);
++			$qb->executeStatement();
++			$id = (int)$this->db->lastInsertId(self::TABLE);
++			$this->audit->record($contractId, 'budget_document_linked', $actorUid, [
++				'linkId' => $id,
++				'contractDocumentId' => $contractDocumentId,
++				'budgetWorkspaceId' => $budgetWorkspaceId,
++				'budgetDocumentId' => $budgetDocumentId,
++				'allocationId' => $allocationId,
++			]);
++			$row = $this->findById($id);
++			if ($row === null) {
++				throw new \RuntimeException('The confirmed relationship could not be reloaded.');
++			}
++			return $this->publicRow($row, false);
++		});
++	}
++
++	/** Exact-ID read. Both apps, the contract file ACL, and optional allocation membership are rechecked. */
++	public function readLink(int $linkId, string $actorUid): array
++	{
++		$row = $this->findById($linkId);
++		if ($row === null) {
++			throw new NotFoundException('Relationship not found');
++		}
++		$this->authorizePair(
++			(int)$row['contract_id'], (int)$row['contract_document_id'], (int)$row['budget_workspace_id'],
++			(int)$row['budget_document_id'], (int)$row['allocation_id'] === 0 ? null : (int)$row['allocation_id'], $actorUid,
++			(string)$row['state'] === 'linked', (int)$row['source_file_id'],
++		);
++		return $this->publicRow($row, false);
++	}
++
++	/** Internal MCP ACL helper: source file IDs are never included in public link views. */
++	public function sourceFileIdForActor(int $linkId, string $actorUid): int
++	{
++		$row = $this->findById($linkId);
++		if ($row === null) { throw new NotFoundException('Relationship not found'); }
++		$this->authorizePair(
++			(int)$row['contract_id'], (int)$row['contract_document_id'], (int)$row['budget_workspace_id'],
++			(int)$row['budget_document_id'], (int)$row['allocation_id'] === 0 ? null : (int)$row['allocation_id'], $actorUid,
++			(string)$row['state'] === 'linked', (int)$row['source_file_id'],
++		);
++		return (int)$row['source_file_id'];
++	}
++
++	/** Preview an explicit detach; archived contracts remain linked until a manager detaches them. */
++	public function previewDetach(int $linkId, string $reason, string $requestKey, string $actorUid): array
++	{
++		$reason = $this->reason($reason);
++		$requestKey = $this->requestKey($requestKey);
++		$row = $this->findById($linkId);
++		if ($row === null) { throw new NotFoundException('Relationship not found'); }
++		$this->authorizePair(
++			(int)$row['contract_id'], (int)$row['contract_document_id'], (int)$row['budget_workspace_id'],
++			(int)$row['budget_document_id'], (int)$row['allocation_id'] === 0 ? null : (int)$row['allocation_id'], $actorUid,
++			(string)$row['state'] === 'linked', (int)$row['source_file_id'],
++		);
++		$intent = ['linkId' => $linkId, 'revision' => (int)$row['revision'], 'state' => (string)$row['state'], 'reason' => $reason, 'requestKey' => $requestKey, 'actorUid' => $actorUid];
++		return ['linkId' => $linkId, 'state' => (string)$row['state'], 'reason' => $reason,
++			'requestKey' => $requestKey, 'previewHash' => hash('sha256', $this->canonical($intent)), 'ledgerMovementCreated' => false];
++	}
++
++	/** Detach preserves the immutable link IDs and reason as history; no economic or file row is changed. */
++	public function detach(int $linkId, string $reason, string $requestKey, string $expectedPreviewHash, string $actorUid): array
++	{
++		$reason = $this->reason($reason);
++		$requestKey = $this->requestKey($requestKey);
++		$this->assertHash($expectedPreviewHash);
++		$row = $this->findById($linkId);
++		if ($row === null) { throw new NotFoundException('Relationship not found'); }
++		$this->authorizePair(
++			(int)$row['contract_id'], (int)$row['contract_document_id'], (int)$row['budget_workspace_id'],
++			(int)$row['budget_document_id'], (int)$row['allocation_id'] === 0 ? null : (int)$row['allocation_id'], $actorUid,
++			(string)$row['state'] === 'linked', (int)$row['source_file_id'],
++		);
++		return $this->transaction(function () use ($linkId, $reason, $requestKey, $expectedPreviewHash, $actorUid): array {
++			$current = $this->findById($linkId);
++			if ($current === null) { throw new NotFoundException('Relationship not found'); }
++			$this->lockPair((int)$current['budget_workspace_id'], (int)$current['contract_id'], (int)$current['contract_document_id']);
++			$current = $this->findById($linkId);
++			if ($current === null) { throw new NotFoundException('Relationship not found'); }
++			$this->authorizePair(
++				(int)$current['contract_id'], (int)$current['contract_document_id'], (int)$current['budget_workspace_id'],
++				(int)$current['budget_document_id'], (int)$current['allocation_id'] === 0 ? null : (int)$current['allocation_id'], $actorUid,
++				(string)$current['state'] === 'linked', (int)$current['source_file_id'],
++			);
++			$intent = ['linkId' => $linkId, 'revision' => (int)$current['revision'], 'state' => (string)$current['state'], 'reason' => $reason, 'requestKey' => $requestKey, 'actorUid' => $actorUid];
++			$actualHash = hash('sha256', $this->canonical($intent));
++			if (!hash_equals($expectedPreviewHash, $actualHash)) {
++				if ((string)$current['state'] === 'detached'
++					&& (string)($current['detach_request_key'] ?? '') === $requestKey
++					&& (string)($current['detach_reason'] ?? '') === $reason
++					&& (string)($current['detached_by'] ?? '') === $actorUid) {
++					return $this->publicRow($current, true);
++				}
++				throw new ConflictException('The relationship changed after review; preview detach again.');
++			}
++			if ((string)$current['state'] !== 'linked') {
++				throw new ConflictException('The relationship is already detached.');
++			}
++			$now = $this->clock->now();
++			$qb = $this->db->getQueryBuilder();
++			$qb->update(self::TABLE)
++				->set('state', $qb->createNamedParameter('detached'))
++				->set('detached_by', $qb->createNamedParameter($actorUid))
++				->set('detached_at', $qb->createNamedParameter($now->format('Y-m-d H:i:s')))
++				->set('detach_request_key', $qb->createNamedParameter($requestKey))
++				->set('detach_reason', $qb->createNamedParameter($reason))
++				->set('revision', $qb->createNamedParameter((int)$current['revision'] + 1, IQueryBuilder::PARAM_INT))
++				->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('revision', $qb->createNamedParameter((int)$current['revision'], IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('linked')));
++			if ($qb->executeStatement() !== 1) { throw new ConflictException('The relationship changed concurrently.'); }
++			$this->audit->record((int)$current['contract_id'], 'budget_document_link_detached', $actorUid, ['linkId' => $linkId]);
++			$after = $this->findById($linkId);
++			if ($after === null) { throw new \RuntimeException('The detached relationship could not be reloaded.'); }
++			return $this->publicRow($after, false);
++		});
++	}
++
++	/** Guard used by ContractCheck file unlink: active economic references must be detached first. */
++	public function assertNoActiveReferencesForSourceDocumentInTransaction(int $contractId, int $contractDocumentId): void
++	{
++		if (!$this->db->inTransaction()) { throw new \LogicException('A transaction is required.'); }
++		$qb = $this->db->getQueryBuilder();
++		$exists = $qb->select('id')->from(self::TABLE)
++			->where($qb->expr()->eq('contract_id', $qb->createNamedParameter($contractId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('contract_document_id', $qb->createNamedParameter($contractDocumentId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('linked')))
++			->setMaxResults(1)->executeQuery();
++		try { $active = $exists->fetch() !== false; } finally { $exists->closeCursor(); }
++		if ($active) { throw new ConflictException('Detach the BudgetCheck relationship before unlinking this contract file.'); }
++	}
++
++	/** @return array<string,mixed> */
++	private function authorizePair(int $contractId, int $contractDocumentId, int $workspaceId, int $documentId, ?int $allocationId, string $uid, bool $requireSourceFile = true, ?int $recordedSourceFileId = null): array
++	{
++		try {
++			$contract = $this->contracts->getForUser($contractId, $uid);
++			if (!$this->contractAccess->canEditContract($contract, $uid)) { throw new NotFoundException('Relationship not found'); }
++			try {
++				$source = $this->contractDocuments->find($contractDocumentId);
++				if ((int)$source->getContractId() !== $contractId) { throw new NotFoundException('Relationship not found'); }
++				$sourceFileId = (int)$source->getFileId();
++				if ($recordedSourceFileId !== null && $sourceFileId !== $recordedSourceFileId) { throw new NotFoundException('Relationship not found'); }
++				if (!$this->sourceFileReadable($sourceFileId, $uid)) {
++					throw new NotFoundException('Relationship not found');
++				}
++			} catch (NotFoundException $error) {
++				if ($requireSourceFile || $recordedSourceFileId === null || !$this->sourceFileReadable($recordedSourceFileId, $uid)) { throw $error; }
++			}
++			$budget = ($this->authorizeBudget)($workspaceId, $documentId, $allocationId, $uid);
++		} catch (\Throwable $error) {
++			if ($error instanceof NotFoundException) { throw $error; }
++			throw new NotFoundException('Relationship not found');
++		}
++		return [
++			'contractId' => $contractId,
++			'contractDocumentId' => $contractDocumentId,
++			'budgetWorkspaceId' => $workspaceId,
++			'budgetDocumentId' => $documentId,
++			'allocationId' => $allocationId,
++			'sourceFileId' => $sourceFileId ?? $recordedSourceFileId ?? 0,
++			'budgetDocumentIdentity' => (string)($budget['documentIdentity'] ?? ($workspaceId . ':' . $documentId)),
++		];
++	}
++
++	private function lockPair(int $workspaceId, int $contractId, int $contractDocumentId): void
++	{
++		// Fixed lock order: BudgetCheck workspace, ContractCheck contract, source document.
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('bc_workspaces')->set('id', $qb->createFunction('id'))
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))->executeStatement();
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('cc_contracts')->set('updated_at', $qb->createFunction('updated_at'))
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($contractId, IQueryBuilder::PARAM_INT)))->executeStatement();
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('cc_documents')->set('added_at', $qb->createFunction('added_at'))
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($contractDocumentId, IQueryBuilder::PARAM_INT)))->executeStatement();
++	}
++
++	private function sourceFileReadable(int $fileId, string $uid): bool
++	{
++		try {
++			$folder = $this->rootFolder->getUserFolder($uid);
++			$node = $folder->getById($fileId)[0] ?? null;
++			return $node instanceof File && $node->isReadable();
++		} catch (\Throwable) {
++			return false;
++		}
++	}
++
++	private function findByRequestKey(int $contractId, string $requestKey): ?array
++	{
++		return $this->one('contract_id = ? AND request_key = ?', [$contractId, $requestKey]);
++	}
++
++	private function findByTarget(int $docId, int $workspaceId, int $documentId, int $allocationId): ?array
++	{
++		return $this->one('contract_document_id = ? AND budget_workspace_id = ? AND budget_document_id = ? AND allocation_id = ?', [$docId, $workspaceId, $documentId, $allocationId]);
++	}
++
++	private function findById(int $id): ?array
++	{
++		return $this->one('id = ?', [$id]);
++	}
++
++	private function one(string $where, array $params): ?array
++	{
++		$sql = 'SELECT * FROM *PREFIX*' . self::TABLE . ' WHERE ' . $where . ' LIMIT 1';
++		$result = $this->db->executeQuery($sql, $params);
++		try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++		return $row === false ? null : $row;
++	}
++
++	private function transaction(Closure $work): mixed
++	{
++		$owns = !$this->db->inTransaction();
++		if ($owns) { $this->db->beginTransaction(); }
++		try {
++			$result = $work();
++			if ($owns) { $this->db->commit(); }
++			return $result;
++		} catch (\Throwable $error) {
++			if ($owns && $this->db->inTransaction()) { $this->db->rollBack(); }
++			throw $error;
++		}
++	}
++
++	private function publicRow(array $row, bool $replayed): array
++	{
++		return [
++			'link' => [
++				'id' => (int)$row['id'], 'contractId' => (int)$row['contract_id'],
++				'contractDocumentId' => (int)$row['contract_document_id'],
++				'budgetWorkspaceId' => (int)$row['budget_workspace_id'],
++				'budgetDocumentId' => (int)$row['budget_document_id'],
++				'allocationId' => (int)$row['allocation_id'] === 0 ? null : (int)$row['allocation_id'],
++				'state' => (string)$row['state'], 'revision' => (int)$row['revision'],
++				'createdBy' => (string)$row['created_by'], 'createdAt' => (string)$row['created_at'],
++				'detachedBy' => $row['detached_by'] === null ? null : (string)$row['detached_by'],
++				'detachedAt' => $row['detached_at'] === null ? null : (string)$row['detached_at'],
++				'detachReason' => $row['detach_reason'] === null ? null : (string)$row['detach_reason'],
++			],
++			'replayed' => $replayed,
++			'amountCopied' => false,
++			'ledgerMovementCreated' => false,
++		];
++	}
++
++	private function requestKey(string $key): string
++	{
++		$key = trim($key);
++		if (strlen($key) < 16 || strlen($key) > 64 || preg_match('/^[A-Za-z0-9._:-]+$/D', $key) !== 1) {
++			throw new \InvalidArgumentException('requestKey must contain 16 to 64 safe characters.');
++		}
++		return $key;
++	}
++
++	private function reason(string $reason): string
++	{
++		$reason = trim($reason);
++		if ($reason === '' || mb_strlen($reason) > 500 || preg_match('/[\p{Cc}\p{Cf}]/u', $reason) === 1) {
++			throw new \InvalidArgumentException('A detach reason of at most 500 characters is required.');
++		}
++		return $reason;
++	}
++
++	private function assertHash(string $hash): void
++	{
++		if (preg_match('/^[a-f0-9]{64}$/D', $hash) !== 1) { throw new \InvalidArgumentException('A reviewed preview hash is required.'); }
++	}
++
++	private function canonical(array $data): string
++	{
++		ksort($data);
++		return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
++	}
++}
+diff --git a/lib/Service/DocumentService.php b/lib/Service/DocumentService.php
+index f7a015b..0472acb 100644
+--- a/lib/Service/DocumentService.php
++++ b/lib/Service/DocumentService.php
+@@ -18,6 +18,8 @@ use OCP\Files\Folder;
+ use OCP\Files\IRootFolder;
+ use OCP\Files\NotFoundException as FilesNotFoundException;
+ use OCP\Files\NotPermittedException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
+ 
+ /**
+  * Document links — references to real Nextcloud files by file_id.
+@@ -35,6 +37,8 @@ class DocumentService
+ 		private readonly IRootFolder $rootFolder,
+ 		private readonly AuditService $audit,
+ 		private readonly Clock $clock,
++		private readonly IDBConnection $db,
++		private readonly ContractBudgetDocumentLinkService $budgetDocumentLinks,
+ 	) {
+ 	}
+ 
+@@ -111,12 +115,28 @@ class DocumentService
+ 
+ 	public function unlink(int $contractId, int $docId, string $actorUid): void
+ 	{
+-		$doc = $this->docs->find($docId);
+-		$fileId = $doc->getFileId();
+-		if ($this->docs->deleteForContract($docId, $contractId) !== 1) {
+-			throw new NotFoundException('Document not found');
++		$this->db->beginTransaction();
++		try {
++			$lock = $this->db->getQueryBuilder();
++			$lock->update('cc_documents')->set('added_at', $lock->createFunction('added_at'))
++				->where($lock->expr()->eq('id', $lock->createNamedParameter($docId, IQueryBuilder::PARAM_INT)))
++				->andWhere($lock->expr()->eq('contract_id', $lock->createNamedParameter($contractId, IQueryBuilder::PARAM_INT)))
++				->executeStatement();
++			$doc = $this->docs->find($docId);
++			if ((int)$doc->getContractId() !== $contractId) {
++				throw new NotFoundException('Document not found');
++			}
++			$this->budgetDocumentLinks->assertNoActiveReferencesForSourceDocumentInTransaction($contractId, $docId);
++			$fileId = $doc->getFileId();
++			if ($this->docs->deleteForContract($docId, $contractId) !== 1) {
++				throw new NotFoundException('Document not found');
++			}
++			$this->audit->record($contractId, 'doc_unlinked', $actorUid, ['fileId' => $fileId]);
++			$this->db->commit();
++		} catch (\Throwable $error) {
++			if ($this->db->inTransaction()) { $this->db->rollBack(); }
++			throw $error;
+ 		}
+-		$this->audit->record($contractId, 'doc_unlinked', $actorUid, ['fileId' => $fileId]);
+ 	}
+ 
+ 	/**
+diff --git a/lib/Service/UpgradeBackupCatalog.php b/lib/Service/UpgradeBackupCatalog.php
+index b9c5db2..670b2d6 100644
+--- a/lib/Service/UpgradeBackupCatalog.php
++++ b/lib/Service/UpgradeBackupCatalog.php
+@@ -37,6 +37,7 @@ final class UpgradeBackupCatalog
+ 	/** @var list<string> */
+ 	public const BACKUP_TABLES = [
+ 		'cc_contracts',
++		'cc_budget_doc_links',
+ 		'cc_costs',
+ 		'cc_documents',
+ 		'cc_events',
+@@ -49,6 +50,7 @@ final class UpgradeBackupCatalog
+ 	/** @var list<string> */
+ 	public const RESTORE_TABLE_ORDER = [
+ 		'cc_contracts',
++		'cc_budget_doc_links',
+ 		'cc_costs',
+ 		'cc_documents',
+ 		'cc_events',

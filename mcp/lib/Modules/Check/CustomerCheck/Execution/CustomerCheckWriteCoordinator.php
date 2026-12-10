@@ -80,6 +80,7 @@ final class CustomerCheckWriteCoordinator {
                     'customercheck_contact_id' => $result['contact']['id'] ?? null,
                     'customercheck_deal_id' => $result['deal']['id'] ?? null,
                     'customercheck_activity_id' => $result['activity']['id'] ?? null,
+                    'customercheck_agreement_id' => $result['agreement']['id'] ?? null,
                     'customercheck_projectcheck_customer_id' => $result['projectcheckCustomerId'] ?? null,
                 ], static fn (?int $id): bool => $id !== null));
                 return $result;
@@ -90,7 +91,7 @@ final class CustomerCheckWriteCoordinator {
             });
 
             $result += $afterWrite($plan, $result, $userId);
-            foreach (['company', 'contact', 'deal', 'activity'] as $kind) {
+            foreach (['company', 'contact', 'deal', 'activity', 'agreement'] as $kind) {
                 if (isset($result[$kind])) {
                     $result[$kind] = CustomerCheckRecords::changeView($result[$kind], $plan['after']);
                 }
@@ -117,6 +118,7 @@ final class CustomerCheckWriteCoordinator {
                 'contact_id' => $refs['customercheck_contact_id'] ?? null,
                 'deal_id' => $refs['customercheck_deal_id'] ?? null,
                 'activity_id' => $refs['customercheck_activity_id'] ?? null,
+                'agreement_id' => $refs['customercheck_agreement_id'] ?? null,
                 'projectcheck_customer_id' => $refs['customercheck_projectcheck_customer_id'] ?? null,
             ], static fn (mixed $id): bool => is_int($id) && $id > 0);
         }

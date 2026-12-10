@@ -28,7 +28,7 @@ final class ExpenseCheckAccess {
                 && $user->getUID() === $uid
                 && $user->isEnabled()
                 && AppEnablement::forUser($this->apps, ExpenseCheckNativeServices::APP, $user)
-                && $this->apps->getAppVersion(ExpenseCheckNativeServices::APP) === ExpenseCheckNativeServices::VERSION
+                && in_array($this->apps->getAppVersion(ExpenseCheckNativeServices::APP), ExpenseCheckNativeServices::QUALIFIED_VERSIONS, true)
                 && $this->native->accessControl()->canUseApp($uid);
         } catch (\Throwable) {
             return false;

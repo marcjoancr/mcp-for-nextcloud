@@ -24,8 +24,11 @@ final class ListCategories implements Tool {
             'budgetcheck',
             'budgetcheck_list_categories',
             'read',
-            'List active categories in a BudgetCheck workspace you can access.',
-            ['workspaceId' => BudgetCheckQuery::workspaceId()],
+            'List categories in an accessible BudgetCheck workspace, optionally including inactive categories retained for historical bookings.',
+            [
+                'workspaceId' => BudgetCheckQuery::workspaceId(),
+                'includeInactive' => ['type' => 'boolean'],
+            ],
             ['workspaceId'],
         );
     }

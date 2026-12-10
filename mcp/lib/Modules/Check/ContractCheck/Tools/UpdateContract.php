@@ -19,13 +19,29 @@ final class UpdateContract implements WriteTool {
     public function __construct(private CheckLocalWrite $writes, private ContractCheckUpdates $updates) {}
 
     public static function definition(): ToolDefinition {
-        return ContractCheckDefinitions::build('contractcheck_update_contract', 'edit', 'Update an existing ContractCheck contract with revision protection after reviewing the confirmation plan.', [
+        $nullableDate = ['type' => ['string', 'null'], 'pattern' => '^\\d{4}-\\d{2}-\\d{2}$'];
+        return ContractCheckDefinitions::build('contractcheck_update_contract', 'edit', 'Update a visible ContractCheck contract with manager and contract ACL checks plus the expected native revision. Clear a fixed-term end date only together with a coherent indefinite term.', [
             'id' => ['type' => 'integer', 'minimum' => 1],
             'revision' => ['type' => 'integer', 'minimum' => 0],
             'title' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
             'refNo' => ['type' => ['string', 'null'], 'maxLength' => 64],
-            'endDate' => ['type' => ['string', 'null'], 'pattern' => '^\\d{4}-\\d{2}-\\d{2}$'],
-            'notes' => ['type' => ['string', 'null'], 'maxLength' => 65536],
+            'type' => ['type' => 'string', 'enum' => ContractCheckDefinitions::TYPES],
+            'partnerId' => ['type' => ['integer', 'null'], 'minimum' => 1],
+            'ownerUid' => ['type' => ['string', 'null'], 'maxLength' => 64],
+            'scope' => ['type' => 'string', 'enum' => ['org', 'dept', 'restricted']],
+            'signedAt' => $nullableDate,
+            'startDate' => $nullableDate,
+            'endDate' => $nullableDate,
+            'termKind' => ['type' => 'string', 'enum' => ['fixed', 'auto_renew', 'indefinite']],
+            'renewalValue' => ['type' => ['integer', 'null'], 'minimum' => 1, 'maximum' => 600],
+            'renewalUnit' => ['type' => ['string', 'null'], 'enum' => ['months', 'years', null]],
+            'noticeValue' => ['type' => ['integer', 'null'], 'minimum' => 0, 'maximum' => 36500],
+            'noticeUnit' => ['type' => ['string', 'null'], 'enum' => ['days', 'months', null]],
+            'noticeAnchor' => ['type' => 'string', 'enum' => ['contract_end', 'month_end', 'quarter_end', 'year_end', 'anytime']],
+            'leadDays' => ['type' => 'array', 'maxItems' => 10, 'items' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 3650]],
+            'costCenter' => ['type' => ['string', 'null'], 'maxLength' => 64],
+            'tags' => ['type' => 'array', 'maxItems' => 20, 'items' => ['type' => 'string', 'maxLength' => 40]],
+            'notes' => ['type' => ['string', 'null'], 'maxLength' => 10000],
         ], ['id', 'revision']);
     }
 

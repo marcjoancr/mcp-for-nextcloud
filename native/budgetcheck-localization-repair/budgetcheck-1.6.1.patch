@@ -1,0 +1,70 @@
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,4 +1,5 @@
+ {
++	"translations": {
+     "Future cash outlook": "Previsión de tesorería",
+     "Confirmed expectations are separate from recorded cash events. An unknown date or incomplete account or schedule coverage makes the projection unknown. Unrecorded future cash is always unknown.": "La previsión se basa en los movimientos de caja registrados y en los compromisos confirmados con fecha conocida. Si falta información, se muestra como desconocida.",
+     "Loading cash outlook…": "Cargando previsión de tesorería…",
+@@ -44,7 +45,6 @@
+     "Select both statements.": "Selecciona ambos extractos.",
+     "Coverage starts after the prior closing date and includes the current closing date.": "El periodo empieza después del cierre anterior e incluye la fecha del cierre actual.",
+     "Statement link saved.": "Vínculo de extractos guardado.",
+-	"translations": {
+ 	"Annual plans" : "Planes anuales",
+ 	"Review annual prices, monthly reserves and linked booked expenses." : "Consulta importes anuales, reservas por mes y gastos contabilizados vinculados.",
+ 	"Annual prices and monthly reserves" : "Importes anuales y reservas mensuales",
+--- a/l10n/pt_BR.js
++++ b/l10n/pt_BR.js
+@@ -1,4 +1,6 @@
+ OC.L10N.register(
++	"budgetcheck",
++	{
+ 		"Balance on a date": "Saldo em uma data",
+ 		"Through date": "Até a data",
+ 		"Participant": "Participante",
+@@ -29,8 +31,6 @@
+ 		"Booked": "Contabilizado",
+ 		"Receipt ID": "ID do comprovante",
+ 		"Remove filter: {label}": "Remover filtro: {label}",
+-	"budgetcheck",
+-	{
+ 	"%1$s has reached %2$.0f%% of its monthly budget." : "%1$s atingiu %2$.0f%% de seu orçamento mensal.",
+ 	"%1$s has reached %2$s%% of the %3$s budget" : "%1$s atingiu %2$s %% do orçamento %3$s",
+ 	"%1$s is over its %2$s budget (%3$s%%)" : "%1$s ultrapassou o seu orçamento %2$s (%3$s %%)",
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,4 +1,6 @@
+ OC.L10N.register(
++	"budgetcheck",
++	{
+ 		"Partner split": "Reparto entre socios",
+ 		"Confirmed split": "Reparto confirmado",
+ 		"This expense has no confirmed partner split.": "Este gasto no tiene un reparto confirmado.",
+@@ -47,8 +49,6 @@
+ 		"Booked": "Contabilizado",
+ 		"Receipt ID": "ID del justificante",
+ 		"Remove filter: {label}": "Quitar filtro: {label}",
+-	"budgetcheck",
+-	{
+     "Future cash outlook": "Previsión de tesorería",
+     "Confirmed expectations are separate from recorded cash events. An unknown date or incomplete account or schedule coverage makes the projection unknown. Unrecorded future cash is always unknown.": "La previsión se basa en los movimientos de caja registrados y en los compromisos confirmados con fecha conocida. Si falta información, se muestra como desconocida.",
+     "Loading cash outlook…": "Cargando previsión de tesorería…",
+--- a/l10n/de.js
++++ b/l10n/de.js
+@@ -1,4 +1,6 @@
+ OC.L10N.register(
++	"budgetcheck",
++	{
+ 		"Balance on a date": "Saldo zum Stichtag",
+ 		"Through date": "Bis zum",
+ 		"Participant": "Beteiligte Person",
+@@ -29,8 +31,6 @@
+ 		"Booked": "Gebucht",
+ 		"Receipt ID": "Beleg-ID",
+ 		"Remove filter: {label}": "Filter entfernen: {label}",
+-	"budgetcheck",
+-	{
+ 	"%1$s has reached %2$.0f%% of its monthly budget." : "%1$s hat %2$.0f %% seines Monatsbudgets erreicht.",
+ 	"%1$s has reached %2$s%% of the %3$s budget" : "%1$s hat %2$s %% des Budgets %3$s erreicht",
+ 	"%1$s is over its %2$s budget (%3$s%%)" : "%1$s liegt über dem Budget %2$s (%3$s %%)",

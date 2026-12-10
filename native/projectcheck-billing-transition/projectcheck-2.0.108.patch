@@ -1,0 +1,100 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -230,7 +230,7 @@
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-projectcheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-projectcheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+ 
+-	<version>2.0.108.2</version>
++	<version>2.0.108.3</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 
+--- a/lib/Service/TimeEntryBillingService.php
++++ b/lib/Service/TimeEntryBillingService.php
+@@ -131,6 +131,86 @@
+ 	}
+ 
+ 	/**
++	 * Apply one transition inside a caller-owned transaction.
++	 *
++	 * Used by trusted local integrations that must commit the billing status,
++	 * project counters, and their operation receipt together. The caller must
++	 * already hold a write lock for this entry and must publish best-effort
++	 * activity/notification effects after committing the transaction.
++	 *
++	 * This deliberately preserves the same project settlement permission,
++	 * transition matrix, optimistic row predicate, and counter update as
++	 * changeStatus(). It never creates or records a payment.
++	 *
++	 * @return array{entry: TimeEntry, fromStatus: string, toStatus: string}
++	 */
++	public function changeStatusWithinTransaction(
++		int $entryId,
++		string $expectedFrom,
++		string $target,
++		string $actorUid,
++	): array {
++		if (!$this->db->inTransaction()) {
++			throw new \LogicException('A caller-owned transaction is required.');
++		}
++		if (!BillingStatus::isValid($target)) {
++			throw new ValidationException([], $this->l->t('Invalid settlement status'));
++		}
++
++		$entry = $this->findEntry($entryId);
++		if ($entry === null || !$this->actorMaySettle($actorUid, (int) $entry->getProjectId())) {
++			throw new TimeEntryNotFoundException($entryId, $this->l->t('Time entry not found'));
++		}
++
++		$from = $entry->getBillingStatus();
++		if ($from !== $expectedFrom) {
++			throw new SettlementConflictException(
++				SettlementConflictException::CODE_UPDATED_AT,
++				$this->l->t('This entry changed after review. Reload the page and review the transition again.')
++			);
++		}
++		if (!BillingStatus::isTransitionAllowed($from, $target)) {
++			throw new InvalidBillingTransitionException($from, $target);
++		}
++
++		$affected = $this->applyGuardedTransition($entry, $target, $actorUid);
++		if ($affected === 0) {
++			throw new SettlementConflictException(
++				SettlementConflictException::CODE_UPDATED_AT,
++				$this->l->t('This entry was changed by someone else in the meantime. Reload the page and try again.')
++			);
++		}
++		$this->counterService->applyTransitionDelta(
++			(int) $entry->getProjectId(),
++			$from,
++			$target,
++			(float) $entry->getHours(),
++			(float) $entry->getHourlyRate()
++		);
++
++		$updated = $this->findEntry($entryId);
++		if ($updated === null || $updated->getBillingStatus() !== $target) {
++			throw new \RuntimeException('The billing status update could not be verified.');
++		}
++		return ['entry' => $updated, 'fromStatus' => $from, 'toStatus' => $target];
++	}
++
++	/** Publish best-effort effects after changeStatusWithinTransaction() commits. */
++	public function publishCommittedStatusChange(
++		string $actorUid,
++		int $entryId,
++		string $fromStatus,
++		string $toStatus,
++	): void {
++		$entry = $this->findEntry($entryId);
++		if ($entry === null || $entry->getBillingStatus() !== $toStatus) {
++			return;
++		}
++		$this->activityService->logBillingStatusChanged($actorUid, $entry, $fromStatus, $toStatus);
++		$this->notificationService?->notifyBillingStatusChanged($actorUid, $entry, $fromStatus, $toStatus);
++	}
++
++	/**
+ 	 * Bulk transition an explicit id selection. Per-entry failures never abort
+ 	 * the batch; they are reported with machine-readable reasons.
+ 	 *

@@ -1,0 +1,91 @@
+--- /dev/null
++++ b/lib/Facade/AcceptedProposalProjectFacade.php
+@@ -0,0 +1,72 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\ProjectCheck\Facade;
++
++use OCA\ProjectCheck\Service\ProjectService;
++use OCA\ProjectCheck\Service\AccessControlService;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++
++/** Narrow actor-scoped project gate used by CustomerCheck's accepted-proposal relation. */
++class AcceptedProposalProjectFacade
++{
++	public const FACADE_VERSION = 1;
++
++	public function __construct(
++		private readonly IDBConnection $db,
++		private readonly ProjectService $projects,
++		private readonly AccessControlService $access,
++	) {
++	}
++
++	/**
++	 * Verify an existing project belongs to the CRM-linked customer. Call with
++	 * $lock=true only inside the caller's shared database transaction.
++	 * @return array{id:int,customerId:int,name:string,status:string,updatedAt:?string}|null null when the project is missing or not visible to this actor
++	 */
++	public function inspectForAcceptedProposalLink(int $projectId, string $actorUid, int $expectedCustomerId, bool $lock = false, bool $forWrite = false): ?array
++	{
++		if ($projectId <= 0 || $expectedCustomerId <= 0 || trim($actorUid) === '' || !$this->access->canUseApp($actorUid)) {
++			throw new \RuntimeException('Project link scope is invalid.');
++		}
++		if ($lock) {
++			$qb = $this->db->getQueryBuilder();
++			$qb->select('id')->from('pc_projects')
++				->where($qb->expr()->eq('id', $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT)))
++				->forUpdate();
++			$result = $qb->executeQuery();
++			try {
++				$found = $result->fetch() !== false;
++			} finally {
++				$result->closeCursor();
++			}
++			if (!$found) {
++				return null;
++			}
++		}
++		$project = $this->projects->getProject($projectId);
++		if ($project === null) {
++			return null;
++		}
++		$allowed = $forWrite
++			? $this->projects->canUserEditProject($actorUid, $projectId)
++			: $this->projects->canUserAccessProject($actorUid, $projectId);
++		if (!$allowed || (int)$project->getCustomerId() !== $expectedCustomerId) {
++			return null;
++		}
++		$updated = $project->getUpdatedAt();
++		return [
++			'id' => (int)$project->getId(),
++			'customerId' => (int)$project->getCustomerId(),
++			'name' => (string)$project->getName(),
++			'status' => (string)$project->getStatus(),
++			'updatedAt' => $updated instanceof \DateTimeInterface ? $updated->format('Y-m-d H:i:s') : null,
++		];
++	}
++}
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -159,6 +159,13 @@
+ 			});
+ 			return $projects;
+ 		});
++		$context->registerService(\OCA\ProjectCheck\Facade\AcceptedProposalProjectFacade::class, function ($c) {
++			return new \OCA\ProjectCheck\Facade\AcceptedProposalProjectFacade(
++				$c->query(\OCP\IDBConnection::class),
++				$c->query('ProjectService'),
++				$c->query(\OCA\ProjectCheck\Service\AccessControlService::class),
++			);
++		});
+ 
+ 		$context->registerService('CustomerService', function ($c) {
+ 			return new \OCA\ProjectCheck\Service\CustomerService(

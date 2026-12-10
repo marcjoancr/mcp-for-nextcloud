@@ -1,0 +1,462 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index 7abea8d..d51be07 100755
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -341,7 +341,7 @@ Vi forbedrer denne appen med bruk i praksis. Feilrapporter, friksjon og idéer h
+ - MySQL/MariaDB eller PostgreSQL
+ 	]]></description>
+ 
+-		<version>1.7.0.2</version>
++		<version>1.7.0.3</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>CustomerCheck</namespace>
+diff --git a/lib/Migration/Version1025Date20261210130000.php b/lib/Migration/Version1025Date20261210130000.php
+new file mode 100644
+index 0000000..daa7fed
+--- /dev/null
++++ b/lib/Migration/Version1025Date20261210130000.php
+@@ -0,0 +1,65 @@
++<?php
++
++declare(strict_types=1);
++
++/**
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++namespace OCA\CustomerCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Immutable Files evidence links for exact commercial proposal revisions. */
++class Version1025Date20261210130000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		if (!$schema->hasTable('crm_cmp_evd')) {
++			$t = $schema->createTable('crm_cmp_evd');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('proposal_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('version_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++			$t->addColumn('file_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('etag', Types::STRING, ['notnull' => true, 'length' => 255]);
++			$t->addColumn('name_snap', Types::STRING, ['notnull' => true, 'length' => 255]);
++			$t->addColumn('mime_snap', Types::STRING, ['notnull' => true, 'length' => 127]);
++			$t->addColumn('size_snap', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('attached_by', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('attached_at', Types::DATETIME, ['notnull' => true]);
++			$t->setPrimaryKey(['id']);
++			$t->addUniqueIndex(['version_id', 'file_id', 'etag'], 'crm_ce_file_uniq');
++			$t->addIndex(['proposal_id', 'revision', 'id'], 'crm_ce_rev_idx');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_prop'), ['proposal_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_ce_prop_fk');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_ver'), ['version_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_ce_ver_fk');
++		}
++
++		if (!$schema->hasTable('crm_cmp_acc_evd')) {
++			$t = $schema->createTable('crm_cmp_acc_evd');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('acceptance_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('proposal_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('version_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++			$t->addColumn('evidence_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('selected_by', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('selected_at', Types::DATETIME, ['notnull' => true]);
++			$t->setPrimaryKey(['id']);
++			$t->addUniqueIndex(['acceptance_id'], 'crm_cae_acc_uniq');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_acc'), ['acceptance_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cae_acc_fk');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_prop'), ['proposal_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cae_prop_fk');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_ver'), ['version_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cae_ver_fk');
++			$t->addForeignKeyConstraint($schema->getTable('crm_cmp_evd'), ['evidence_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cae_evd_fk');
++		}
++
++		return $schema;
++	}
++}
+diff --git a/lib/Repair/SchemaTableCatalog.php b/lib/Repair/SchemaTableCatalog.php
+index abad508..40177aa 100644
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -29,6 +29,8 @@ final class SchemaTableCatalog
+ 		'crm_cl_tmpl',
+ 		'crm_cl_tmpl_item',
+ 		'crm_cmp_acc',
++		'crm_cmp_acc_evd',
++		'crm_cmp_evd',
+ 		'crm_cmp_prop',
+ 		'crm_cmp_ver',
+ 		'crm_commit',
+diff --git a/lib/Repair/UninstallDropTables.php b/lib/Repair/UninstallDropTables.php
+index 0bf7f6e..edd7aae 100755
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -53,6 +53,8 @@ final class UninstallDropTables implements IRepairStep
+ 		'crm_cl_tmpl',
+ 		'crm_cl_tmpl_item',
+ 		'crm_cmp_acc',
++		'crm_cmp_acc_evd',
++		'crm_cmp_evd',
+ 		'crm_cmp_prop',
+ 		'crm_cmp_ver',
+ 		'crm_commit',
+diff --git a/lib/Service/CommercialProposalEvidenceService.php b/lib/Service/CommercialProposalEvidenceService.php
+new file mode 100644
+index 0000000..b38aaa1
+--- /dev/null
++++ b/lib/Service/CommercialProposalEvidenceService.php
+@@ -0,0 +1,346 @@
++<?php
++
++declare(strict_types=1);
++
++/**
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++namespace OCA\CustomerCheck\Service;
++
++use OCA\CustomerCheck\Constants;
++use OCA\CustomerCheck\Db\Company;
++use OCA\CustomerCheck\Exception\ConflictException;
++use OCA\CustomerCheck\Exception\NotFoundException;
++use OCA\CustomerCheck\Exception\ValidationException;
++use OCA\CustomerCheck\Support\DbTransaction;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IUserManager;
++
++/**
++ * Append-only, exact-revision Files evidence. Stored node ids are never exposed
++ * without a current actor-scoped ACL, company-folder, and ETag check.
++ */
++final class CommercialProposalEvidenceService
++{
++	private const MAX_PER_VERSION = 20;
++
++	public function __construct(
++		private readonly CommercialProposalService $proposals,
++		private readonly AccessControlService $access,
++		private readonly CompanyService $companies,
++		private readonly WorkspaceAccessService $workspaces,
++		private readonly FilesAccessService $files,
++		private readonly IUserManager $users,
++		private readonly IDBConnection $db,
++		private readonly ITimeFactory $timeFactory,
++	) {
++	}
++
++	/** Normalize a reviewed attachment intent after a fresh Files read. */
++	public function previewAttachment(int $proposalId, int $revision, int $fileId, string $expectedEtag, string $actorUid): array
++	{
++		[$version, $company] = $this->authorizeRevision($proposalId, $revision, $actorUid, 'write');
++		if ($company->isArchived()) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++		}
++		$file = $this->resolveCompanyFile($company, $actorUid, $fileId, $expectedEtag);
++		return [
++			'proposalId' => $proposalId,
++			'versionId' => (int)$version['version']['id'],
++			'revision' => $revision,
++			'fileId' => $fileId,
++			'expectedEtag' => $expectedEtag,
++			'name' => mb_substr($file->getName(), 0, 255),
++			'mimeType' => mb_substr((string)$file->getMimetype(), 0, 127),
++			'size' => (int)$file->getSize(),
++		];
++	}
++
++	/** Attach an immutable file snapshot to an exact proposal version. */
++	public function attachFileToVersion(int $proposalId, int $revision, int $fileId, string $expectedEtag, string $actorUid): array
++	{
++		$preview = $this->previewAttachment($proposalId, $revision, $fileId, $expectedEtag, $actorUid);
++		[$version, $company] = $this->authorizeRevision($proposalId, $revision, $actorUid, 'write');
++		$owns = DbTransaction::begin($this->db);
++		try {
++			$this->companies->lockRow((int)$company->getId());
++			$company = $this->companies->get((int)$company->getId());
++			$this->assertAccess($actorUid, $company, 'write', (int)$version['workspaceId']);
++			if ($company->isArchived()) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++			}
++			$this->lockProposal($proposalId);
++			$exact = $this->proposals->readRevisionForCompany($proposalId, $revision, $actorUid);
++			if ((int)$exact['version']['id'] !== (int)$version['version']['id']) {
++				throw new ConflictException('The proposal version changed; review the attachment again.');
++				}
++			// Fresh actor ACL/location/ETag check immediately before persistence.
++			$file = $this->resolveCompanyFile($company, $actorUid, $fileId, $expectedEtag);
++			$existing = $this->findEvidence((int)$exact['version']['id'], $fileId, $expectedEtag);
++			if ($existing !== null) {
++				DbTransaction::commit($this->db, $owns);
++				return ['id' => (int)$existing['id'], ...$preview, 'attachedBy' => (string)$existing['attached_by'], 'attachedAt' => (string)$existing['attached_at']];
++			}
++			if ($this->countForVersion((int)$exact['version']['id']) >= self::MAX_PER_VERSION) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'fileId', 'A proposal version cannot have more than 20 evidence files.');
++			}
++			$now = $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('crm_cmp_evd')->values([
++				'proposal_id' => $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT),
++				'version_id' => $qb->createNamedParameter((int)$exact['version']['id'], IQueryBuilder::PARAM_INT),
++				'revision' => $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT),
++				'file_id' => $qb->createNamedParameter($fileId, IQueryBuilder::PARAM_INT),
++				'etag' => $qb->createNamedParameter($expectedEtag),
++				'name_snap' => $qb->createNamedParameter(mb_substr($file->getName(), 0, 255)),
++				'mime_snap' => $qb->createNamedParameter(mb_substr((string)$file->getMimetype(), 0, 127)),
++				'size_snap' => $qb->createNamedParameter((int)$file->getSize(), IQueryBuilder::PARAM_INT),
++				'attached_by' => $qb->createNamedParameter($actorUid),
++				'attached_at' => $qb->createNamedParameter($now),
++			])->executeStatement();
++			$id = (int)$this->db->lastInsertId('crm_cmp_evd');
++			if ($id < 1) {
++				throw new \RuntimeException('CustomerCheck did not return the proposal evidence identity.');
++			}
++			DbTransaction::commit($this->db, $owns);
++			return ['id' => $id, ...$preview, 'attachedBy' => $actorUid, 'attachedAt' => $now];
++		} catch (\Throwable $e) {
++			DbTransaction::rollBack($this->db, $owns);
++			throw $e;
++		}
++	}
++
++	/** Bounded current evidence read for one exact immutable revision. */
++	public function readRevisionEvidence(int $proposalId, int $revision, string $actorUid): array
++	{
++		[$exact, $company] = $this->authorizeRevision($proposalId, $revision, $actorUid, 'read');
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_evd')
++			->where($qb->expr()->eq('version_id', $qb->createNamedParameter((int)$exact['version']['id'], IQueryBuilder::PARAM_INT)))
++			->orderBy('id', 'ASC')->setMaxResults(self::MAX_PER_VERSION);
++		$result = $qb->executeQuery();
++		$items = [];
++		try {
++			while (($row = $result->fetch()) !== false) {
++				$items[] = $this->shapeAvailableEvidence($row, $company, $actorUid);
++			}
++		} finally {
++			$result->closeCursor();
++		}
++		$accepted = $this->findAcceptance((int)$exact['version']['id']);
++		$selected = $accepted === null ? null : $this->acceptanceEvidence((int)$accepted['id']);
++		$acceptanceEvidence = null;
++		if ($selected !== null) {
++			$selectedRow = $this->findEvidenceById((int)$selected['evidence_id'], (int)$exact['version']['id']);
++			$acceptanceEvidence = $this->shapeAvailableEvidence($selectedRow, $company, $actorUid);
++		}
++		return ['proposalId' => $proposalId, 'revision' => $revision, 'items' => $items, 'acceptanceEvidence' => $acceptanceEvidence];
++	}
++
++	/** Validate that an evidence identity belongs to, and remains readable on, one exact revision. */
++	public function previewAcceptanceEvidence(int $proposalId, int $revision, int $evidenceId, string $actorUid): array
++	{
++		[$exact, $company] = $this->authorizeRevision($proposalId, $revision, $actorUid, 'write');
++		$row = $this->findEvidenceById($evidenceId, (int)$exact['version']['id']);
++		if ($row === null) {
++			throw new NotFoundException('Proposal evidence not found.');
++		}
++		$shaped = $this->shapeAvailableEvidence($row, $company, $actorUid);
++		if (($shaped['available'] ?? false) !== true) {
++			throw new NotFoundException('Proposal evidence is no longer available.');
++		}
++		return $shaped;
++	}
++
++	/** Accept one exact version and optionally bind one of its evidence rows atomically. */
++	public function acceptVersionWithEvidence(int $proposalId, int $revision, ?int $evidenceId, string $actorUid): array
++	{
++		[$exact, $company] = $this->authorizeRevision($proposalId, $revision, $actorUid, 'write');
++		if ($company->isArchived()) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++		}
++		$owns = DbTransaction::begin($this->db);
++		try {
++			$this->companies->lockRow((int)$company->getId());
++			$company = $this->companies->get((int)$company->getId());
++			$this->assertAccess($actorUid, $company, 'write', (int)$exact['workspaceId']);
++			if ($company->isArchived()) {
++				throw ValidationException::field(Constants::ERR_VALIDATION, 'companyId', 'Archived companies are read-only.');
++			}
++			$this->lockProposal($proposalId);
++			$exact = $this->proposals->readRevisionForCompany($proposalId, $revision, $actorUid);
++			$evidence = $evidenceId === null ? null : $this->findEvidenceById($evidenceId, (int)$exact['version']['id']);
++			if ($evidenceId !== null && $evidence === null) {
++				throw new NotFoundException('Proposal evidence not found.');
++			}
++			if ($evidence !== null) {
++				$this->resolveCompanyFile($company, $actorUid, (int)$evidence['file_id'], (string)$evidence['etag']);
++			}
++			$accepted = $this->proposals->acceptVersion($proposalId, $revision, $actorUid);
++			$acceptance = $accepted['accepted'] ?? null;
++			if (!is_array($acceptance) || !isset($acceptance['id'])) {
++				throw new \RuntimeException('CustomerCheck did not return an acceptance identity.');
++			}
++			$selected = $this->acceptanceEvidence((int)$acceptance['id']);
++			if ($selected !== null && ((string)$selected['selected_by'] !== $actorUid || ($evidenceId !== null && (int)$selected['evidence_id'] !== $evidenceId))) {
++				throw new ConflictException('This acceptance already has different evidence selected.');
++			}
++			if ($selected === null && $evidence !== null) {
++				$now = $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++				$qb = $this->db->getQueryBuilder();
++				$qb->insert('crm_cmp_acc_evd')->values([
++					'acceptance_id' => $qb->createNamedParameter((int)$acceptance['id'], IQueryBuilder::PARAM_INT),
++					'proposal_id' => $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT),
++					'version_id' => $qb->createNamedParameter((int)$exact['version']['id'], IQueryBuilder::PARAM_INT),
++					'revision' => $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT),
++					'evidence_id' => $qb->createNamedParameter((int)$evidence['id'], IQueryBuilder::PARAM_INT),
++					'selected_by' => $qb->createNamedParameter($actorUid),
++					'selected_at' => $qb->createNamedParameter($now),
++				])->executeStatement();
++				$selected = $this->acceptanceEvidence((int)$acceptance['id']);
++			}
++			if ($selected !== null) {
++				$accepted['accepted']['evidence'] = $this->shapeAvailableEvidence($evidence ?? $this->findEvidenceById((int)$selected['evidence_id'], (int)$exact['version']['id']), $company, $actorUid);
++			}
++			DbTransaction::commit($this->db, $owns);
++			return $accepted;
++		} catch (\Throwable $e) {
++			DbTransaction::rollBack($this->db, $owns);
++			throw $e;
++		}
++	}
++
++	/** @return array{0:array<string,mixed>,1:Company} */
++	private function authorizeRevision(int $proposalId, int $revision, string $actorUid, string $capability): array
++	{
++		$exact = $this->proposals->readRevisionForCompany($proposalId, $revision, $actorUid);
++		$company = $this->companies->get((int)$exact['companyId']);
++		$this->assertAccess($actorUid, $company, $capability, (int)$exact['workspaceId']);
++		return [$exact, $company];
++	}
++
++	private function assertAccess(string $actorUid, Company $company, string $capability, ?int $expectedWorkspaceId = null): void
++	{
++		$user = $this->users->get($actorUid);
++		if ($user === null || !$user->isEnabled() || !$this->access->canUseApp($actorUid)) {
++			throw new \OCA\CustomerCheck\Exception\AppAccessDeniedException();
++		}
++		$workspaceId = (int)($company->getWorkspaceId() ?? 0);
++		$this->workspaces->assertUserCanAccessCompany($actorUid, $workspaceId, $capability);
++		$this->workspaces->assertCompanyInWorkspace($workspaceId, $expectedWorkspaceId ?? $workspaceId);
++	}
++
++	private function resolveCompanyFile(Company $company, string $actorUid, int $fileId, string $expectedEtag): \OCP\Files\File
++	{
++		$folderId = (int)($company->getFilesFolderId() ?? 0);
++		if ($folderId < 1 || trim($expectedEtag) === '' || strlen($expectedEtag) > 255) {
++			throw ValidationException::field(Constants::ERR_VALIDATION, 'expectedEtag', 'A company Files folder and exact file ETag are required.');
++		}
++		$file = $this->files->assertFileUnderFolder($actorUid, $fileId, $folderId);
++		if (!hash_equals($expectedEtag, (string)$file->getEtag())) {
++			throw new ConflictException('The file changed; review it again before attaching.');
++		}
++		return $file;
++	}
++
++	private function lockProposal(int $proposalId): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id')->from('crm_cmp_prop')
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT)))
++			->forUpdate();
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			throw new NotFoundException('Proposal not found.');
++		}
++	}
++
++	private function countForVersion(int $versionId): int
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->selectAlias($qb->func()->count('*'), 'n')->from('crm_cmp_evd')
++			->where($qb->expr()->eq('version_id', $qb->createNamedParameter($versionId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return (int)($row['n'] ?? 0);
++	}
++
++	private function findEvidence(int $versionId, int $fileId, string $etag): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_evd')
++			->where($qb->expr()->eq('version_id', $qb->createNamedParameter($versionId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('file_id', $qb->createNamedParameter($fileId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('etag', $qb->createNamedParameter($etag)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return $row === false ? null : $row;
++	}
++
++	private function findEvidenceById(int $evidenceId, int $versionId): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_evd')
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($evidenceId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('version_id', $qb->createNamedParameter($versionId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return $row === false ? null : $row;
++	}
++
++	private function acceptanceEvidence(int $acceptanceId): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_acc_evd')
++			->where($qb->expr()->eq('acceptance_id', $qb->createNamedParameter($acceptanceId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return $row === false ? null : $row;
++	}
++
++	private function findAcceptance(int $versionId): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_acc')
++			->where($qb->expr()->eq('version_id', $qb->createNamedParameter($versionId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return $row === false ? null : $row;
++	}
++
++	private function shapeAvailableEvidence(?array $row, Company $company, string $actorUid): array
++	{
++		if ($row === null) {
++			return ['available' => false];
++		}
++		try {
++			$file = $this->resolveCompanyFile($company, $actorUid, (int)$row['file_id'], (string)$row['etag']);
++		} catch (\Throwable) {
++			return ['available' => false];
++		}
++		return [
++			'id' => (int)$row['id'],
++			'fileId' => (int)$row['file_id'],
++			'name' => (string)$row['name_snap'],
++			'currentName' => mb_substr($file->getName(), 0, 255),
++			'mimeType' => (string)$row['mime_snap'],
++			'size' => (int)$row['size_snap'],
++			'etag' => (string)$row['etag'],
++			'attachedBy' => (string)$row['attached_by'],
++			'attachedAt' => (string)$row['attached_at'],
++			'available' => true,
++		];
++	}
++}

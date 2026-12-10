@@ -13,28 +13,48 @@ use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateOwnTimeEntry;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListOwnTimeEntries;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProject;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\SearchProjects;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListProjectsWithoutCommercialPrice;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateProject;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateInternalProject;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ChangeProjectStatus;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\SearchCustomers;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateCustomer;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateCustomerProject;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateProjectBudget;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateProject;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateProjectCommercialPrice;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListProjectTimeEntries;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListProjectTeam;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ChangeProjectTeam;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProjectMemberRates;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\AppendProjectMemberRate;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ChangeTimeEntryBillingStatus;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ChangeTimeEntryBillingBatch;
 
 final class ProjectCheckToolCatalog {
     /** @return list<class-string> */
     public static function classes(): array {
         return [
             SearchProjects::class,
+            ListProjectsWithoutCommercialPrice::class,
             ReadProject::class,
             ListOwnTimeEntries::class,
             CreateOwnTimeEntry::class,
             UpdateOwnTimeEntry::class,
             CreateProject::class,
+            CreateInternalProject::class,
             ChangeProjectStatus::class,
             SearchCustomers::class,
             CreateCustomer::class,
+            CreateCustomerProject::class,
             UpdateProjectBudget::class,
+            UpdateProject::class,
+            UpdateProjectCommercialPrice::class,
             ListProjectTimeEntries::class,
+            ListProjectTeam::class,
+            ChangeProjectTeam::class,
+            ReadProjectMemberRates::class,
+            AppendProjectMemberRate::class, ChangeTimeEntryBillingStatus::class, ChangeTimeEntryBillingBatch::class,
         ];
     }
 

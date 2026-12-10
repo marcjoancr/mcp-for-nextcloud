@@ -1,0 +1,444 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index 27707e3..eb7eef4 100644
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -317,7 +317,7 @@ Vi forbedrer denne appen med bruk i praksis. Feilrapporter, friksjon og idéer h
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/04.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+-	<version>1.6.0.4</version>
++	<version>1.6.0.5</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>InventoryCheck</namespace>
+diff --git a/appinfo/version b/appinfo/version
+index 09804d9..22603c7 100644
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.6.0.4
++1.6.0.5
+diff --git a/lib/Migration/Version1024Date20261210150000.php b/lib/Migration/Version1024Date20261210150000.php
+new file mode 100644
+index 0000000..26b4da3
+--- /dev/null
++++ b/lib/Migration/Version1024Date20261210150000.php
+@@ -0,0 +1,49 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\InventoryCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Serialized-asset custody loans; independent of quantity stock movements. */
++final class Version1024Date20261210150000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		$schema = $schemaClosure();
++		if ($schema->hasTable('iv_asset_loans')) {
++			return $schema;
++		}
++		$table = $schema->createTable('iv_asset_loans');
++		$table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++		$table->addColumn('asset_id', Types::BIGINT, ['notnull' => true]);
++		$table->addColumn('state', Types::STRING, ['length' => 12, 'notnull' => true, 'default' => 'open']);
++		$table->addColumn('borrower_kind', Types::STRING, ['length' => 16, 'notnull' => true]);
++		$table->addColumn('borrower_person_id', Types::BIGINT, ['notnull' => false]);
++		$table->addColumn('borrower_company_name', Types::STRING, ['length' => 255, 'notnull' => false]);
++		$table->addColumn('borrower_name_snapshot', Types::STRING, ['length' => 255, 'notnull' => true]);
++		$table->addColumn('due_on', Types::DATE, ['notnull' => false]);
++		$table->addColumn('previous_custodian_person_id', Types::BIGINT, ['notnull' => false]);
++		$table->addColumn('previous_custody_json', Types::TEXT, ['notnull' => true]);
++		$table->addColumn('loaned_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++		$table->addColumn('loaned_at', Types::INTEGER, ['unsigned' => true, 'notnull' => true]);
++		$table->addColumn('returned_by', Types::STRING, ['length' => 64, 'notnull' => false]);
++		$table->addColumn('returned_at', Types::INTEGER, ['unsigned' => true, 'notnull' => false]);
++		$table->setPrimaryKey(['id']);
++		$table->addIndex(['asset_id', 'state', 'id'], 'iv_asl_asset_state_idx');
++		$table->addIndex(['borrower_person_id', 'state', 'id'], 'iv_asl_person_idx');
++		$table->addForeignKeyConstraint($schema->getTable('iv_assets'), ['asset_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_asl_asset_fk');
++		$table->addForeignKeyConstraint($schema->getTable('iv_persons'), ['borrower_person_id'], ['id'], ['onDelete' => 'SET NULL'], 'iv_asl_person_fk');
++		$table->addForeignKeyConstraint($schema->getTable('iv_persons'), ['previous_custodian_person_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_asl_prevperson_fk');
++		return $schema;
++	}
++}
+diff --git a/lib/Repair/SchemaTableCatalog.php b/lib/Repair/SchemaTableCatalog.php
+index d4ab3e2..69fedb6 100644
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -22,6 +22,7 @@ final class SchemaTableCatalog
+ 	/** @var list<string> */
+ 	public const EXPECTED_TABLES = [
+ 		'iv_asset_events',
++		'iv_asset_loans',
+ 		'iv_asset_owner_revs',
+ 		'iv_asset_shares',
+ 		'iv_asset_tags',
+diff --git a/lib/Repair/UninstallDropTables.php b/lib/Repair/UninstallDropTables.php
+index 7ec629f..cc77349 100644
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -46,6 +46,7 @@ final class UninstallDropTables implements IRepairStep
+ 	 */
+ 	public const TABLES = [
+ 		'iv_asset_events',
++		'iv_asset_loans',
+ 		'iv_asset_owner_revs',
+ 		'iv_asset_shares',
+ 		'iv_asset_tags',
+diff --git a/lib/Service/AssetService.php b/lib/Service/AssetService.php
+index 025e7d9..f4bee8c 100644
+--- a/lib/Service/AssetService.php
++++ b/lib/Service/AssetService.php
+@@ -45,6 +45,11 @@ final class AssetService
+ 		return true;
+ 	}
+ 
++	public function supportsAssetLoans(): bool
++	{
++		return $this->supportsAssets() && $this->db->tableExists('iv_asset_loans');
++	}
++
+ 	/** @param array<string,mixed> $input */
+ 	public function previewCreate(string $actorUid, array $input): array
+ 	{
+@@ -221,6 +226,156 @@ final class AssetService
+ 		return $this->shape($row);
+ 	}
+ 
++	public function readOpenLoan(string $actorUid, string $assetKey): ?array
++	{
++		$this->assertLoanAvailable($actorUid);
++		$asset = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $asset);
++		$loan = $this->findOpenLoanForAsset((int)$asset['id']);
++		return $loan === null ? null : $this->shapeLoan($loan);
++	}
++
++	/** Preview a temporary asset custody transfer. Ownership shares and stock counts are untouched. */
++	public function previewLoan(string $actorUid, string $assetKey, int $expectedRevision, array $borrowerInput, ?string $dueOn): array
++	{
++		$this->assertLoanAvailable($actorUid);
++		$borrower = $this->normaliseBorrower($borrowerInput);
++		$dueOn = $this->dateOrNull($dueOn, 'loanDueOn');
++		$row = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $row);
++		if ((int)$row['revision'] !== $expectedRevision || (string)$row['status'] !== 'active') {
++			throw new ConflictException('asset_revision_conflict');
++		}
++		if ($this->findOpenLoanForAsset((int)$row['id']) !== null) {
++			throw new ConflictException('asset_already_on_loan');
++		}
++		$asset = $this->shape($row);
++		$borrowerName = $borrower['kind'] === 'person' ? $this->personName((int)$borrower['personId']) : (string)$borrower['companyName'];
++		return ['asset' => $asset, 'borrower' => $borrower, 'borrowerName' => $borrowerName, 'dueOn' => $dueOn,
++			'previewHash' => $this->loanPreviewHash($asset, $borrower, $dueOn, $actorUid), 'stockMovementCreated' => false];
++	}
++
++	/** Confirm a loan under the native asset lock and asset revision CAS. */
++	public function loan(string $actorUid, string $assetKey, int $expectedRevision, array $borrowerInput, ?string $dueOn, string $expectedPreviewHash): array
++	{
++		$this->assertLoanAvailable($actorUid);
++		$this->assertPreviewHash($expectedPreviewHash);
++		$borrower = $this->normaliseBorrower($borrowerInput);
++		$dueOn = $this->dateOrNull($dueOn, 'loanDueOn');
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'asset_loan_started', function (array $row) use ($actorUid, $expectedRevision, $borrower, $dueOn, $expectedPreviewHash): array {
++			if ((string)$row['status'] !== 'active' || $this->findOpenLoanForAsset((int)$row['id']) !== null) {
++				throw new ConflictException('asset_already_on_loan_or_inactive');
++			}
++			$before = $this->shape($row);
++			if (!hash_equals($expectedPreviewHash, $this->loanPreviewHash($before, $borrower, $dueOn, $actorUid))) {
++				throw new ConflictException('asset_loan_preview_changed');
++			}
++			$now = $this->clock->now();
++			$previousCustody = [
++				'kind' => (string)$row['custodian_kind'],
++				'personId' => $row['custodian_person_id'] === null ? null : (int)$row['custodian_person_id'],
++				'companyName' => $row['custodian_company_name'] === null ? null : (string)$row['custodian_company_name'],
++				'locationId' => $row['location_id'] === null ? null : (int)$row['location_id'],
++			];
++			$borrowerName = $borrower['kind'] === 'person' ? $this->personName((int)$borrower['personId']) : (string)$borrower['companyName'];
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('iv_asset_loans')->values([
++				'asset_id' => $qb->createNamedParameter((int)$row['id'], IQueryBuilder::PARAM_INT),
++				'state' => $qb->createNamedParameter('open'),
++				'borrower_kind' => $qb->createNamedParameter($borrower['kind']),
++				'borrower_person_id' => $this->param($qb, $borrower['personId']),
++				'borrower_company_name' => $this->param($qb, $borrower['companyName']),
++				'borrower_name_snapshot' => $qb->createNamedParameter($borrowerName),
++				'due_on' => $this->param($qb, $dueOn),
++				'previous_custodian_person_id' => $this->param($qb, $previousCustody['personId']),
++				'previous_custody_json' => $qb->createNamedParameter(json_encode($previousCustody, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)),
++				'loaned_by' => $qb->createNamedParameter($actorUid),
++				'loaned_at' => $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT),
++			]);
++			$qb->executeStatement();
++			$loan = $this->findLoanById((int)$this->db->lastInsertId('iv_asset_loans'));
++			$loanView = $this->shapeLoan($loan);
++			return [
++				'custodian_kind' => $borrower['kind'],
++				'custodian_person_id' => $borrower['personId'],
++				'custodian_company_name' => $borrower['companyName'],
++				'_event' => ['loan' => ['before' => null, 'after' => $loanView]],
++				'_response' => ['loan' => $loanView, 'stockMovementCreated' => false],
++			];
++		});
++	}
++
++	/** Preview return of one exact open asset loan. */
++	public function previewReturnLoan(string $actorUid, int $loanId, int $expectedRevision): array
++	{
++		$this->assertLoanAvailable($actorUid);
++		$loan = $this->findLoanById($loanId);
++		$asset = $this->findById((int)$loan['asset_id']);
++		$this->assertAssetLocationAccess($actorUid, $asset);
++		if ((string)$loan['state'] !== 'open' || (int)$asset['revision'] !== $expectedRevision
++			|| !$this->custodyMatchesLoan($asset, $loan)) {
++			throw new ConflictException('asset_loan_return_conflict');
++		}
++		$assetView = $this->shape($asset);
++		$loanView = $this->shapeLoan($loan);
++		return ['loan' => $loanView, 'asset' => $assetView,
++			'previewHash' => $this->returnPreviewHash($loanView, $assetView, $actorUid), 'stockMovementCreated' => false];
++	}
++
++	/** Return a loan, restoring the exact prior custodian under the asset lock and revision CAS. */
++	public function returnLoan(string $actorUid, int $loanId, int $expectedRevision, string $expectedPreviewHash): array
++	{
++		$this->assertLoanAvailable($actorUid);
++		$this->assertPreviewHash($expectedPreviewHash);
++		$loan = $this->findLoanById($loanId);
++		$asset = $this->findById((int)$loan['asset_id']);
++		$assetKey = (string)$asset['asset_key'];
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'asset_loan_returned', function (array $row) use ($actorUid, $loanId, $expectedPreviewHash): array {
++			$currentLoan = $this->findLoanById($loanId);
++			if ((int)$currentLoan['asset_id'] !== (int)$row['id'] || (string)$currentLoan['state'] !== 'open'
++				|| !$this->custodyMatchesLoan($row, $currentLoan)) {
++				throw new ConflictException('asset_loan_return_conflict');
++			}
++			$beforeLoan = $this->shapeLoan($currentLoan);
++			$assetView = $this->shape($row);
++			if (!hash_equals($expectedPreviewHash, $this->returnPreviewHash($beforeLoan, $assetView, $actorUid))) {
++				throw new ConflictException('asset_loan_return_preview_changed');
++			}
++			$previousCustody = json_decode((string)$currentLoan['previous_custody_json'], true);
++			if (!is_array($previousCustody) || !in_array($previousCustody['kind'] ?? null, ['unassigned', 'person', 'company'], true)) {
++				throw new ConflictException('asset_loan_history_invalid');
++			}
++			$qb = $this->db->getQueryBuilder();
++			$qb->update('iv_asset_loans')
++				->set('state', $qb->createNamedParameter('returned'))
++				->set('returned_by', $qb->createNamedParameter($actorUid))
++				->set('returned_at', $qb->createNamedParameter($this->clock->now(), IQueryBuilder::PARAM_INT))
++				->set('previous_custodian_person_id', $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL))
++				->where($qb->expr()->eq('id', $qb->createNamedParameter($loanId, IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('open')));
++			if ($qb->executeStatement() !== 1) { throw new ConflictException('asset_loan_return_conflict'); }
++			$afterLoan = $this->shapeLoan($this->findLoanById($loanId));
++			return [
++				'location_id' => $previousCustody['locationId'],
++				'custodian_kind' => $previousCustody['kind'],
++				'custodian_person_id' => $previousCustody['personId'] ?? null,
++				'custodian_company_name' => $previousCustody['companyName'] ?? null,
++				'_event' => ['loan' => ['before' => $beforeLoan, 'after' => $afterLoan]],
++				'_response' => ['loan' => $afterLoan, 'stockMovementCreated' => false],
++			];
++		});
++	}
++
++	/** Exact loan detail; native office and current asset-location access are rechecked. */
++	public function readLoan(string $actorUid, int $loanId): array
++	{
++		$this->assertLoanAvailable($actorUid);
++		$loan = $this->findLoanById($loanId);
++		$asset = $this->findById((int)$loan['asset_id']);
++		$this->assertAssetLocationAccess($actorUid, $asset);
++		return ['loan' => $this->shapeLoan($loan), 'asset' => $this->shape($asset), 'stockMovementCreated' => false];
++	}
++
+ 	/** @param array<string,mixed> $patch */
+ 	public function updateDetails(string $actorUid, string $assetKey, int $expectedRevision, array $patch): array
+ 	{
+@@ -252,12 +407,17 @@ final class AssetService
+ 		$this->assertAvailable($actorUid);
+ 		$clean = $this->normaliseCustody($custody);
+ 		$this->validateLocation($actorUid, $clean['locationId']);
+-		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'custody_changed', static fn (array $row): array => [
+-			'location_id' => $clean['locationId'],
+-			'custodian_kind' => $clean['kind'],
+-			'custodian_person_id' => $clean['personId'],
+-			'custodian_company_name' => $clean['companyName'],
+-		]);
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'custody_changed', function (array $row) use ($clean): array {
++			if ($this->findOpenLoanForAsset((int)$row['id']) !== null) {
++				throw new ConflictException('asset_custody_is_controlled_by_open_loan');
++			}
++			return [
++				'location_id' => $clean['locationId'],
++				'custodian_kind' => $clean['kind'],
++				'custodian_person_id' => $clean['personId'],
++				'custodian_company_name' => $clean['companyName'],
++			];
++		});
+ 	}
+ 
+ 	public function changeStatus(string $actorUid, string $assetKey, int $expectedRevision, string $status): array
+@@ -266,7 +426,10 @@ final class AssetService
+ 		if (!in_array($status, self::STATUSES, true)) {
+ 			throw new ValidationException('invalid_status');
+ 		}
+-		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'status_changed', static function (array $row) use ($status): array {
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'status_changed', function (array $row) use ($status): array {
++			if ($this->findOpenLoanForAsset((int)$row['id']) !== null) {
++				throw new ConflictException('asset_status_is_controlled_by_open_loan');
++			}
+ 			$from = (string)$row['status'];
+ 			$allowed = match ($from) {
+ 				'active' => ['lost', 'retired'],
+@@ -335,7 +498,10 @@ final class AssetService
+ 				$before = $this->shape($beforeRow);
+ 				$delta = $change($beforeRow);
+ 				$ownerRevisionId = $delta['_owner_revision_id'] ?? null;
++				$eventData = $delta['_event'] ?? [];
++				$responseData = $delta['_response'] ?? [];
+ 				unset($delta['_owner_revision_id']);
++				unset($delta['_event'], $delta['_response']);
+ 				$revision = $expectedRevision + 1;
+ 				$delta['revision'] = $revision;
+ 				$delta['updated_at'] = $this->clock->now();
+@@ -352,11 +518,11 @@ final class AssetService
+ 				$afterRow = $this->findById((int)$beforeRow['id']);
+ 				$this->syncActiveTag((int)$beforeRow['id'], (string)$beforeRow['status'], $beforeRow['asset_tag'] === null ? null : (string)$beforeRow['asset_tag'], (string)$afterRow['status'], $afterRow['asset_tag'] === null ? null : (string)$afterRow['asset_tag']);
+ 				$after = $this->shape($afterRow);
+-				$this->insertEvent((int)$beforeRow['id'], $revision, $eventType, ['before' => $before, 'after' => $after], $actorUid, (int)$afterRow['updated_at']);
++				$this->insertEvent((int)$beforeRow['id'], $revision, $eventType, ['before' => $before, 'after' => $after] + $eventData, $actorUid, (int)$afterRow['updated_at']);
+ 				if ($ownsTransaction) {
+ 					$this->db->commit();
+ 				}
+-				return $after;
++				return $after + $responseData;
+ 			} catch (\Throwable $e) {
+ 				if ($ownsTransaction && $this->db->inTransaction()) {
+ 					$this->db->rollBack();
+@@ -396,6 +562,95 @@ final class AssetService
+ 		return $ownerRevisionId;
+ 	}
+ 
++	/** @return array{kind:'person'|'company',personId:?int,companyName:?string} */
++	private function normaliseBorrower(array $input): array
++	{
++		$clean = $this->normaliseCustody([
++			'kind' => $input['kind'] ?? null,
++			'personId' => $input['personId'] ?? null,
++			'companyName' => $input['companyName'] ?? null,
++			'locationId' => null,
++		]);
++		if (!in_array($clean['kind'], ['person', 'company'], true)) {
++			throw new ValidationException('asset_loan_borrower_invalid');
++		}
++		return ['kind' => $clean['kind'], 'personId' => $clean['personId'], 'companyName' => $clean['companyName']];
++	}
++
++	private function loanPreviewHash(array $asset, array $borrower, ?string $dueOn, string $actorUid): string
++	{
++		$intent = ['assetId' => $asset['id'], 'assetKey' => $asset['assetKey'], 'revision' => $asset['revision'],
++			'borrower' => $borrower, 'dueOn' => $dueOn, 'actorUid' => $actorUid];
++		return hash('sha256', json_encode($intent, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++	}
++
++	private function returnPreviewHash(array $loan, array $asset, string $actorUid): string
++	{
++		$intent = ['loanId' => $loan['id'], 'assetId' => $asset['id'], 'revision' => $asset['revision'],
++			'loanState' => $loan['state'], 'custody' => $asset['custody'], 'actorUid' => $actorUid];
++		return hash('sha256', json_encode($intent, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++	}
++
++	private function assertPreviewHash(string $hash): void
++	{
++		if (preg_match('/^[a-f0-9]{64}$/D', $hash) !== 1) {
++			throw new ValidationException('asset_loan_preview_required');
++		}
++	}
++
++	private function findOpenLoanForAsset(int $assetId): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_asset_loans')
++			->where($qb->expr()->eq('asset_id', $qb->createNamedParameter($assetId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('open')))
++			->orderBy('id', 'DESC')->setMaxResults(1);
++		$result = $qb->executeQuery();
++		try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++		return $row === false ? null : $row;
++	}
++
++	private function findLoanById(int $loanId): array
++	{
++		if ($loanId < 1) { throw new NotFoundException('asset_loan_not_found'); }
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_asset_loans')->where($qb->expr()->eq('id', $qb->createNamedParameter($loanId, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++		if ($row === false) { throw new NotFoundException('asset_loan_not_found'); }
++		return $row;
++	}
++
++	private function shapeLoan(array $row): array
++	{
++		$previous = json_decode((string)$row['previous_custody_json'], true);
++		return [
++			'id' => (int)$row['id'], 'assetId' => (int)$row['asset_id'], 'state' => (string)$row['state'],
++			'borrower' => ['kind' => (string)$row['borrower_kind'],
++				'personId' => $row['borrower_person_id'] === null ? null : (int)$row['borrower_person_id'],
++				'companyName' => $row['borrower_company_name'] === null ? null : (string)$row['borrower_company_name'],
++				'nameSnapshot' => (string)$row['borrower_name_snapshot']],
++			'dueOn' => $row['due_on'] === null ? null : (string)$row['due_on'],
++			'previousCustody' => is_array($previous) ? $previous : [],
++			'loanedBy' => (string)$row['loaned_by'], 'loanedAt' => (int)$row['loaned_at'],
++			'returnedBy' => $row['returned_by'] === null ? null : (string)$row['returned_by'],
++			'returnedAt' => $row['returned_at'] === null ? null : (int)$row['returned_at'],
++		];
++	}
++
++	private function custodyMatchesLoan(array $asset, array $loan): bool
++	{
++		$previousCustody = json_decode((string)($loan['previous_custody_json'] ?? ''), true);
++		return is_array($previousCustody)
++			&& ($asset['location_id'] === null ? null : (int)$asset['location_id'])
++			=== (($previousCustody['locationId'] ?? null) === null ? null : (int)$previousCustody['locationId'])
++			&& (string)$asset['custodian_kind'] === (string)$loan['borrower_kind']
++			&& ($asset['custodian_person_id'] === null ? null : (int)$asset['custodian_person_id'])
++			=== ($loan['borrower_person_id'] === null ? null : (int)$loan['borrower_person_id'])
++			&& ($asset['custodian_company_name'] === null ? null : (string)$asset['custodian_company_name'])
++			=== ($loan['borrower_company_name'] === null ? null : (string)$loan['borrower_company_name']);
++	}
++
+ 	private function insertEvent(int $assetId, int $revision, string $eventType, array $snapshot, string $actorUid, int $now): void
+ 	{
+ 		$qb = $this->db->getQueryBuilder();
+@@ -716,6 +971,14 @@ final class AssetService
+ 		}
+ 	}
+ 
++	private function assertLoanAvailable(string $actorUid): void
++	{
++		$this->assertAvailable($actorUid);
++		if (!$this->supportsAssetLoans()) {
++			throw new \OCA\InventoryCheck\Exception\ConflictException('asset_loan_support_migration_pending');
++		}
++	}
++
+ 	/** @param list<array{ownerKey:string,ownerKind:string,personId:?int,companyName:?string,shareBps:int}> $owners
+ 	 *  @return list<array{ownerKind:string,personId:?int,companyName:?string,shareBps:int}>
+ 	 */

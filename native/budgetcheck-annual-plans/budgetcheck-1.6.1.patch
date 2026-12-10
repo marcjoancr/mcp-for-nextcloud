@@ -1,0 +1,2192 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.5</version>
++	<version>1.6.1.6</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -12,6 +12,7 @@
+ 		['name' => 'page#debts', 'url' => '/debts', 'verb' => 'GET'],
+ 		['name' => 'page#treasury', 'url' => '/treasury', 'verb' => 'GET'],
+ 		['name' => 'page#economicDocuments', 'url' => '/economic-documents', 'verb' => 'GET'],
++		['name' => 'page#annualPlans', 'url' => '/annual-plans', 'verb' => 'GET'],
+ 		['name' => 'page#import',       'url' => '/import',       'verb' => 'GET'],
+ 		['name' => 'page#budgets',      'url' => '/budgets',      'verb' => 'GET'],
+ 		['name' => 'page#monthly',      'url' => '/monthly',      'verb' => 'GET'],
+@@ -105,6 +106,17 @@
+ 		['name' => 'economic_document#previewAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 		['name' => 'economic_document#createAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 
++		// Annual planning and booked expense links.
++		['name' => 'annual_plan_api#list', 'url' => '/api/workspaces/{workspaceId}/annual-plans', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'annual_plan_api#read', 'url' => '/api/workspaces/{workspaceId}/annual-plans/{planId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'planId' => '\\d+']],
++		['name' => 'annual_plan_api#revisions', 'url' => '/api/workspaces/{workspaceId}/annual-plans/{planId}/revisions', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'planId' => '\\d+']],
++		['name' => 'annual_plan_api#previewCreate', 'url' => '/api/workspaces/{workspaceId}/annual-plans/preview-create', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'annual_plan_api#create', 'url' => '/api/workspaces/{workspaceId}/annual-plans', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'annual_plan_api#previewRevision', 'url' => '/api/workspaces/{workspaceId}/annual-plans/{planId}/preview-revision', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'planId' => '\\d+']],
++		['name' => 'annual_plan_api#appendRevision', 'url' => '/api/workspaces/{workspaceId}/annual-plans/{planId}/revisions', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'planId' => '\\d+']],
++		['name' => 'annual_plan_api#previewBookedActual', 'url' => '/api/workspaces/{workspaceId}/annual-plans/{planId}/preview-actual', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'planId' => '\\d+']],
++		['name' => 'annual_plan_api#linkBookedActual', 'url' => '/api/workspaces/{workspaceId}/annual-plans/{planId}/actuals', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'planId' => '\\d+']],
++
+ 		// Transactions
+ 		['name' => 'api#listTransactions',   'url' => '/api/transactions',                 'verb' => 'GET'],
+ 		['name' => 'api#createTransaction',  'url' => '/api/transactions',                 'verb' => 'POST'],
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -210,6 +210,16 @@
+ 			);
+ 		});
+ 
++		$context->registerService(\OCA\BudgetCheck\Service\AnnualPlanService::class, static fn ($c) => new \OCA\BudgetCheck\Service\AnnualPlanService(
++			$c->query(\OCP\IDBConnection::class),
++			$c->query(AccessControlService::class),
++			$c->query(WorkspaceService::class),
++			$c->query(CategoryService::class),
++			$c->query(TransactionService::class),
++			$c->query(AuditLogService::class),
++			$c->query(\OCP\IUserManager::class),
++		));
++
+ 		$context->registerService(EconomicDocumentFiles::class, static fn ($c): EconomicDocumentFiles => new EconomicDocumentFiles(
+ 			$c->query(\OCP\Files\IRootFolder::class),
+ 			$c->query(\OCP\IURLGenerator::class),
+@@ -475,6 +485,15 @@
+ 		});
+ 
+ 		// --- Analytics insights (spec: analytics-insights)
++		$context->registerService(\OCA\BudgetCheck\Service\MonthlyResultsForecast::class, static fn ($c) => new \OCA\BudgetCheck\Service\MonthlyResultsForecast(
++			$c->query(\OCP\IDBConnection::class),
++			$c->query(MoneyService::class),
++			$c->query(WorkspaceService::class),
++			$c->query(RecurringRuleService::class),
++			$c->query(TransactionService::class),
++			$c->query(TreasuryService::class),
++			$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
++		));
+ 		$context->registerService(\OCA\BudgetCheck\Service\AnalyticsService::class, function ($c): \OCA\BudgetCheck\Service\AnalyticsService {
+ 			return new \OCA\BudgetCheck\Service\AnalyticsService(
+ 				$c->query(\OCP\IDBConnection::class),
+@@ -484,6 +503,7 @@
+ 				$c->query(WorkspaceService::class),
+ 				$c->query(CategoryService::class),
+ 				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
++				$c->query(\OCA\BudgetCheck\Service\MonthlyResultsForecast::class),
+ 			);
+ 		});
+ 
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -83,6 +83,15 @@
+ 
+ 	#[NoAdminRequired]
+ 	#[NoCSRFRequired]
++	public function annualPlans(): TemplateResponse
++	{
++		$ctx = $this->resolveWorkspace();
++		return $this->page('annual-plans', $this->l10n->t('Annual plans'),
++			$this->l10n->t('Review annual prices, monthly reserves and linked booked expenses.'), $ctx, 'annual-plans');
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
+ 	public function economicDocuments(): TemplateResponse
+ 	{
+ 		$ctx = $this->resolveWorkspace();
+@@ -738,6 +747,7 @@
+ 			['id' => 'debts',        'label' => $this->l10n->t('Internal debts'),  'icon' => 'users',         'route' => 'budgetcheck.page.debts',        'show' => $workspace !== null, 'hint' => $this->l10n->t('Member balances and settlements')],
+ 			['id' => 'treasury', 'label' => $this->l10n->t('Treasury'), 'icon' => 'wallet', 'route' => 'budgetcheck.page.treasury', 'show' => $workspace !== null, 'hint' => $this->l10n->t('Cash accounts and events')],
+ 			['id' => 'economic-documents', 'label' => $this->l10n->t('Economic documents'), 'icon' => 'list', 'route' => 'budgetcheck.page.economicDocuments', 'show' => $workspace !== null, 'hint' => $this->l10n->t('Received and issued documents and payments')],
++			['id' => 'annual-plans', 'label' => $this->l10n->t('Annual plans'), 'icon' => 'calendar-clock', 'route' => 'budgetcheck.page.annualPlans', 'show' => $workspace !== null, 'hint' => $this->l10n->t('Annual prices and monthly reserves')],
+ 			['id' => 'transactions', 'label' => $this->l10n->t('Transactions'),   'icon' => 'list',           'route' => 'budgetcheck.page.transactions', 'show' => $workspace !== null,                  'hint' => $this->l10n->t('Income and expenses')],
+ 			['id' => 'import',       'label' => $this->l10n->t('Import'),         'icon' => 'upload',         'route' => 'budgetcheck.page.import',       'show' => $workspace !== null && $canContribute, 'hint' => $this->l10n->t('Guided CSV import with validation')],
+ 			['id' => 'budgets',      'label' => $this->l10n->t('Budgets'),        'icon' => 'wallet',         'route' => 'budgetcheck.page.budgets',      'show' => $workspace !== null,                  'hint' => $this->l10n->t('Category budgets and savings targets')],
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -17,6 +17,10 @@
+ 	/** @var list<string> */
+ 	public const TABLES = [
+ 		'bc_alert_log',
++		'bc_annual_plan_actuals',
++		'bc_annual_plan_months',
++		'bc_annual_plan_revisions',
++		'bc_annual_plans',
+ 		'bc_audit_log',
+ 		'bc_booking_statuses',
+ 		'bc_budget_defaults',
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -27,6 +27,10 @@
+ {
+ 	/** Child tables deleted by workspace_id (attachments handled separately). */
+ 	public const CHILD_TABLES = [
++		'bc_annual_plan_actuals',
++		'bc_annual_plan_months',
++		'bc_annual_plan_revisions',
++		'bc_annual_plans',
+ 		'bc_economic_doc_allocs',
+ 		'bc_economic_doc_payments',
+ 		'bc_economic_doc_lines',
+--- a/lib/Service/WorkspaceService.php
++++ b/lib/Service/WorkspaceService.php
+@@ -105,7 +105,25 @@
+ 	 */
+ 	public function currencyChangeAllowed(int $workspaceId): bool
+ 	{
+-		return $this->countTransactions($workspaceId) === 0 && $this->countRecurringAmountRevisions($workspaceId) === 0;
++		return $this->countTransactions($workspaceId) === 0 && $this->countRecurringAmountRevisions($workspaceId) === 0
++			&& !$this->hasFinancialCurrencySnapshot($workspaceId);
++	}
++
++	private function hasFinancialCurrencySnapshot(int $workspaceId): bool
++	{
++		foreach (['bc_economic_docs', 'bc_annual_plans'] as $table) {
++			if (!$this->db->tableExists($table)) { continue; }
++			$qb = $this->db->getQueryBuilder();
++			$cursor = $qb->select('id')->from($table)
++				->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++				->setMaxResults(1)->executeQuery();
++			try {
++				if ($cursor->fetchOne() !== false) { return true; }
++			} finally {
++				$cursor->closeCursor();
++			}
++		}
++		return false;
+ 	}
+ 
+ 	public function getForUser(int $workspaceId, string $userId): array
+--- a/lib/Service/AnalyticsService.php
++++ b/lib/Service/AnalyticsService.php
+@@ -22,7 +22,7 @@
+ 	public const MIN_MONTHS = 6;
+ 	public const MAX_MONTHS = 24;
+ 	public const MAX_PAYEE_LIMIT = 100;
+-	public const FORECAST_METHOD = 'linear_mtd_plus_scheduled';
++	public const FORECAST_METHOD = MonthlyResultsForecast::METHOD;
+ 
+ 	public function __construct(
+ 		private IDBConnection $db,
+@@ -32,6 +32,7 @@
+ 		private WorkspaceService $workspaces,
+ 		private CategoryService $categories,
+ 		private ITimeFactory $timeFactory,
++		private MonthlyResultsForecast $monthlyResults,
+ 	) {
+ 	}
+ 
+@@ -198,127 +199,9 @@
+ 		];
+ 	}
+ 
+-	/**
+-	 * Honest month-end projection: linear MTD extrapolation plus scheduled
+-	 * recurring remainder. The method string ships in the payload (NN-01 —
+-	 * a projection with no provenance is forbidden).
+-	 */
++	/** Result forecast based on the workspace calendar and native ledger/recurrence identities. */
+ 	public function monthForecast(int $workspaceId, string $userId): array
+ 	{
+-		$workspace = $this->workspaces->getForUser($workspaceId, $userId);
+-		if (($workspace['type'] ?? '') !== WorkspaceService::TYPE_HOUSEHOLD) {
+-			throw new WorkspaceTypeMismatchException('household', (string)$workspace['type'], 'month_forecast');
+-		}
+-		$now = $this->timeFactory->getDateTime();
+-		$ym = $now->format('Y-m');
+-		[$start, $end] = $this->summaries->monthBounds($ym);
+-		$elapsedDays = (int)$now->format('j');
+-		$daysInMonth = (int)$end->format('t');
+-		$rows = $this->summaries->loadTransactionsForRange($workspaceId, $start, $end);
+-
+-		$mtdIncome = 0;
+-		$mtdExpense = 0;
+-		$specialExpense = 0;
+-		foreach ($rows as $row) {
+-			if (!empty($row['is_planned']) || (string)$row['booking_date'] > $now->format('Y-m-d')) {
+-				continue;
+-			}
+-			$amount = self::effectiveAmountMinor($workspace, $row);
+-			if ((string)$row['direction'] === TransactionService::DIRECTION_INCOME) {
+-				$mtdIncome += $amount;
+-			} else {
+-				if ((bool)$row['is_special']) {
+-					$specialExpense += $amount;
+-					continue; // specials never feed the linear projection
+-				}
+-				$mtdExpense += $amount;
+-			}
+-		}
+-
+-		// Scheduled recurring expense/income still due in the remaining days.
+-		[$schedExpense, $schedIncome] = $this->scheduledRemainder($workspaceId, $now, $end);
+-
+-		$projectedExpense = (int)round($mtdExpense / max(1, $elapsedDays) * $daysInMonth) + $schedExpense;
+-		$projectedIncome = (int)round($mtdIncome / max(1, $elapsedDays) * $daysInMonth) + $schedIncome;
+-		$dataSufficient = $elapsedDays >= 3 && ($mtdIncome + $mtdExpense) > 0;
+-
+-		$plannedMap = $this->plannedTotalForMonth($workspaceId, $ym);
+-		$projectedConsumption = $plannedMap > 0 ? round($projectedExpense / $plannedMap, 4) : null;
+-
+-		$currency = (string)$workspace['currencyCode'];
+-		return [
+-			'yearMonth' => $ym,
+-			'elapsedDays' => $elapsedDays,
+-			'daysInMonth' => $daysInMonth,
+-			'mtd' => [
+-				'income' => $this->money->envelope($mtdIncome, $currency),
+-				'expense' => $this->money->envelope($mtdExpense, $currency),
+-				'specialExpense' => $this->money->envelope($specialExpense, $currency),
+-			],
+-			'scheduledRemainder' => [
+-				'expense' => $this->money->envelope($schedExpense, $currency),
+-				'income' => $this->money->envelope($schedIncome, $currency),
+-			],
+-			'projected' => [
+-				'expense' => $this->money->envelope($projectedExpense, $currency),
+-				'income' => $this->money->envelope($projectedIncome, $currency),
+-				'netResult' => $this->money->envelope($projectedIncome - $projectedExpense, $currency),
+-			],
+-			'budget' => [
+-				'plannedTotal' => $this->money->envelope($plannedMap, $currency),
+-				'actualTotal' => $this->money->envelope($mtdExpense, $currency),
+-				'projectedConsumptionRatio' => $projectedConsumption,
+-			],
+-			'method' => self::FORECAST_METHOD,
+-			'dataSufficient' => $dataSufficient,
+-		];
+-	}
+-
+-	/**
+-	 * Sum of active book/plan recurring rules due strictly after today inside
+-	 * the month — the "known remainder" half of the forecast formula.
+-	 *
+-	 * @return array{0:int,1:int} [expenseMinor, incomeMinor]
+-	 */
+-	private function scheduledRemainder(int $workspaceId, \DateTimeInterface $now, \DateTimeImmutable $monthEnd): array
+-	{
+-		$today = $now->format('Y-m-d');
+-		$end = $monthEnd->format('Y-m-d');
+-		$qb = $this->db->getQueryBuilder();
+-		$qb->select('amount_minor', 'direction', 'next_due_date', 'schedule_json', 'frequency', 'interval_count')
+-			->from('bc_recurring_rules')
+-			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
+-			->andWhere($qb->expr()->eq('is_active', $qb->createNamedParameter(true, \PDO::PARAM_BOOL)))
+-			->andWhere($qb->expr()->gt('next_due_date', $qb->createNamedParameter($today)))
+-			->andWhere($qb->expr()->lte('next_due_date', $qb->createNamedParameter($end)));
+-		$result = $qb->executeQuery();
+-		$expense = 0;
+-		$income = 0;
+-		while ($row = $result->fetch()) {
+-			$schedule = RecurringRuleService::scheduleForRow($row);
+-			$amount = RecurringRuleService::occurrenceAmountMinor(
+-				$schedule,
+-				(string)$row['next_due_date'],
+-				(int)$row['amount_minor'],
+-			);
+-			if ((string)$row['direction'] === TransactionService::DIRECTION_INCOME) {
+-				$income += $amount;
+-			} else {
+-				$expense += $amount;
+-			}
+-		}
+-		$result->closeCursor();
+-		return [$expense, $income];
+-	}
+-
+-	private function plannedTotalForMonth(int $workspaceId, string $ym): int
+-	{
+-		$qb = $this->db->getQueryBuilder();
+-		$qb->selectAlias($qb->createFunction('SUM(planned_minor)'), 's')
+-			->from('bc_budgets')
+-			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
+-			->andWhere($qb->expr()->eq('year_month', $qb->createNamedParameter($ym)));
+-		$row = $qb->executeQuery()->fetch();
+-		return (int)($row['s'] ?? 0);
++		return $this->monthlyResults->read($workspaceId, $userId);
+ 	}
+ }
+--- /dev/null
++++ b/lib/Service/MonthlyResultsForecast.php
+@@ -0,0 +1,204 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\WorkspaceTypeMismatchException;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++
++final class MonthlyResultsForecast {
++	public const METHOD = 'booked_plus_known_commitments_and_variable_pace';
++	private const MAX_ACTIVE_RULES = 500;
++
++	public function __construct(
++		private readonly IDBConnection $db,
++		private readonly MoneyService $money,
++		private readonly WorkspaceService $workspaces,
++		private readonly RecurringRuleService $recurring,
++		private readonly TransactionService $transactions,
++		private readonly TreasuryService $treasury,
++		private readonly ITimeFactory $clock,
++	) {}
++
++	public function read(int $workspaceId, string $uid): array {
++		$workspace = $this->workspaces->getForUser($workspaceId, $uid);
++		if (($workspace['type'] ?? '') !== WorkspaceService::TYPE_HOUSEHOLD) {
++			throw new WorkspaceTypeMismatchException('household', (string)$workspace['type'], 'month_forecast');
++		}
++		$now = $this->clock->getDateTime('now', new \DateTimeZone((string)$workspace['timezone']));
++		$month = $now->format('Y-m');
++		$today = $now->format('Y-m-d');
++		$monthStart = $now->format('Y-m-01');
++		$monthEnd = $now->format('Y-m-t');
++		$elapsed = (int)$now->format('j');
++		$duration = (int)$now->format('t');
++		$closed = $this->transactions->isMonthClosed($workspaceId, $month);
++		$bookedThrough = $closed ? $monthEnd : $today;
++		$ledger = $this->ledgerInputs($workspace, $monthStart, $monthEnd, $bookedThrough);
++		$schedule = $closed
++			? ['known' => ['expense' => 0, 'income' => 0], 'count' => 0, 'complete' => true]
++			: $this->unpostedOccurrences($workspace, $uid, $monthStart, $monthEnd, $ledger['coveredOccurrences']);
++		$currency = (string)$workspace['currencyCode'];
++		$envelope = fn (?int $amount): ?array => $amount === null ? null : $this->money->envelope($amount, $currency);
++		$known = $estimated = $projection = [];
++		$missing = [];
++		foreach (['expense', 'income'] as $side) {
++			$known[$side] = $closed ? 0 : $ledger['expected'][$side] + $schedule['known'][$side];
++			$hasSample = $elapsed >= 3 && $ledger['variableCount'][$side] > 0;
++			$estimated[$side] = $closed ? 0
++				: ($hasSample ? (int)round($ledger['variable'][$side] * ($duration - $elapsed) / $elapsed) : null);
++			$projection[$side] = $estimated[$side] !== null && $schedule['complete']
++				? $ledger['booked'][$side] + $known[$side] + $estimated[$side]
++				: null;
++			if ($estimated[$side] === null) {
++				$missing[] = $side . '_variable_remainder';
++			}
++		}
++		if (!$schedule['complete']) {
++			$missing[] = 'recurring_schedule_coverage';
++		}
++		$plannedBudget = $this->plannedBudget($workspaceId, $month);
++		$complete = $projection['expense'] !== null && $projection['income'] !== null;
++		return [
++			'yearMonth' => $month,
++			'elapsedDays' => $elapsed,
++			'daysInMonth' => $duration,
++			'mtd' => [
++				'income' => $envelope($ledger['booked']['income']),
++				'expense' => $envelope($ledger['booked']['expense'] - $ledger['specialExpense']),
++				'specialExpense' => $envelope($ledger['specialExpense']),
++			],
++			'scheduledRemainder' => array_map($envelope, $schedule['known']),
++			'projected' => [
++				'expense' => $envelope($projection['expense']), 'income' => $envelope($projection['income']),
++				'netResult' => $envelope($complete ? $projection['income'] - $projection['expense'] : null),
++			],
++			'budget' => [
++				'plannedTotal' => $envelope($plannedBudget),
++				'actualTotal' => $envelope($ledger['booked']['expense']),
++				'projectedConsumptionRatio' => $plannedBudget > 0 && $projection['expense'] !== null
++					? round($projection['expense'] / $plannedBudget, 4) : null,
++			],
++			'method' => self::METHOD,
++			'dataSufficient' => $complete,
++			'asOf' => ['date' => $today, 'calculatedAt' => $now->format(DATE_ATOM), 'timezone' => $now->getTimezone()->getName()],
++			'cash' => $this->treasury->supportsTreasury() ? $this->treasury->forecastInputsForWorkspace($workspaceId, $uid) : null,
++			'results' => [
++				'currencyCode' => $currency, 'currencyDecimals' => (int)$workspace['currencyDecimals'],
++				'bookedToDate' => array_map($envelope, $ledger['booked']),
++				'knownRemainingCommitments' => array_map($envelope, $known),
++				'estimatedVariableRemainder' => array_map($envelope, $estimated),
++				'unknown' => $missing,
++				'coverage' => [
++					'from' => $monthStart, 'through' => $monthEnd, 'bookedThrough' => $bookedThrough, 'monthClosed' => $closed,
++					'bookedEntries' => $ledger['bookedCount'], 'variableEntries' => $ledger['variableCount'], 'ledgerCommitments' => $ledger['expectedCount'],
++					'unpostedRecurringOccurrences' => $schedule['count'], 'scheduleComplete' => $schedule['complete'],
++				],
++			],
++		];
++	}
++
++	private function ledgerInputs(array $workspace, string $start, string $end, string $today): array {
++		$empty = ['expense' => 0, 'income' => 0];
++		$inputs = [
++			'booked' => $empty, 'bookedCount' => $empty, 'expected' => $empty, 'variable' => $empty, 'variableCount' => $empty,
++			'expectedCount' => 0, 'specialExpense' => 0, 'coveredOccurrences' => [],
++		];
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('booking_date', 'direction', 'amount_minor', 'entry_amount_basis', 'net_amount_minor', 'gross_amount_minor',
++			'is_planned', 'is_special', 'recurring_rule_id')->from('bc_transactions')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter((int)$workspace['id'], IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->isNull('deleted_at'))
++			->andWhere($qb->expr()->gte('booking_date', $qb->createNamedParameter($start)))
++			->andWhere($qb->expr()->lte('booking_date', $qb->createNamedParameter($end)));
++		$cursor = $qb->executeQuery();
++		try {
++			while ($row = $cursor->fetch()) {
++				$date = (string)$row['booking_date'];
++				$side = (string)$row['direction'];
++				$amount = AnalyticsService::effectiveAmountMinor($workspace, $row);
++				if ($row['recurring_rule_id'] !== null) {
++					$inputs['coveredOccurrences'][(int)$row['recurring_rule_id']][$date] = true;
++				}
++				if ((bool)$row['is_planned'] || $date > $today) {
++					$inputs['expected'][$side] += $amount;
++					$inputs['expectedCount']++;
++					continue;
++				}
++				$inputs['booked'][$side] += $amount;
++				$inputs['bookedCount'][$side]++;
++				if ($side === 'expense' && (bool)$row['is_special']) {
++					$inputs['specialExpense'] += $amount;
++				}
++				if ($row['recurring_rule_id'] === null && !(bool)$row['is_special']) {
++					$inputs['variable'][$side] += $amount;
++					$inputs['variableCount'][$side]++;
++				}
++			}
++		} finally {
++			$cursor->closeCursor();
++		}
++		return $inputs;
++	}
++
++	private function unpostedOccurrences(array $workspace, string $uid, string $start, string $end, array $represented): array {
++		$known = ['expense' => 0, 'income' => 0];
++		$workspaceId = (int)$workspace['id'];
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id')->from('bc_recurring_rules')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('is_active', $qb->createNamedParameter(true, \PDO::PARAM_BOOL)))
++			->andWhere($qb->expr()->lte('next_due_date', $qb->createNamedParameter($end)))
++			->orderBy('id', 'ASC')->setMaxResults(self::MAX_ACTIVE_RULES + 1);
++		$cursor = $qb->executeQuery();
++		try {
++			$ids = array_column($cursor->fetchAll(), 'id');
++		} finally {
++			$cursor->closeCursor();
++		}
++		$complete = count($ids) <= self::MAX_ACTIVE_RULES;
++		$count = 0;
++		foreach (array_slice($ids, 0, self::MAX_ACTIVE_RULES) as $rawId) {
++			$id = (int)$rawId;
++			try {
++				$instance = $this->recurring->preview($id, $uid, $end, $workspace);
++			} catch (AccessDeniedException) {
++				$this->workspaces->getForUser($workspaceId, $uid);
++				$complete = false;
++				continue;
++			}
++			$complete = $complete && $instance['completeThroughEnd'];
++			$side = (string)$instance['rule']['direction'];
++			foreach ($instance['occurrences'] as $occurrence) {
++				$date = $occurrence['date'];
++				if ($date >= $start && !isset($represented[$id][$date])) {
++					$known[$side] += (int)$occurrence['amount']['minor'];
++					$count++;
++				}
++			}
++		}
++		return ['known' => $known, 'count' => $count, 'complete' => $complete];
++	}
++
++	private function plannedBudget(int $workspaceId, string $month): int {
++		$qb = $this->db->getQueryBuilder();
++		$qb->selectAlias($qb->func()->sum('planned_minor'), 'planned')
++			->from('bc_budgets')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('year_month', $qb->createNamedParameter($month)));
++		$cursor = $qb->executeQuery();
++		try {
++			return (int)$cursor->fetchOne();
++		} finally {
++			$cursor->closeCursor();
++		}
++	}
++}
+--- a/lib/Service/RecurringRuleService.php
++++ b/lib/Service/RecurringRuleService.php
+@@ -522,7 +522,7 @@
+ 		if (!(bool)$row['is_active']) {
+ 			return [
+ 				'rule' => $this->hydrate($row, $workspace['currencyCode']),
+-				'occurrences' => [],
++				'occurrences' => [], 'completeThroughEnd' => true,
+ 			];
+ 		}
+ 		$end = $through !== null && $through !== ''
+@@ -558,7 +558,7 @@
+ 		}
+ 		return [
+ 			'rule' => $this->hydrate($row, $workspace['currencyCode']),
+-			'occurrences' => $occurrences,
++			'occurrences' => $occurrences, 'completeThroughEnd' => $next > $end,
+ 		];
+ 	}
+ 
+--- a/lib/Service/TreasuryService.php
++++ b/lib/Service/TreasuryService.php
+@@ -478,6 +478,39 @@
+         return $normalized;
+     }
+ 
++    /** Known cash position for common accounts only. Future outcomes require separate cash evidence. */
++    public function forecastInputsForWorkspace(int $workspaceId, string $userId): array
++    {
++        $workspace = $this->readWorkspace($workspaceId, $userId);
++        $date = $this->workspaceTodayIso($workspace);
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::ACCOUNTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('scope', $qb->createNamedParameter('common')))
++            ->orderBy('id', 'ASC')->setMaxResults(101);
++        $cursor = $qb->executeQuery();
++        try {
++            $accounts = $cursor->fetchAll();
++        } finally {
++            $cursor->closeCursor();
++        }
++        $complete = count($accounts) <= 100;
++        $totals = [];
++        foreach (array_slice($accounts, 0, 100) as $account) {
++            $currency = (string)$account['currency_code'];
++            $precision = (int)$account['currency_decimals'];
++            $key = $currency . '/' . $precision;
++            $totals[$key] ??= ['currencyCode' => $currency, 'currencyDecimals' => $precision, 'calculatedBalanceMinor' => 0, 'accountCount' => 0];
++            $totals[$key]['accountCount']++;
++            $totals[$key]['calculatedBalanceMinor'] += $this->calculatedBalance($account, $date);
++        }
++        return [
++            'asOfDate' => $date, 'timezone' => (string)$workspace['timezone'], 'coverageComplete' => $complete,
++            'openingCashByCurrency' => array_values($totals), 'forecastEndingCashByCurrency' => null,
++            'unknown' => $accounts === [] ? ['common_cash_accounts', 'future_cash_movements'] : ['future_cash_movements'],
++        ];
++    }
++
+     private function calculatedBalance(array $account, string $asOfDate): int
+     {
+         $workspaceId = (int)$account['workspace_id'];
+--- a/js/dashboard.js
++++ b/js/dashboard.js
+@@ -403,21 +403,14 @@
+ 			article.hidden = true;
+ 			return false;
+ 		}
+-		if (!fc.dataSufficient) {
+-			body.replaceChildren(C.createElement('p', {
+-				class: 'bc-field__hint',
+-				text: t('budgetcheck', 'Not enough entries yet this month to project an outcome.'),
+-			}));
+-			article.hidden = false;
+-			return true;
+-		}
+-		const fmt = (env) => (env && env.formatted) || '—';
++		const fmt = (env) => (env && env.formatted) || t('budgetcheck', 'Unknown');
+ 		const rows = [
+-			[t('budgetcheck', 'So far'), fmt(fc.mtd && fc.mtd.expense)],
+-			[t('budgetcheck', 'Projected month end'), fmt(fc.projected && fc.projected.expense)],
+-			[t('budgetcheck', 'Budget used (projected)'), fc.budget && fc.budget.projectedConsumptionRatio !== null && fc.budget.projectedConsumptionRatio !== undefined
+-				? Math.round(fc.budget.projectedConsumptionRatio * 100) + '%'
+-				: t('budgetcheck', 'No budget planned')],
++			[t('budgetcheck', 'Booked expense so far'), fmt(fc.results?.bookedToDate.expense ?? fc.mtd?.expense)],
++			[t('budgetcheck', 'Known expense commitments'), fmt(fc.results?.knownRemainingCommitments.expense)],
++			[t('budgetcheck', 'Estimated additional expenses'), fmt(fc.results?.estimatedVariableRemainder.expense)],
++			[t('budgetcheck', 'Projected month end'), fmt(fc.projected?.expense)],
++			[t('budgetcheck', 'Budget used (projected)'), fc.budget?.projectedConsumptionRatio != null
++				? Math.round(fc.budget.projectedConsumptionRatio * 100) + '%' : t('budgetcheck', 'Unknown')],
+ 		];
+ 		body.replaceChildren(...rows.map(([k, v]) => C.createElement('p', { class: 'bc-insight__row' }, [
+ 			C.createElement('span', { class: 'bc-insight__k', text: k }),
+@@ -425,8 +418,13 @@
+ 		])));
+ 		body.appendChild(C.createElement('p', {
+ 			class: 'bc-field__hint',
+-			text: t('budgetcheck', 'A projection, not a promise: month-to-date pace plus scheduled recurring bookings.'),
++			text: fc.asOf?.date ? `${t('budgetcheck', 'Calculated on')} ${fc.asOf.date} (${fc.asOf.timezone})` : '',
+ 		}));
++		if (!fc.dataSufficient) {
++			body.appendChild(C.createElement('p', { class: 'bc-field__hint',
++				text: t('budgetcheck', 'Some parts of this forecast are unknown.'),
++			}));
++		}
+ 		article.hidden = false;
+ 		return true;
+ 	}
+--- a/templates/common/page-start.php
++++ b/templates/common/page-start.php
+@@ -53,6 +53,7 @@
+ 	'debts' => 'users',
+ 	'treasury' => 'wallet',
+ 	'economic-documents' => 'list',
++	'annual-plans' => 'calendar-clock',
+ 	'transactions' => 'list',
+ 	'import' => 'upload',
+ 	'budgets' => 'wallet',
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -49,6 +49,45 @@
+ 		"Remove filter: {label}": "Quitar filtro: {label}",
+ 	"budgetcheck",
+ 	{
++	"Annual plans" : "Planes anuales",
++	"Review annual prices, monthly reserves and linked booked expenses." : "Consulta importes anuales, reservas por mes y gastos contabilizados vinculados.",
++	"Annual prices and monthly reserves" : "Importes anuales y reservas mensuales",
++	"Booked expense so far" : "Gasto contabilizado hasta hoy",
++	"Known expense commitments" : "Compromisos de gasto conocidos",
++	"Estimated additional expenses" : "Gastos adicionales estimados",
++	"Calculated on" : "Fecha de cálculo",
++	"Some parts of this forecast are unknown." : "Hay partidas desconocidas en esta previsión.",
++	"Annual plan saved." : "Plan anual guardado.",
++	"Booked actuals linked: {amount}" : "Gasto contabilizado vinculado: {amount}",
++	"Booked expense linked. No cash movement was created." : "Gasto contabilizado vinculado. La caja conserva su saldo.",
++	"Booked transaction {id}: {amount} on {date}; cash payment unknown" : "Movimiento contabilizado {id}: {amount} el {date}. Pago sin confirmar.",
++	"Cash payment evidence: unknown." : "Justificante de pago en caja pendiente.",
++	"Create an annual plan" : "Crear un plan anual",
++	"Known annual price" : "Precio anual conocido",
++	"Known annual price: {price}" : "Precio anual conocido: {price}",
++	"Monthly planning and reserve" : "Planificación y reserva mensual",
++	"Month %s planned amount" : "Importe previsto del mes %s",
++	"Month %s reserve" : "Reserva del mes %s",
++	"Month {month}: planned {planned}; reserve {reserve}" : "Mes {month}: previsto {planned} y reserva {reserve}",
++	"No annual plans for this year yet." : "Este año todavía no tiene planes anuales.",
++	"Plan recurring annual costs" : "Planificar costes anuales recurrentes",
++	"Plan title" : "Título del plan",
++	"Planning average: {average}" : "Promedio de planificación: {average}",
++	"Review and append a new immutable plan revision." : "Revisa y añade una nueva revisión al historial.",
++	"Review the linked expenses that have changed." : "Revisa los gastos vinculados que hayan cambiado.",
++	"Review plan" : "Revisar plan",
++	"Confirm plan" : "Confirmar plan",
++	"Start a new plan" : "Empezar un plan nuevo",
++	"Link a booked expense" : "Vincular un gasto contabilizado",
++	"Review booked expense" : "Revisar gasto contabilizado",
++	"Confirm booked expense link" : "Confirmar vínculo al gasto contabilizado",
++	"Booked transaction ID" : "ID del movimiento contabilizado",
++	"Save a reviewed plan as a new immutable revision." : "Guarda el plan revisado en una nueva revisión del historial.",
++	"The annual plan could not be loaded." : "No se pudo cargar el plan anual.",
++	"Pick a workspace to review annual plans." : "Selecciona un espacio para consultar sus planes anuales.",
++	"Selected annual plan" : "Plan anual seleccionado",
++	"Load more plans" : "Cargar más planes",
++	"Leave empty when the annual price is unknown. Zero is a known zero price." : "Deja el importe en blanco si el precio es desconocido. Escribe cero si ese es el precio confirmado.",
+ 	"Economic documents" : "Documentos económicos",
+ 	"Review received and issued documents, partial payments and expense allocations." : "Consulta documentos recibidos y emitidos, pagos parciales e imputaciones de gastos.",
+ 	"Received and issued documents and payments" : "Documentos recibidos, emitidos y pagos",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,44 @@
+ {
+ 	"translations": {
++	"Annual plans" : "Planes anuales",
++	"Review annual prices, monthly reserves and linked booked expenses." : "Consulta importes anuales, reservas por mes y gastos contabilizados vinculados.",
++	"Annual prices and monthly reserves" : "Importes anuales y reservas mensuales",
++	"Booked expense so far" : "Gasto contabilizado hasta hoy",
++	"Known expense commitments" : "Compromisos de gasto conocidos",
++	"Estimated additional expenses" : "Gastos adicionales estimados",
++	"Calculated on" : "Fecha de cálculo",
++	"Some parts of this forecast are unknown." : "Hay partidas desconocidas en esta previsión.",
++	"Annual plan saved." : "Plan anual guardado.",
++	"Booked actuals linked: {amount}" : "Gasto contabilizado vinculado: {amount}",
++	"Booked expense linked. No cash movement was created." : "Gasto contabilizado vinculado. La caja conserva su saldo.",
++	"Booked transaction {id}: {amount} on {date}; cash payment unknown" : "Movimiento contabilizado {id}: {amount} el {date}. Pago sin confirmar.",
++	"Cash payment evidence: unknown." : "Justificante de pago en caja pendiente.",
++	"Create an annual plan" : "Crear un plan anual",
++	"Known annual price" : "Precio anual conocido",
++	"Known annual price: {price}" : "Precio anual conocido: {price}",
++	"Monthly planning and reserve" : "Planificación y reserva mensual",
++	"Month %s planned amount" : "Importe previsto del mes %s",
++	"Month %s reserve" : "Reserva del mes %s",
++	"Month {month}: planned {planned}; reserve {reserve}" : "Mes {month}: previsto {planned} y reserva {reserve}",
++	"No annual plans for this year yet." : "Este año todavía no tiene planes anuales.",
++	"Plan recurring annual costs" : "Planificar costes anuales recurrentes",
++	"Plan title" : "Título del plan",
++	"Planning average: {average}" : "Promedio de planificación: {average}",
++	"Review and append a new immutable plan revision." : "Revisa y añade una nueva revisión al historial.",
++	"Review the linked expenses that have changed." : "Revisa los gastos vinculados que hayan cambiado.",
++	"Review plan" : "Revisar plan",
++	"Confirm plan" : "Confirmar plan",
++	"Start a new plan" : "Empezar un plan nuevo",
++	"Link a booked expense" : "Vincular un gasto contabilizado",
++	"Review booked expense" : "Revisar gasto contabilizado",
++	"Confirm booked expense link" : "Confirmar vínculo al gasto contabilizado",
++	"Booked transaction ID" : "ID del movimiento contabilizado",
++	"Save a reviewed plan as a new immutable revision." : "Guarda el plan revisado en una nueva revisión del historial.",
++	"The annual plan could not be loaded." : "No se pudo cargar el plan anual.",
++	"Pick a workspace to review annual plans." : "Selecciona un espacio para consultar sus planes anuales.",
++	"Selected annual plan" : "Plan anual seleccionado",
++	"Load more plans" : "Cargar más planes",
++	"Leave empty when the annual price is unknown. Zero is a known zero price." : "Deja el importe en blanco si el precio es desconocido. Escribe cero si ese es el precio confirmado.",
+ 	"Economic documents" : "Documentos económicos",
+ 	"Review received and issued documents, partial payments and expense allocations." : "Consulta documentos recibidos y emitidos, pagos parciales e imputaciones de gastos.",
+ 	"Received and issued documents and payments" : "Documentos recibidos, emitidos y pagos",
+--- /dev/null
++++ b/lib/Migration/Version1035Date20261209150000.php
+@@ -0,0 +1,90 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Persistent calendar-year BudgetCheck plans with immutable revisions and evidence links. */
++final class Version1035Date20261209150000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_annual_plans')) {
++            $table = $schema->createTable('bc_annual_plans');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('calendar_year', Types::SMALLINT, ['notnull' => true]);
++            $table->addColumn('category_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('title', Types::STRING, ['length' => 120, 'notnull' => true]);
++            $table->addColumn('payer_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('currency_code', Types::STRING, ['length' => 3, 'notnull' => true]);
++            $table->addColumn('currency_decimals', Types::SMALLINT, ['notnull' => true]);
++            $table->addColumn('create_request_key', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('create_preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_annplan_pk');
++            $table->addUniqueIndex(['workspace_id', 'create_request_key'], 'bc_annplan_req_uq');
++            $table->addIndex(['workspace_id', 'calendar_year', 'category_id'], 'bc_annplan_year_cat_idx');
++        }
++        if (!$schema->hasTable('bc_annual_plan_revisions')) {
++            $table = $schema->createTable('bc_annual_plan_revisions');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('plan_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('revision_no', Types::INTEGER, ['notnull' => true]);
++            $table->addColumn('known_annual_price_minor', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('request_key', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_annplan_rev_pk');
++            $table->addUniqueIndex(['plan_id', 'revision_no'], 'bc_annplan_rev_no_uq');
++            $table->addUniqueIndex(['plan_id', 'request_key'], 'bc_annplan_rev_req_uq');
++            $table->addIndex(['workspace_id', 'plan_id', 'revision_no'], 'bc_annplan_rev_plan_idx');
++        }
++        if (!$schema->hasTable('bc_annual_plan_months')) {
++            $table = $schema->createTable('bc_annual_plan_months');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('plan_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('revision_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('month_num', Types::SMALLINT, ['notnull' => true]);
++            $table->addColumn('planned_minor', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('reserve_minor', Types::BIGINT, ['notnull' => false]);
++            $table->setPrimaryKey(['id'], 'bc_annplan_mon_pk');
++            $table->addUniqueIndex(['revision_id', 'month_num'], 'bc_annplan_mon_uq');
++            $table->addIndex(['workspace_id', 'plan_id', 'revision_id'], 'bc_annplan_mon_rev_idx');
++        }
++        if (!$schema->hasTable('bc_annual_plan_actuals')) {
++            $table = $schema->createTable('bc_annual_plan_actuals');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('plan_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('transaction_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('transaction_version', Types::INTEGER, ['notnull' => true]);
++            $table->addColumn('amount_minor_at_link', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('booking_date_at_link', Types::DATE, ['notnull' => true]);
++            $table->addColumn('payer_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('request_key', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_annplan_act_pk');
++            $table->addUniqueIndex(['plan_id', 'request_key'], 'bc_annplan_act_req_uq');
++            $table->addUniqueIndex(['workspace_id', 'transaction_id'], 'bc_annplan_act_tx_uq');
++            $table->addIndex(['workspace_id', 'plan_id', 'id'], 'bc_annplan_act_plan_idx');
++        }
++        return $schema;
++    }
++}
+--- /dev/null
++++ b/lib/Service/AnnualPlanService.php
+@@ -0,0 +1,704 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IUserManager;
++
++/**
++ * Persistent annual expense plans owned by BudgetCheck.
++ *
++ * Revisions are append-only. A booked-actual link refers to an existing booked
++ * transaction and is never represented as proof of payment or cash settlement.
++ */
++final class AnnualPlanService
++{
++    private const PLANS = 'bc_annual_plans';
++    private const REVISIONS = 'bc_annual_plan_revisions';
++    private const MONTHS = 'bc_annual_plan_months';
++    private const ACTUALS = 'bc_annual_plan_actuals';
++    private const SPLITS = 'bc_tx_split_sets';
++    private const MAX_MONTH_AMOUNT = MoneyService::MAX_AMOUNT_MINOR;
++    private const MAX_ACTUALS = 100;
++
++    public function __construct(
++        private readonly IDBConnection $db,
++        private readonly AccessControlService $access,
++        private readonly WorkspaceService $workspaces,
++        private readonly CategoryService $categories,
++        private readonly TransactionService $transactions,
++        private readonly AuditLogService $audit,
++        private readonly IUserManager $users,
++    ) {
++    }
++
++    public function supportsAnnualPlans(): bool
++    {
++        return $this->db->tableExists(self::PLANS)
++            && $this->db->tableExists(self::REVISIONS)
++            && $this->db->tableExists(self::MONTHS)
++            && $this->db->tableExists(self::ACTUALS);
++    }
++
++    /**
++     * Preview an initial plan. Payload: title, calendarYear, categoryId, payerId,
++     * and revision {knownAnnualPriceMinor:?int, months:[{month,plannedMinor:?int,reserveMinor:?int}]}.
++     * Exactly twelve distinct months are required. NULL is unknown; zero is known zero.
++     */
++    public function previewCreatePlan(int $workspaceId, string $actorUid, array $payload): array
++    {
++        $workspace = $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $normal = $this->normalisePlanPayload($payload);
++        $this->assertCategoryAndPayer($workspaceId, $normal['categoryId'], $normal['payerId']);
++        return $this->createSnapshot($workspaceId, $workspace, $normal);
++    }
++
++    /** Persist a reviewed initial plan; requestKey supports stable retry after a lost response. */
++    public function createPlan(int $workspaceId, string $actorUid, array $payload, string $expectedPreviewHash, string $requestKey): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $requestKey = $this->normaliseRequestKey($requestKey);
++        $normal = $this->normalisePlanPayload($payload);
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $workspace = $this->assertManager($workspaceId, $actorUid, true);
++            // Idempotent replay must survive a later workspace-currency change.
++            $existing = $this->findPlanByRequestKey($workspaceId, $requestKey);
++            if ($existing !== null) {
++                if (!hash_equals((string)$existing['create_preview_hash'], $expectedPreviewHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The annual plan request key was already used with different details.');
++                }
++                $planId = (int)$existing['id'];
++                $this->db->commit();
++                return $this->readPlan($workspaceId, $planId, $actorUid);
++            }
++            $this->assertCategoryAndPayer($workspaceId, $normal['categoryId'], $normal['payerId']);
++            $snapshot = $this->createSnapshot($workspaceId, $workspace, $normal);
++            if (!hash_equals($snapshot['previewHash'], $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The annual plan changed after preview; review it again.');
++            }
++            $planId = $this->insert(self::PLANS, [
++                    'workspace_id' => $workspaceId, 'calendar_year' => $normal['calendarYear'],
++                    'category_id' => $normal['categoryId'], 'title' => $normal['title'], 'payer_uid' => $normal['payerId'],
++                    'currency_code' => (string)$workspace['currencyCode'], 'currency_decimals' => (int)$workspace['currencyDecimals'],
++                    'create_request_key' => $requestKey, 'create_preview_hash' => $expectedPreviewHash,
++                    'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++                ]);
++                $this->appendRevisionRows($workspaceId, $planId, 1, $normal['revision'], $actorUid, $requestKey, $expectedPreviewHash);
++            $this->audit->record($actorUid, 'annual_plan_created', 'annual_plan', (string)$planId,
++                ['calendarYear' => $normal['calendarYear'], 'categoryId' => $normal['categoryId']], $workspaceId);
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return $this->readPlan($workspaceId, $planId, $actorUid);
++    }
++
++    /** Preview a new immutable revision against the latest revision id/hash. */
++    public function previewRevision(int $workspaceId, int $planId, string $actorUid, array $revision): array
++    {
++        $workspace = $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $plan = $this->loadPlan($workspaceId, $planId);
++        $this->assertPlanCurrency($workspace, $plan);
++        $normal = $this->normaliseRevision($revision);
++        $latest = $this->latestRevision($workspaceId, $planId);
++        return $this->revisionSnapshot($workspaceId, $plan, $latest, $normal, $workspace);
++    }
++
++    /** Append a reviewed revision. No prior revision or month row is updated or deleted. */
++    public function appendRevision(int $workspaceId, int $planId, string $actorUid, array $revision,
++        string $expectedPreviewHash, string $requestKey): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $requestKey = $this->normaliseRequestKey($requestKey);
++        $normal = $this->normaliseRevision($revision);
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $workspace = $this->assertManager($workspaceId, $actorUid, true);
++            $plan = $this->loadPlan($workspaceId, $planId);
++            $existing = $this->findRevisionByRequestKey($planId, $requestKey);
++            if ($existing !== null) {
++                if (!hash_equals((string)$existing['preview_hash'], $expectedPreviewHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The annual plan revision request key was already used with different details.');
++                }
++                $revisionId = (int)$existing['id'];
++                $this->db->commit();
++                return $this->readPlan($workspaceId, $planId, $actorUid, $revisionId);
++            }
++            $this->assertPlanCurrency($workspace, $plan);
++            $latest = $this->latestRevision($workspaceId, $planId);
++            $snapshot = $this->revisionSnapshot($workspaceId, $plan, $latest, $normal, $workspace);
++            if (!hash_equals($snapshot['previewHash'], $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The annual plan changed after preview; review it again.');
++            }
++            $revisionNo = (int)$latest['revision_no'] + 1;
++            $revisionId = $this->appendRevisionRows($workspaceId, $planId, $revisionNo, $normal, $actorUid, $requestKey, $expectedPreviewHash);
++            $this->audit->record($actorUid, 'annual_plan_revision_created', 'annual_plan', (string)$planId,
++                ['revisionId' => $revisionId, 'revisionNo' => $revisionNo], $workspaceId);
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return $this->readPlan($workspaceId, $planId, $actorUid, $revisionId);
++    }
++
++    /** Review an existing booked expense as an annual-plan actual; this is not cash evidence. */
++    public function previewBookedActual(int $workspaceId, int $planId, int $transactionId, string $actorUid,
++        ?string $payerUid = null): array
++    {
++        $workspace = $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $plan = $this->loadPlan($workspaceId, $planId);
++        $latest = $this->latestRevision($workspaceId, $planId);
++        $payerUid ??= (string)$plan['payer_uid'];
++        $payerUid = $this->normaliseUid($payerUid, 'payerId');
++        $this->assertActivePayer($workspaceId, $payerUid);
++        $source = $this->loadBookedExpense($workspaceId, $transactionId, $plan, $payerUid, $workspace);
++        $existing = $this->findActualByTransaction($workspaceId, $transactionId);
++        if ($existing !== null && (int)$existing['plan_id'] !== $planId) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This expense is already linked to another annual plan.');
++        }
++        $snapshot = [
++            'workspaceId' => $workspaceId, 'planId' => $planId, 'latestRevisionId' => (int)$latest['id'],
++            'transactionId' => $transactionId, 'transactionVersion' => (int)$source['version'],
++            'amountMinor' => (int)$source['amount']['minor'], 'bookingDate' => (string)$source['bookingDate'],
++            'categoryId' => (int)$source['categoryId'], 'payerId' => $payerUid,
++            'currencyCode' => (string)$workspace['currencyCode'], 'currencyDecimals' => (int)$workspace['currencyDecimals'],
++        ];
++        $hash = $this->hash($snapshot);
++        return ['target' => $snapshot, 'after' => ['kind' => 'booked_expense', 'cashPaymentEvidence' => false], 'previewHash' => $hash];
++    }
++
++    /** Link an existing booked expense to a plan as booked actual, never as settled cash. */
++    public function linkBookedActual(int $workspaceId, int $planId, int $transactionId, string $actorUid,
++        string $expectedPreviewHash, string $requestKey, ?string $payerUid = null): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $requestKey = $this->normaliseRequestKey($requestKey);
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $workspace = $this->assertManager($workspaceId, $actorUid, true);
++            $plan = $this->loadPlan($workspaceId, $planId);
++            $existingKey = $this->findActualByRequestKey($planId, $requestKey);
++            if ($existingKey !== null) {
++                if (!hash_equals((string)$existingKey['preview_hash'], $expectedPreviewHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The annual-plan actual request key was already used with different details.');
++                }
++                $this->db->commit();
++                return $this->readPlan($workspaceId, $planId, $actorUid);
++            }
++            $latest = $this->latestRevision($workspaceId, $planId);
++            $payerUid ??= (string)$plan['payer_uid'];
++            $payerUid = $this->normaliseUid($payerUid, 'payerId');
++            $this->assertActivePayer($workspaceId, $payerUid);
++            $source = $this->loadBookedExpense($workspaceId, $transactionId, $plan, $payerUid, $workspace);
++            $snapshot = [
++                'workspaceId' => $workspaceId, 'planId' => $planId, 'latestRevisionId' => (int)$latest['id'],
++                'transactionId' => $transactionId, 'transactionVersion' => (int)$source['version'],
++                'amountMinor' => (int)$source['amount']['minor'], 'bookingDate' => (string)$source['bookingDate'],
++                'categoryId' => (int)$source['categoryId'], 'payerId' => $payerUid,
++                'currencyCode' => (string)$workspace['currencyCode'], 'currencyDecimals' => (int)$workspace['currencyDecimals'],
++            ];
++            if (!hash_equals($this->hash($snapshot), $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The booked expense or annual plan changed after review.');
++            }
++            $alreadyLinked = $this->findActualByTransaction($workspaceId, $transactionId);
++            if ($alreadyLinked !== null) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This expense is already linked to an annual plan.');
++            }
++            if ($this->countActuals($workspaceId, $planId) >= self::MAX_ACTUALS) {
++                throw new \InvalidArgumentException('An annual plan can have at most ' . self::MAX_ACTUALS . ' booked-expense links.');
++            }
++            $actualId = $this->insert(self::ACTUALS, [
++                'workspace_id' => $workspaceId, 'plan_id' => $planId, 'transaction_id' => $transactionId,
++                'transaction_version' => (int)$source['version'], 'amount_minor_at_link' => (int)$source['amount']['minor'],
++                'booking_date_at_link' => (string)$source['bookingDate'], 'payer_uid' => $payerUid,
++                'request_key' => $requestKey, 'preview_hash' => $expectedPreviewHash,
++                'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++            ]);
++            $this->audit->record($actorUid, 'annual_plan_booked_expense_linked', 'annual_plan', (string)$planId,
++                ['actualId' => $actualId, 'transactionId' => $transactionId, 'amountMinor' => (int)$source['amount']['minor']], $workspaceId);
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return $this->readPlan($workspaceId, $planId, $actorUid);
++    }
++
++    /** Workspace-member read projection. Unknown amounts stay NULL; zero remains an explicit zero. */
++    public function readPlan(int $workspaceId, int $planId, string $actorUid, ?int $revisionId = null): array
++    {
++        $this->assertStorage();
++        $this->access->ensureMembership($workspaceId, $actorUid);
++        if (!$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++        $plan = $this->loadPlan($workspaceId, $planId);
++        $revision = $revisionId === null ? $this->latestRevision($workspaceId, $planId) : $this->loadRevision($workspaceId, $planId, $revisionId);
++        $monthRows = $this->fetchAll('SELECT month_num, planned_minor, reserve_minor FROM *PREFIX*bc_annual_plan_months WHERE workspace_id = ? AND plan_id = ? AND revision_id = ? ORDER BY month_num ASC',
++            [$workspaceId, $planId, (int)$revision['id']]);
++        $months = [];
++        foreach ($monthRows as $row) {
++            $months[] = ['month' => (int)$row['month_num'],
++                'plannedMinor' => $row['planned_minor'] === null ? null : (int)$row['planned_minor'],
++                'reserveMinor' => $row['reserve_minor'] === null ? null : (int)$row['reserve_minor']];
++        }
++        $actualRows = $this->fetchAll('SELECT * FROM *PREFIX*bc_annual_plan_actuals WHERE workspace_id = ? AND plan_id = ? ORDER BY id ASC', [$workspaceId, $planId]);
++        $actuals = [];
++        $reviewedTotal = 0;
++        $sourceChanged = false;
++        foreach ($actualRows as $row) {
++            $amount = (int)$row['amount_minor_at_link'];
++            $reviewedTotal = $this->checkedAdd($reviewedTotal, $amount);
++            $changed = false;
++            try {
++                $transaction = $this->transactions->loadHydrated((int)$row['transaction_id'], (string)$plan['currency_code']);
++                $changed = (int)$transaction['version'] !== (int)$row['transaction_version']
++                    || (int)($transaction['amount']['minor'] ?? 0) !== $amount
++                    || (string)$transaction['bookingDate'] !== (string)$row['booking_date_at_link']
++                    || ($transaction['deletedAt'] ?? null) !== null
++                    || (string)$workspace['currencyCode'] !== (string)$plan['currency_code'];
++            } catch (\Throwable) {
++                $changed = true;
++            }
++            $sourceChanged = $sourceChanged || $changed;
++            $actuals[] = ['id' => (int)$row['id'], 'kind' => 'booked_expense',
++                'transactionId' => (int)$row['transaction_id'], 'transactionVersionAtLink' => (int)$row['transaction_version'],
++                'amountMinorAtLink' => $amount, 'bookingDateAtLink' => (string)$row['booking_date_at_link'],
++                'payerId' => (string)$row['payer_uid'], 'sourceChangedSinceLink' => $changed,
++                'cashPaymentEvidence' => false];
++        }
++        $bookedTotal = $actuals === [] || $sourceChanged ? null : $reviewedTotal;
++        $annualPrice = $revision['known_annual_price_minor'] === null ? null : (int)$revision['known_annual_price_minor'];
++        $average = $annualPrice === null ? null : [
++            'floorMinor' => intdiv($annualPrice, 12), 'remainderMinor' => $annualPrice % 12, 'denominatorMonths' => 12,
++        ];
++        return [
++            'id' => (int)$plan['id'], 'workspaceId' => $workspaceId, 'calendarYear' => (int)$plan['calendar_year'],
++            'categoryId' => (int)$plan['category_id'], 'title' => (string)$plan['title'], 'payerId' => (string)$plan['payer_uid'],
++            'currencyCode' => (string)$plan['currency_code'], 'currencyDecimals' => (int)$plan['currency_decimals'],
++            'workspaceCurrencyMatchesPlan' => (string)$workspace['currencyCode'] === (string)$plan['currency_code'],
++            'revisionId' => (int)$revision['id'], 'revisionNo' => (int)$revision['revision_no'],
++            'knownAnnualPriceMinor' => $annualPrice, 'planningAverage' => $average, 'months' => $months,
++            'bookedActualMinor' => $bookedTotal,
++            'reviewedLinkedAmountMinor' => $actuals === [] ? null : $reviewedTotal,
++            'bookedActualCoverage' => match (true) {
++                $actuals === [] => 'no_explicit_links',
++                $sourceChanged => 'linked_source_changed',
++                default => 'explicit_booked_expense_links_only',
++            },
++            'bookedActualVarianceMinor' => $annualPrice === null || $bookedTotal === null ? null : $bookedTotal - $annualPrice,
++            'cashPaidMinor' => null, 'cashPaymentEvidenceAvailable' => false,
++            'actuals' => $actuals, 'forecastIncluded' => false,
++        ];
++    }
++
++    /** @return array{items:list<array<string,mixed>>,nextAfterId:?int} */
++    public function listForYear(int $workspaceId, string $actorUid, int $calendarYear, int $afterId = 0, int $limit = 50): array
++    {
++        $this->assertStorage();
++        $this->access->ensureMembership($workspaceId, $actorUid);
++        if (!$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $this->validateYear($calendarYear);
++        if ($afterId < 0 || $limit < 1 || $limit > 100) { throw new \InvalidArgumentException('Invalid annual-plan page.'); }
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('id')->from(self::PLANS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('calendar_year', $qb->createNamedParameter($calendarYear, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)))
++            ->orderBy('id', 'ASC')->setMaxResults($limit + 1)->executeQuery();
++        try { $ids = array_map(static fn (array $row): int => (int)$row['id'], $result->fetchAll()); }
++        finally { $result->closeCursor(); }
++        $next = null;
++        if (count($ids) > $limit) { array_pop($ids); $next = $ids[array_key_last($ids)] ?? null; }
++        return ['items' => array_map(fn (int $id): array => $this->readPlan($workspaceId, $id, $actorUid), $ids), 'nextAfterId' => $next];
++    }
++
++    /** @return array{items:list<array<string,mixed>>,nextAfterRevisionNo:?int} */
++    public function listRevisions(int $workspaceId, int $planId, string $actorUid, int $afterRevisionNo = 0, int $limit = 30): array
++    {
++        $this->assertStorage();
++        $this->access->ensureMembership($workspaceId, $actorUid);
++        if (!$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $plan = $this->loadPlan($workspaceId, $planId);
++        if ($afterRevisionNo < 0 || $limit < 1 || $limit > 100) { throw new \InvalidArgumentException('Invalid annual-plan revision page.'); }
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::REVISIONS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('plan_id', $qb->createNamedParameter($planId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gt('revision_no', $qb->createNamedParameter($afterRevisionNo, IQueryBuilder::PARAM_INT)))
++            ->orderBy('revision_no', 'ASC')->setMaxResults($limit + 1)->executeQuery();
++        try { $rows = $result->fetchAll(); } finally { $result->closeCursor(); }
++        $next = null;
++        if (count($rows) > $limit) { array_pop($rows); $next = (int)$rows[array_key_last($rows)]['revision_no']; }
++        $items = [];
++        foreach ($rows as $revision) {
++            $months = $this->fetchAll('SELECT month_num, planned_minor, reserve_minor FROM *PREFIX*bc_annual_plan_months WHERE workspace_id = ? AND plan_id = ? AND revision_id = ? ORDER BY month_num ASC',
++                [$workspaceId, $planId, (int)$revision['id']]);
++            $items[] = ['id' => (int)$revision['id'], 'planId' => $planId, 'revisionNo' => (int)$revision['revision_no'],
++                'knownAnnualPriceMinor' => $revision['known_annual_price_minor'] === null ? null : (int)$revision['known_annual_price_minor'],
++                'months' => array_map(static fn (array $row): array => ['month' => (int)$row['month_num'],
++                    'plannedMinor' => $row['planned_minor'] === null ? null : (int)$row['planned_minor'],
++                    'reserveMinor' => $row['reserve_minor'] === null ? null : (int)$row['reserve_minor']], $months),
++                'createdBy' => (string)$revision['created_by'], 'createdAt' => (string)$revision['created_at']];
++        }
++        return ['items' => $items, 'nextAfterRevisionNo' => $next];
++    }
++
++    private function normalisePlanPayload(array $payload): array
++    {
++        $yearRaw = $payload['calendarYear'] ?? null;
++        $this->validateYear($yearRaw);
++        $categoryId = $payload['categoryId'] ?? null;
++        if (!is_int($categoryId) || $categoryId < 1) { throw new \InvalidArgumentException('categoryId must be a positive integer.'); }
++        $title = $this->normaliseText($payload['title'] ?? null, 120, 'title');
++        $payer = $this->normaliseUid($payload['payerId'] ?? null, 'payerId');
++        $revision = $this->normaliseRevision($payload['revision'] ?? null);
++        return ['calendarYear' => $yearRaw, 'categoryId' => $categoryId, 'title' => $title, 'payerId' => $payer, 'revision' => $revision];
++    }
++
++    private function normaliseRevision(mixed $raw): array
++    {
++        if (!is_array($raw)) { throw new \InvalidArgumentException('revision must be an object.'); }
++        $annual = $raw['knownAnnualPriceMinor'] ?? null;
++        if ($annual !== null && (!is_int($annual) || $annual < 0 || $annual > MoneyService::MAX_AMOUNT_MINOR)) {
++            throw new \InvalidArgumentException('knownAnnualPriceMinor must be null (unknown) or a bounded non-negative integer.');
++        }
++        $rows = $raw['months'] ?? null;
++        if (!is_array($rows) || count($rows) !== 12) { throw new \InvalidArgumentException('Provide exactly twelve month rows.'); }
++        $byMonth = [];
++        $plannedTotal = 0;
++        foreach ($rows as $row) {
++            if (!is_array($row) || !is_int($row['month'] ?? null) || $row['month'] < 1 || $row['month'] > 12) {
++                throw new \InvalidArgumentException('Every month row needs month 1 through 12.');
++            }
++            $month = $row['month'];
++            if (isset($byMonth[$month])) { throw new \InvalidArgumentException('Each calendar month may appear only once.'); }
++            $planned = $this->optionalMinor($row['plannedMinor'] ?? null, 'plannedMinor');
++            $reserve = $this->optionalMinor($row['reserveMinor'] ?? null, 'reserveMinor');
++            if ($annual !== null && $planned === null) {
++                throw new \InvalidArgumentException('A known annual price requires a known planned amount for every month.');
++            }
++            if ($planned !== null) { $plannedTotal = $this->checkedAdd($plannedTotal, $planned); }
++            $byMonth[$month] = ['month' => $month, 'plannedMinor' => $planned, 'reserveMinor' => $reserve];
++        }
++        ksort($byMonth, SORT_NUMERIC);
++        if (array_keys($byMonth) !== range(1, 12)) { throw new \InvalidArgumentException('Month rows must cover calendar months 1 through 12.'); }
++        if ($annual === null && array_filter($byMonth, static fn (array $row): bool => $row['plannedMinor'] !== null) !== []) {
++            throw new \InvalidArgumentException('Unknown annual price requires unknown monthly planning amounts; reserve amounts remain separate.');
++        }
++        if ($annual !== null && $plannedTotal !== $annual) {
++            throw new \InvalidArgumentException('Monthly planned amounts must sum exactly to the known annual price.');
++        }
++        return ['knownAnnualPriceMinor' => $annual, 'months' => array_values($byMonth)];
++    }
++
++    private function previewShape(array $payload, array $workspace): array
++    {
++        return [
++            'calendarYear' => $payload['calendarYear'], 'categoryId' => $payload['categoryId'],
++            'title' => $payload['title'], 'payerId' => $payload['payerId'],
++            'currencyCode' => (string)$workspace['currencyCode'], 'currencyDecimals' => (int)$workspace['currencyDecimals'],
++            'knownAnnualPriceMinor' => $payload['revision']['knownAnnualPriceMinor'], 'months' => $payload['revision']['months'],
++        ];
++    }
++
++    private function createSnapshot(int $workspaceId, array $workspace, array $normal): array
++    {
++        $shape = $this->previewShape($normal, $workspace);
++        return ['workspaceId' => $workspaceId, 'after' => $shape, 'previewHash' => $this->hash(['workspaceId' => $workspaceId] + $shape)];
++    }
++
++    private function revisionSnapshot(int $workspaceId, array $plan, array $latest, array $normal, array $workspace): array
++    {
++        $shape = [
++            'workspaceId' => $workspaceId, 'planId' => (int)$plan['id'], 'baseRevisionId' => (int)$latest['id'],
++            'baseRevisionNo' => (int)$latest['revision_no'],
++            'currencyCode' => (string)$workspace['currencyCode'], 'currencyDecimals' => (int)$workspace['currencyDecimals'],
++            'knownAnnualPriceMinor' => $normal['knownAnnualPriceMinor'], 'months' => $normal['months'],
++        ];
++        return ['target' => ['planId' => (int)$plan['id'], 'revisionId' => (int)$latest['id'], 'revisionNo' => (int)$latest['revision_no']],
++            'after' => $shape, 'previewHash' => $this->hash($shape)];
++    }
++
++    private function appendRevisionRows(int $workspaceId, int $planId, int $revisionNo, array $revision,
++        string $actorUid, string $requestKey, string $previewHash): int
++    {
++        $revisionId = $this->insert(self::REVISIONS, [
++            'workspace_id' => $workspaceId, 'plan_id' => $planId, 'revision_no' => $revisionNo,
++            'known_annual_price_minor' => $revision['knownAnnualPriceMinor'], 'request_key' => $requestKey,
++            'preview_hash' => $previewHash, 'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++        ]);
++        foreach ($revision['months'] as $row) {
++            $this->insert(self::MONTHS, [
++                'workspace_id' => $workspaceId, 'plan_id' => $planId, 'revision_id' => $revisionId,
++                'month_num' => $row['month'], 'planned_minor' => $row['plannedMinor'], 'reserve_minor' => $row['reserveMinor'],
++            ]);
++        }
++        return $revisionId;
++    }
++
++    private function loadBookedExpense(int $workspaceId, int $transactionId, array $plan, string $payerUid, array $workspace): array
++    {
++        if ($this->transactions->ownerWorkspaceId($transactionId) !== $workspaceId) { throw new AccessDeniedException(); }
++        $tx = $this->transactions->loadHydrated($transactionId, (string)$workspace['currencyCode']);
++        if (($tx['deletedAt'] ?? null) !== null || (bool)$tx['isPlanned']
++            || $tx['direction'] !== TransactionService::DIRECTION_EXPENSE
++            || (int)$tx['categoryId'] !== (int)$plan['category_id']
++            || substr((string)$tx['bookingDate'], 0, 4) !== (string)$plan['calendar_year']) {
++            throw new \InvalidArgumentException('Only a live booked expense in the same category and calendar year can be linked.');
++        }
++        if ((string)$workspace['currencyCode'] !== (string)$plan['currency_code']
++            || (int)$workspace['currencyDecimals'] !== (int)$plan['currency_decimals']) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The workspace currency changed since this plan was created.');
++        }
++        if ($this->db->tableExists(self::SPLITS)) {
++            $split = $this->findSplitForTransaction($workspaceId, $transactionId);
++            if ($split !== null && (string)$split['payer_uid'] !== $payerUid) {
++                throw new \InvalidArgumentException('The actual payer must match the payer recorded on the expense split.');
++            }
++        }
++        return $tx;
++    }
++
++    private function assertCategoryAndPayer(int $workspaceId, int $categoryId, string $payerUid): void
++    {
++        $category = $this->categories->loadForWorkspace($categoryId, $workspaceId);
++        if ($category === null || !$category['isActive'] || $category['type'] !== CategoryService::TYPE_EXPENSE
++            || $categoryId === $this->categories->internalUncategorizedCategoryId($workspaceId)) {
++            throw new AccessDeniedException();
++        }
++        $this->assertActivePayer($workspaceId, $payerUid);
++    }
++
++    private function validateYear(mixed $year): void
++    {
++        if (!is_int($year) || $year < 1900 || $year > 9999) {
++            throw new \InvalidArgumentException('calendarYear must be an integer from 1900 to 9999.');
++        }
++    }
++
++    private function assertPlanCurrency(array $workspace, array $plan): void
++    {
++        if ((string)$workspace['currencyCode'] !== (string)$plan['currency_code']
++            || (int)$workspace['currencyDecimals'] !== (int)$plan['currency_decimals']) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Workspace currency differs from this annual plan snapshot.');
++        }
++    }
++
++    private function assertActivePayer(int $workspaceId, string $payerUid): void
++    {
++        $this->access->ensureMembership($workspaceId, $payerUid);
++        $user = $this->users->get($payerUid);
++        if (!$this->access->canUseApp($payerUid) || $user === null || !$user->isEnabled() || $user->getUID() !== $payerUid) {
++            throw new \InvalidArgumentException('payerId must be an active BudgetCheck workspace member.');
++        }
++    }
++
++    private function assertManager(int $workspaceId, string $actorUid, bool $write): array
++    {
++        if ($workspaceId < 1 || $actorUid === '' || !$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $this->access->ensureMinimumRole($workspaceId, $actorUid, AccessControlService::ROLE_MANAGER);
++        $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++        if ($write && (!(bool)$workspace['isActive'] || (bool)$workspace['isClosed'])) { throw new AccessDeniedException(); }
++        return $workspace;
++    }
++
++    private function assertStorage(): void
++    {
++        if (!$this->supportsAnnualPlans()) { throw new \RuntimeException('Annual-plan storage is unavailable.'); }
++    }
++
++    private function optionalMinor(mixed $value, string $field): ?int
++    {
++        if ($value === null) { return null; }
++        if (!is_int($value) || $value < 0 || $value > self::MAX_MONTH_AMOUNT) {
++            throw new \InvalidArgumentException($field . ' must be null (unknown) or a bounded non-negative integer.');
++        }
++        return $value;
++    }
++
++    private function normaliseText(mixed $value, int $maxLength, string $field): string
++    {
++        if (!is_string($value)) { throw new \InvalidArgumentException($field . ' must be a string.'); }
++        $value = trim($value);
++        if ($value === '' || mb_strlen($value) > $maxLength || preg_match('/[\p{Cc}\p{Cf}]/u', $value) === 1) {
++            throw new \InvalidArgumentException($field . ' has an invalid value.');
++        }
++        return $value;
++    }
++
++    private function normaliseUid(mixed $value, string $field): string
++    {
++        if (!is_string($value)) { throw new \InvalidArgumentException($field . ' must be a BudgetCheck member id.'); }
++        $value = trim($value);
++        if ($value === '' || mb_strlen($value) > 64 || preg_match('/[\p{Cc}\p{Cf}]/u', $value) === 1) {
++            throw new \InvalidArgumentException($field . ' must be a valid BudgetCheck member id.');
++        }
++        return $value;
++    }
++
++    private function normaliseRequestKey(string $key): string
++    {
++        $key = trim($key);
++        if (strlen($key) < 16 || strlen($key) > 64 || preg_match('/^[A-Za-z0-9._:-]+$/D', $key) !== 1) {
++            throw new \InvalidArgumentException('requestKey must be 16 to 64 safe characters.');
++        }
++        return $key;
++    }
++
++    private function loadPlan(int $workspaceId, int $planId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::PLANS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($planId, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function latestRevision(int $workspaceId, int $planId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::REVISIONS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('plan_id', $qb->createNamedParameter($planId, IQueryBuilder::PARAM_INT)))
++            ->orderBy('revision_no', 'DESC')->setMaxResults(1)->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function loadRevision(int $workspaceId, int $planId, int $revisionId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::REVISIONS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('plan_id', $qb->createNamedParameter($planId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($revisionId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function findPlanByRequestKey(int $workspaceId, string $requestKey): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::PLANS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('create_request_key', $qb->createNamedParameter($requestKey)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function findRevisionByRequestKey(int $planId, string $requestKey): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::REVISIONS)
++            ->where($qb->expr()->eq('plan_id', $qb->createNamedParameter($planId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('request_key', $qb->createNamedParameter($requestKey)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function findActualByRequestKey(int $planId, string $requestKey): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::ACTUALS)
++            ->where($qb->expr()->eq('plan_id', $qb->createNamedParameter($planId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('request_key', $qb->createNamedParameter($requestKey)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function findActualByTransaction(int $workspaceId, int $transactionId): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::ACTUALS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('transaction_id', $qb->createNamedParameter($transactionId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function countActuals(int $workspaceId, int $planId): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select($qb->func()->count('*', 'row_count'))->from(self::ACTUALS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('plan_id', $qb->createNamedParameter($planId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return (int)($row['row_count'] ?? 0);
++    }
++
++    private function findSplitForTransaction(int $workspaceId, int $transactionId): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::SPLITS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('transaction_id', $qb->createNamedParameter($transactionId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function fetchAll(string $sql, array $parameters): array
++    {
++        $result = $this->db->executeQuery($sql, $parameters);
++        try {
++            return $result->fetchAll();
++        } finally {
++            $result->closeCursor();
++        }
++    }
++
++    private function hash(array $value): string
++    {
++        return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++    }
++
++    private function checkedAdd(int $left, int $right): int
++    {
++        if ($left < 0 || $right < 0 || $left > MoneyService::MAX_AMOUNT_MINOR - $right) {
++            throw new \InvalidArgumentException('Annual-plan amount exceeds the supported native range.');
++        }
++        return $left + $right;
++    }
++
++    private function insert(string $table, array $values): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert($table);
++        foreach ($values as $column => $value) {
++            $type = match (true) {
++                is_int($value) => IQueryBuilder::PARAM_INT,
++                $value === null => IQueryBuilder::PARAM_NULL,
++                default => IQueryBuilder::PARAM_STR,
++            };
++            $qb->setValue($column, $qb->createNamedParameter($value, $type));
++        }
++        $qb->executeStatement();
++        return (int)$this->db->lastInsertId($table);
++    }
++
++    private function utcNow(): string { return gmdate('Y-m-d H:i:s'); }
++}
+--- /dev/null
++++ b/lib/Controller/AnnualPlanApiController.php
+@@ -0,0 +1,174 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 OpenAI
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\AnnualPlanService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++use Psr\Log\LoggerInterface;
++
++/** Authenticated native API for annual planning. Service enforces member reads and manager writes. */
++final class AnnualPlanApiController extends Controller
++{
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private readonly AnnualPlanService $plans,
++		private readonly AccessControlService $access,
++		private readonly IL10N $l10n,
++		private readonly LoggerInterface $logger,
++	) {
++		parent::__construct($appName, $request);
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function list(int $workspaceId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->plans->listForYear(
++			$workspaceId, $uid, $this->intParam('year'), $this->intParam('afterId', 0), $this->intParam('limit', 50),
++		));
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function read(int $workspaceId, int $planId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => ['plan' => $this->plans->readPlan(
++			$workspaceId, $planId, $uid, $this->optionalIntParam('revisionId'),
++		)]);
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function revisions(int $workspaceId, int $planId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->plans->listRevisions(
++			$workspaceId, $planId, $uid, $this->intParam('afterRevisionNo', 0), $this->intParam('limit', 30),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function previewCreate(int $workspaceId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->plans->previewCreatePlan($workspaceId, $uid, $this->arrayParam('plan')));
++	}
++
++	#[NoAdminRequired]
++	public function create(int $workspaceId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => ['plan' => $this->plans->createPlan(
++			$workspaceId, $uid, $this->arrayParam('plan'), $this->textParam('expectedPreviewHash'), $this->textParam('requestKey'),
++		)]);
++	}
++
++	#[NoAdminRequired]
++	public function previewRevision(int $workspaceId, int $planId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->plans->previewRevision(
++			$workspaceId, $planId, $uid, $this->arrayParam('revision'),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function appendRevision(int $workspaceId, int $planId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => ['plan' => $this->plans->appendRevision(
++			$workspaceId, $planId, $uid, $this->arrayParam('revision'),
++			$this->textParam('expectedPreviewHash'), $this->textParam('requestKey'),
++	)]);
++	}
++
++	#[NoAdminRequired]
++	public function previewBookedActual(int $workspaceId, int $planId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->plans->previewBookedActual(
++			$workspaceId, $planId, $this->intParam('transactionId'), $uid, $this->optionalTextParam('payerId'),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function linkBookedActual(int $workspaceId, int $planId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => ['plan' => $this->plans->linkBookedActual(
++			$workspaceId, $planId, $this->intParam('transactionId'), $uid,
++			$this->textParam('expectedPreviewHash'), $this->textParam('requestKey'), $this->optionalTextParam('payerId'),
++	)]);
++	}
++
++	private function respond(callable $action): JSONResponse
++	{
++		try {
++			return new JSONResponse(['ok' => true] + $action($this->access->currentUserId()));
++		} catch (NotAuthenticatedException) {
++			return $this->error('not_authenticated', $this->l10n->t('Log in to continue.'), 401);
++		} catch (AccessDeniedException) {
++			return $this->error('access_denied', $this->l10n->t('This annual plan is not available to you.'), 403);
++		} catch (ConflictException $error) {
++			return $this->error($error->getErrorCode(), $this->l10n->t($error->getMessage()), 409);
++		} catch (\InvalidArgumentException $error) {
++			return $this->error('invalid_input', $this->l10n->t($error->getMessage()), 400);
++		} catch (\Throwable $error) {
++			$this->logger->warning('budgetcheck annual plan API failure', ['exception' => $error]);
++			return $this->error('internal_error', $this->l10n->t('Request could not be completed.'), 500);
++		}
++	}
++
++	private function error(string $code, string $message, int $status): JSONResponse
++	{
++		return new JSONResponse(['ok' => false, 'error' => $code, 'message' => $message], $status);
++	}
++
++	private function intParam(string $name, ?int $default = null): int
++	{
++		$value = $this->request->getParam($name, $default);
++		$parsed = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++		if ($parsed === false) { throw new \InvalidArgumentException($name . ' must be an integer.'); }
++		return (int)$parsed;
++	}
++
++	private function optionalIntParam(string $name): ?int
++	{
++		$value = $this->request->getParam($name);
++		if ($value === null || $value === '') { return null; }
++		$parsed = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++		if ($parsed === false) { throw new \InvalidArgumentException($name . ' must be an integer or null.'); }
++		return (int)$parsed;
++	}
++
++	private function textParam(string $name): string
++	{
++		$value = $this->request->getParam($name);
++		if (!is_string($value)) { throw new \InvalidArgumentException($name . ' must be text.'); }
++		return $value;
++	}
++
++	private function optionalTextParam(string $name): ?string
++	{
++		$value = $this->request->getParam($name);
++		if ($value === null || $value === '') { return null; }
++		if (!is_string($value)) { throw new \InvalidArgumentException($name . ' must be text or null.'); }
++		return $value;
++	}
++
++	private function arrayParam(string $name): array
++	{
++		$value = $this->request->getParam($name);
++		if (!is_array($value)) { throw new \InvalidArgumentException($name . ' must be an object.'); }
++		return $value;
++	}
++}
+--- /dev/null
++++ b/templates/annual-plans.php
+@@ -0,0 +1,116 @@
++<?php
++/** @var array $_ */
++/** @var \OCP\IL10N $l */
++$workspace = $_['workspace'] ?? null;
++$canManage = !empty($_['canManageWorkspace']) && !empty($workspace['isActive']) && empty($workspace['isClosed']);
++?>
++<?php include __DIR__ . '/common/page-start.php'; ?>
++
++<?php if ($workspace === null): ?>
++	<section class="bc-card bc-empty" aria-labelledby="bc-annual-empty-title">
++		<h2 id="bc-annual-empty-title"><?php p($l->t('Select a workspace')); ?></h2>
++		<p><?php p($l->t('Pick a workspace to review annual plans.')); ?></p>
++	</section>
++<?php else: ?>
++	<section class="bc-card bc-section" aria-labelledby="bc-annual-intro-title">
++		<header class="bc-section__header">
++			<div>
++				<h2 id="bc-annual-intro-title"><?php p($l->t('Plan recurring annual costs')); ?></h2>
++				<p class="bc-section__sub"><?php p($l->t('Review annual price, monthly reserve, planning average and the evidence for each payment.')); ?></p>
++			</div>
++			<label class="bc-field bc-field--inline" for="bc-annual-year">
++				<span class="bc-field__label"><?php p($l->t('Calendar year')); ?></span>
++				<input id="bc-annual-year" class="bc-input" type="number" min="1900" max="9999" step="1" value="<?php p(substr((string)($workspace['activeCalendarYearMonth'] ?? date('Y-m')), 0, 4)); ?>">
++			</label>
++		</header>
++		<div data-bc-annual-list aria-live="polite" aria-busy="true">
++			<p class="bc-loading"><?php p($l->t('Loading…')); ?></p>
++		</div>
++		<button type="button" class="button" data-bc-annual-next hidden><?php p($l->t('Load more plans')); ?></button>
++	</section>
++
++	<section class="bc-card bc-section" aria-label="<?php p($l->t('Selected annual plan')); ?>" data-bc-annual-detail hidden></section>
++	<?php if ($canManage): ?>
++	<section class="bc-card bc-section" aria-labelledby="bc-annual-form-title">
++		<header class="bc-section__header">
++			<div>
++				<h2 id="bc-annual-form-title"><?php p($l->t('Create an annual plan')); ?></h2>
++				<p class="bc-section__sub" data-bc-annual-form-mode><?php p($l->t('Save a reviewed plan as a new immutable revision.')); ?></p>
++			</div>
++		</header>
++		<form data-bc-annual-form>
++			<div class="bc-form-grid">
++				<label class="bc-field" for="bc-annual-title">
++					<span class="bc-field__label"><?php p($l->t('Plan title')); ?></span>
++					<input id="bc-annual-title" name="title" class="bc-input" type="text" maxlength="120" required>
++				</label>
++				<label class="bc-field" for="bc-annual-category">
++					<span class="bc-field__label"><?php p($l->t('Category')); ?></span>
++					<select id="bc-annual-category" name="categoryId" class="bc-input" required>
++						<option value=""><?php p($l->t('Choose a category')); ?></option>
++					</select>
++				</label>
++				<label class="bc-field" for="bc-annual-payer">
++					<span class="bc-field__label"><?php p($l->t('Internal payer')); ?></span>
++					<select id="bc-annual-payer" name="payerId" class="bc-input" required>
++						<option value=""><?php p($l->t('Choose a workspace member')); ?></option>
++					</select>
++				</label>
++				<label class="bc-field" for="bc-annual-price">
++					<span class="bc-field__label"><?php p($l->t('Known annual price')); ?></span>
++					<input id="bc-annual-price" name="knownAnnualPriceMinor" class="bc-input" type="number" min="0" step="any" inputmode="decimal" aria-describedby="bc-annual-price-hint">
++					<span id="bc-annual-price-hint" class="bc-section__control-hint"><?php p($l->t('Leave empty when the annual price is unknown. Zero is a known zero price.')); ?></span>
++				</label>
++			</div>
++			<div class="bc-table-wrap">
++				<table class="bc-table">
++					<caption><?php p($l->t('Monthly planning and reserve')); ?></caption>
++					<thead><tr>
++						<th scope="col"><?php p($l->t('Month')); ?></th>
++						<th scope="col"><?php p($l->t('Planned amount')); ?></th>
++						<th scope="col"><?php p($l->t('Monthly reserve')); ?></th>
++					</tr></thead>
++					<tbody>
++					<?php for ($month = 1; $month <= 12; $month++): ?>
++						<tr data-bc-annual-month="<?php p((string)$month); ?>">
++							<th scope="row"><?php p((string)$month); ?></th>
++							<td><input class="bc-input" type="number" min="0" step="any" inputmode="decimal" data-bc-planned-month="<?php p((string)$month); ?>" aria-label="<?php p($l->t('Month %s planned amount', [$month])); ?>"></td>
++							<td><input class="bc-input" type="number" min="0" step="any" inputmode="decimal" data-bc-reserve-month="<?php p((string)$month); ?>" aria-label="<?php p($l->t('Month %s reserve', [$month])); ?>"></td>
++						</tr>
++					<?php endfor; ?>
++					</tbody>
++				</table>
++			</div>
++			<div class="bc-button-row">
++				<button class="button" type="button" data-bc-annual-preview><?php p($l->t('Review plan')); ?></button>
++				<button class="button primary" type="button" data-bc-annual-confirm disabled><?php p($l->t('Confirm plan')); ?></button>
++				<button class="button" type="button" data-bc-annual-reset><?php p($l->t('Start a new plan')); ?></button>
++			</div>
++			<div class="bc-card bc-card--subtle" data-bc-annual-preview-card hidden aria-live="polite"></div>
++		</form>
++	</section>
++
++	<section class="bc-card bc-section" aria-labelledby="bc-annual-actual-title" data-bc-annual-actual-section hidden>
++		<header class="bc-section__header">
++			<div>
++				<h2 id="bc-annual-actual-title"><?php p($l->t('Link a booked expense')); ?></h2>
++				<p class="bc-section__sub"><?php p($l->t('Link the exact booked expense. The cash payment remains a separate fact.')); ?></p>
++			</div>
++		</header>
++		<label class="bc-field" for="bc-annual-transaction-id">
++			<span class="bc-field__label"><?php p($l->t('Booked transaction ID')); ?></span>
++			<input id="bc-annual-transaction-id" class="bc-input" type="number" min="1" step="1" inputmode="numeric">
++		</label>
++		<div class="bc-button-row">
++			<button class="button" type="button" data-bc-actual-preview><?php p($l->t('Review booked expense')); ?></button>
++			<button class="button primary" type="button" data-bc-actual-confirm disabled><?php p($l->t('Confirm booked expense link')); ?></button>
++		</div>
++		<div class="bc-card bc-card--subtle" data-bc-actual-preview-card hidden aria-live="polite"></div>
++	</section>
++
++	<?php endif; ?>
++
++	<div id="bc-annual-message" class="bc-empty-text" role="status" aria-live="polite"></div>
++<?php endif; ?>
++
++<?php include __DIR__ . '/common/page-end.php'; ?>
+--- /dev/null
++++ b/js/annual-plans.js
+@@ -0,0 +1,361 @@
++(function () {
++	'use strict';
++
++	let Api;
++	let Msg;
++	let C;
++	let Money;
++	let Ws;
++	const state = { workspace: null, selected: null, pending: null, actualPending: null, sequence: 0, selectionSequence: 0, generation: 0, nextAfterId: null };
++
++	function pageInit() {
++		if (!Ws || typeof Ws !== 'object') return;
++		state.workspace = Ws.workspace;
++		if (!state.workspace) return;
++		const year = document.querySelector('#bc-annual-year');
++		const form = document.querySelector('[data-bc-annual-form]');
++		const preview = document.querySelector('[data-bc-annual-preview]');
++		const confirm = document.querySelector('[data-bc-annual-confirm]');
++		const reset = document.querySelector('[data-bc-annual-reset]');
++		const actualPreview = document.querySelector('[data-bc-actual-preview]');
++		const actualConfirm = document.querySelector('[data-bc-actual-confirm]');
++		year?.addEventListener('change', () => { invalidate(); ++state.selectionSequence; document.querySelector('[data-bc-annual-detail]').hidden = true; void loadPlans(); });
++		document.querySelector('[data-bc-annual-next]')?.addEventListener('click', () => void loadPlans(state.nextAfterId));
++		form?.addEventListener('input', invalidate);
++		form?.addEventListener('change', invalidate);
++		preview?.addEventListener('click', () => void reviewPlan());
++		confirm?.addEventListener('click', () => void confirmPlan());
++		reset?.addEventListener('click', resetForm);
++		document.querySelector('#bc-annual-transaction-id')?.addEventListener('input', invalidate);
++		actualPreview?.addEventListener('click', () => void reviewActual());
++		actualConfirm?.addEventListener('click', () => void confirmActual());
++		document.querySelector('#bc-annual-price')?.addEventListener('input', syncPlannedAvailability);
++		if (form) { syncPlannedAvailability(); void loadPickers(); }
++		void loadPlans();
++	}
++
++	function text(value) { return String(value ?? ''); }
++	function message(value) {
++		const node = document.querySelector('#bc-annual-message');
++		if (node) node.textContent = text(value);
++	}
++	function path(suffix) {
++		return '/apps/budgetcheck/api/workspaces/' + encodeURIComponent(String(state.workspace.id)) + '/annual-plans' + suffix;
++	}
++	function requestKey() {
++		if (window.crypto?.randomUUID) return window.crypto.randomUUID().replaceAll('-', '');
++		return 'annual-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 20);
++	}
++	function integerInput(selector, allowBlank) {
++		const raw = document.querySelector(selector)?.value ?? '';
++		if (raw.trim() === '' && allowBlank) return null;
++		if (!/^\d+$/.test(raw.trim())) throw new Error(t('budgetcheck', 'Enter a whole number of minor currency units.'));
++		const n = Number(raw);
++		if (!Number.isSafeInteger(n)) throw new Error(t('budgetcheck', 'The amount is outside the supported range.'));
++		return n;
++	}
++	function formatMinor(minor) {
++		if (minor === null || minor === undefined) return t('budgetcheck', 'Unknown');
++		return Money.formatEnvelope({ minor: Number(minor), currency: state.workspace.currencyCode, decimals: state.workspace.currencyDecimals }, Ws.htmlLang);
++	}
++	function setBusy(button, busy) {
++		if (button) button.disabled = Boolean(busy);
++	}
++	function handleError(error) {
++		message(error?.message || t('budgetcheck', 'The annual plan could not be loaded.'));
++		if (Msg?.handleApiError) Msg.handleApiError(error);
++	}
++
++	async function loadPickers() {
++		try {
++			const [categoryData, memberData] = await Promise.all([
++				Api.get('/apps/budgetcheck/api/categories', { workspaceId: state.workspace.id }),
++				Api.get('/apps/budgetcheck/api/workspaces/' + state.workspace.id + '/members'),
++			]);
++			const category = document.querySelector('#bc-annual-category');
++			(categoryData.categories || []).filter((item) => item && item.type === 'expense' && item.isActive !== false).forEach((item) => {
++				category?.appendChild(C.createElement('option', { value: String(item.id), text: item.name || item.nameNorm || String(item.id) }));
++			});
++			const payer = document.querySelector('#bc-annual-payer');
++			(memberData.members || []).filter((item) => item.type === 'user' && item.enabled !== false).forEach((item) => {
++				payer?.appendChild(C.createElement('option', { value: item.userId, text: item.displayName + ' (' + item.userId + ')' }));
++			});
++		} catch (error) { handleError(error); }
++	}
++
++	async function loadPlans(afterId = 0) {
++		const host = document.querySelector('[data-bc-annual-list]');
++		if (!host) return;
++		const seq = ++state.sequence;
++		host.setAttribute('aria-busy', 'true');
++		try {
++			const result = await Api.get(path(''), { year: Number(document.querySelector('#bc-annual-year')?.value), afterId });
++			if (seq !== state.sequence) return;
++			renderList(host, result.items || [], Boolean(afterId));
++			state.nextAfterId = result.nextAfterId;
++			document.querySelector('[data-bc-annual-next]').hidden = state.nextAfterId == null;
++		} catch (error) { if (seq === state.sequence) { host.replaceChildren(); handleError(error); } }
++		finally { if (seq === state.sequence) host.setAttribute('aria-busy', 'false'); }
++	}
++
++	function renderList(host, plans, append) {
++		if (!append) host.replaceChildren();
++		if (!plans.length) {
++			host.appendChild(C.createElement('p', { class: 'bc-empty-text', text: t('budgetcheck', 'No annual plans for this year yet.') }));
++			return;
++		}
++		const list = host.querySelector('ul') ?? C.createElement('ul', { class: 'bc-annual-plan-list' });
++		plans.forEach((plan) => {
++			const button = C.createElement('button', { type: 'button', class: 'button', text: plan.title + ' · ' + formatMinor(plan.knownAnnualPriceMinor) });
++			button.addEventListener('click', () => void selectPlan(plan.id));
++			list.appendChild(C.createElement('li', {}, [button]));
++		});
++		host.appendChild(list);
++	}
++
++	async function selectPlan(planId) {
++		invalidate();
++		const seq = ++state.selectionSequence;
++		try {
++			const result = await Api.get(path('/' + planId));
++			if (seq !== state.selectionSequence) return;
++			state.selected = result.plan;
++			const plan = result.plan;
++			renderPlan(document.querySelector('[data-bc-annual-detail]'), plan);
++			if (!document.querySelector('[data-bc-annual-form]')) { message(''); return; }
++			document.querySelector('#bc-annual-year').value = String(plan.calendarYear);
++			document.querySelector('#bc-annual-title').value = plan.title;
++			document.querySelector('#bc-annual-category').value = String(plan.categoryId);
++			document.querySelector('#bc-annual-payer').value = plan.payerId;
++			document.querySelector('#bc-annual-price').value = moneyInputValue(plan.knownAnnualPriceMinor);
++			syncPlannedAvailability();
++			document.querySelectorAll('[data-bc-planned-month]').forEach((input) => {
++				const row = plan.months.find((item) => item.month === Number(input.dataset.bcPlannedMonth));
++				input.value = moneyInputValue(row?.plannedMinor);
++			});
++			document.querySelectorAll('[data-bc-reserve-month]').forEach((input) => {
++				const row = plan.months.find((item) => item.month === Number(input.dataset.bcReserveMonth));
++				input.value = moneyInputValue(row?.reserveMinor);
++			});
++			for (const selector of ['#bc-annual-title', '#bc-annual-category', '#bc-annual-payer', '#bc-annual-year']) {
++				document.querySelector(selector).disabled = true;
++			}
++			document.querySelector('[data-bc-annual-form-mode]').textContent = t('budgetcheck', 'Review and append a new immutable plan revision.');
++			document.querySelector('[data-bc-annual-actual-section]').hidden = false;
++			message('');
++			void loadPlans();
++		} catch (error) { handleError(error); }
++	}
++
++	function moneyInputValue(minor) {
++		if (minor == null) return '';
++		const decimals = Number(state.workspace.currencyDecimals);
++		const digits = String(minor).padStart(decimals + 1, '0');
++		return decimals === 0 ? digits : digits.slice(0, -decimals) + '.' + digits.slice(-decimals);
++	}
++
++	function readAmount(selector, allowBlank) {
++		const raw = document.querySelector(selector)?.value ?? '';
++		if (raw === '' && allowBlank) return null;
++		const decimals = Number(state.workspace.currencyDecimals);
++		if (!/^\d+(?:\.\d+)?$/.test(raw) || (raw.split('.')[1]?.length ?? 0) > decimals) {
++			throw new Error(t('budgetcheck', 'Enter a valid amount.'));
++		}
++		return Money.parseHuman(raw, decimals);
++	}
++
++	function collectRevision() {
++		const annual = readAmount('#bc-annual-price', true);
++		const months = [];
++		for (let month = 1; month <= 12; month++) {
++			months.push({
++				month,
++				plannedMinor: annual === null ? null : readAmount('[data-bc-planned-month="' + month + '"]', false),
++				reserveMinor: readAmount('[data-bc-reserve-month="' + month + '"]', true),
++			});
++		}
++		return { knownAnnualPriceMinor: annual, months };
++	}
++
++	function collectPlan() {
++		return {
++			title: document.querySelector('#bc-annual-title').value,
++			calendarYear: Number(document.querySelector('#bc-annual-year').value),
++			categoryId: Number(document.querySelector('#bc-annual-category').value),
++			payerId: document.querySelector('#bc-annual-payer').value,
++			revision: collectRevision(),
++		};
++	}
++
++	function invalidate() {
++		++state.generation;
++		state.pending = null;
++		state.actualPending = null;
++		const confirm = document.querySelector('[data-bc-annual-confirm]');
++		if (confirm) confirm.disabled = true;
++		const card = document.querySelector('[data-bc-annual-preview-card]');
++		if (card) card.hidden = true;
++		const actualConfirm = document.querySelector('[data-bc-actual-confirm]');
++		if (actualConfirm) actualConfirm.disabled = true;
++		const actualCard = document.querySelector('[data-bc-actual-preview-card]');
++		if (actualCard) actualCard.hidden = true;
++	}
++
++	function renderPreviewCard(host, preview) {
++		if (!host) return;
++		host.replaceChildren();
++		host.hidden = false;
++		const after = preview.after || {};
++		const annual = after.knownAnnualPriceMinor;
++		const avg = annual === null || annual === undefined ? t('budgetcheck', 'Unknown') : formatMinor(Math.floor(annual / 12)) + ' + ' + String(annual % 12) + ' minor-unit remainder across 12 months';
++		host.appendChild(C.createElement('p', { text: t('budgetcheck', 'Known annual price: {price}', { price: formatMinor(annual) }) }));
++		host.appendChild(C.createElement('p', { text: t('budgetcheck', 'Planning average: {average}', { average: avg }) }));
++		const months = after.months || [];
++		const list = C.createElement('ol');
++		months.forEach((row) => list.appendChild(C.createElement('li', { text: t('budgetcheck', 'Month {month}: planned {planned}; reserve {reserve}', {
++			month: String(row.month), planned: formatMinor(row.plannedMinor), reserve: formatMinor(row.reserveMinor),
++		}) })));
++		host.appendChild(list);
++	}
++
++	async function reviewPlan() {
++		const button = document.querySelector('[data-bc-annual-preview]');
++		setBusy(button, true);
++		try {
++			const revision = collectRevision();
++			const generation = state.generation;
++			let result;
++			if (state.selected) {
++				result = await Api.post(path('/' + state.selected.id + '/preview-revision'), { revision });
++				if (generation !== state.generation) return;
++				state.pending = { kind: 'revision', revision, previewHash: result.previewHash, requestKey: requestKey() };
++			} else {
++				const plan = collectPlan();
++				result = await Api.post(path('/preview-create'), { plan });
++				if (generation !== state.generation) return;
++				state.pending = { kind: 'create', plan, previewHash: result.previewHash, requestKey: requestKey() };
++			}
++			renderPreviewCard(document.querySelector('[data-bc-annual-preview-card]'), result);
++			document.querySelector('[data-bc-annual-confirm]').disabled = false;
++			message('');
++		} catch (error) { handleError(error); }
++		finally { setBusy(button, false); }
++	}
++
++	async function confirmPlan() {
++		if (!state.pending) return;
++		const button = document.querySelector('[data-bc-annual-confirm]');
++		setBusy(button, true);
++		try {
++			const p = state.pending;
++			const result = p.kind === 'create'
++				? await Api.post(path(''), { plan: p.plan, expectedPreviewHash: p.previewHash, requestKey: p.requestKey })
++				: await Api.post(path('/' + state.selected.id + '/revisions'), {
++					revision: p.revision, expectedPreviewHash: p.previewHash, requestKey: p.requestKey,
++				});
++			state.pending = null;
++			state.selected = result.plan;
++			await selectPlan(result.plan.id);
++			message(t('budgetcheck', 'Annual plan saved.'));
++		} catch (error) { handleError(error); }
++		finally { if (button) button.disabled = !state.pending; }
++	}
++
++	function renderPlan(host, plan) {
++		if (!host) return;
++		host.replaceChildren();
++		host.hidden = false;
++		host.appendChild(C.createElement('p', { text: t('budgetcheck', 'Known annual price: {price}', { price: formatMinor(plan.knownAnnualPriceMinor) }) }));
++		const average = plan.planningAverage === null ? t('budgetcheck', 'Unknown')
++			: formatMinor(plan.planningAverage.floorMinor) + ' + ' + String(plan.planningAverage.remainderMinor) + ' minor-unit remainder across 12 months';
++		host.appendChild(C.createElement('p', { text: t('budgetcheck', 'Planning average: {average}', { average }) }));
++		host.appendChild(C.createElement('p', { text: t('budgetcheck', 'Booked actuals linked: {amount}', { amount: formatMinor(plan.bookedActualMinor) }) }));
++		if (plan.bookedActualCoverage === 'linked_source_changed') {
++			host.appendChild(C.createElement('p', { text: t('budgetcheck', 'Review the linked expenses that have changed.') }));
++		}
++		host.appendChild(C.createElement('p', { text: t('budgetcheck', 'Cash payment evidence: unknown.') }));
++		const list = C.createElement('ol');
++		plan.months.forEach((row) => list.appendChild(C.createElement('li', { text: t('budgetcheck', 'Month {month}: planned {planned}; reserve {reserve}', {
++			month: String(row.month), planned: formatMinor(row.plannedMinor), reserve: formatMinor(row.reserveMinor),
++		}) })));
++		host.appendChild(list);
++		if (Array.isArray(plan.actuals) && plan.actuals.length) {
++			const actuals = C.createElement('ul');
++			plan.actuals.forEach((actual) => actuals.appendChild(C.createElement('li', { text: t('budgetcheck', 'Booked transaction {id}: {amount} on {date}; cash payment unknown', {
++				id: String(actual.transactionId), amount: formatMinor(actual.amountMinorAtLink), date: actual.bookingDateAtLink,
++			}) })));
++			host.appendChild(actuals);
++		}
++	}
++
++	async function reviewActual() {
++		if (!state.selected) return;
++		const button = document.querySelector('[data-bc-actual-preview]');
++		setBusy(button, true);
++		try {
++			const generation = state.generation;
++			const planId = state.selected.id;
++			const transactionId = integerInput('#bc-annual-transaction-id', false);
++			const result = await Api.post(path('/' + planId + '/preview-actual'), { transactionId });
++			if (generation !== state.generation || planId !== state.selected?.id) return;
++			state.actualPending = { planId, transactionId, previewHash: result.previewHash, requestKey: requestKey() };
++			const host = document.querySelector('[data-bc-actual-preview-card]');
++			host.replaceChildren(C.createElement('p', { text: t('budgetcheck', 'Review booked expense {id}: {amount} on {date}. This is not cash payment evidence.', {
++				id: String(result.target.transactionId), amount: formatMinor(result.target.amountMinor), date: result.target.bookingDate,
++			}) }));
++			host.hidden = false;
++			document.querySelector('[data-bc-actual-confirm]').disabled = false;
++		} catch (error) { handleError(error); }
++		finally { setBusy(button, false); }
++	}
++
++	async function confirmActual() {
++		if (!state.actualPending || state.actualPending.planId !== state.selected?.id) return;
++		const button = document.querySelector('[data-bc-actual-confirm]');
++		setBusy(button, true);
++		try {
++			const p = state.actualPending;
++			const result = await Api.post(path('/' + p.planId + '/actuals'), {
++				transactionId: p.transactionId, expectedPreviewHash: p.previewHash, requestKey: p.requestKey,
++			});
++			state.actualPending = null;
++			state.selected = result.plan;
++			await selectPlan(result.plan.id);
++			message(t('budgetcheck', 'Booked expense linked. No cash movement was created.'));
++		} catch (error) { handleError(error); }
++		finally { if (button) button.disabled = !state.actualPending; }
++	}
++
++	function resetForm() {
++		state.selected = null;
++		state.pending = null;
++		state.actualPending = null;
++		document.querySelector('[data-bc-annual-form]').reset();
++		for (const selector of ['#bc-annual-title', '#bc-annual-category', '#bc-annual-payer', '#bc-annual-year']) {
++			document.querySelector(selector).disabled = false;
++		}
++		document.querySelector('[data-bc-annual-form-mode]').textContent = t('budgetcheck', 'Save a reviewed plan as a new immutable revision.');
++		document.querySelector('[data-bc-annual-actual-section]').hidden = true;
++		invalidate();
++		syncPlannedAvailability();
++		message('');
++	}
++
++	function syncPlannedAvailability() {
++		const enabled = document.querySelector('#bc-annual-price')?.value.trim() !== '';
++		document.querySelectorAll('[data-bc-planned-month]').forEach((input) => { input.disabled = !enabled; });
++	}
++
++	function init() {
++		if (!window.BudgetCheck || typeof window.BudgetCheck.onReady !== 'function') return;
++		window.BudgetCheck.onReady(({ Api: api, Messaging: messaging, Components: components, Money: money, Workspace: workspace }) => {
++			Api = api;
++			Msg = messaging;
++			C = components;
++			Money = money;
++			Ws = workspace;
++			pageInit();
++		}, ['Api', 'Messaging', 'Components', 'Money', 'Workspace']);
++	}
++	init();
++})();
