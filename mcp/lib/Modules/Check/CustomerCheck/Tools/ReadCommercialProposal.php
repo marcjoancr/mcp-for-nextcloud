@@ -27,8 +27,6 @@ final class ReadCommercialProposal implements Tool {
                 'proposalId' => CustomerCheckToolDefinition::id(Translator::t('CustomerCheck commercial proposal ID.')),
                 'beforeRevision' => ['type' => 'integer', 'minimum' => 1],
                 'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
-                'beforeRevision' => ['type' => 'integer', 'minimum' => 1],
-                'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
             ],
             [...array_keys(CustomerCheckToolDefinition::company()), 'proposalId'],
         );
