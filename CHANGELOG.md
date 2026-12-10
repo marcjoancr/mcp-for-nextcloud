@@ -2,6 +2,10 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.20.2
+
+- Select or clear the available tools for a connection in bulk, by module or from the current search results. Keep sharing actions explicitly selectable.
+
 ## 2.20.1
 
 - Use the official Nextcloud dialog, search field and checkboxes to manage the tools selected for a connection. Keep save actions visible on desktop and mobile.
