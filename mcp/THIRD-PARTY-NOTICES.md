@@ -182,7 +182,7 @@ and technical inventory verification do not substitute for a legal opinion.
 
 The self-contained `js/files.js` bundle includes the following packages from
 `package-lock.json`. Their source references and versions are pinned by that lock.
-They are used only by the Files sidebar, not the administration or personal bundles.
+The table lists the packages used by the Files sidebar.
 Nextcloud library source notices are retained in the bundle; the applicable GNU
 license texts are included in `LICENSES/AGPL-3.0-or-later.txt` and
 `LICENSES/GPL-3.0-or-later.txt`.
@@ -312,3 +312,29 @@ Nextcloud server releases 31.0.0–35.0.0. Exact source URLs and SHA-256 hashes 
 recorded in `tests/fixtures/nextcloud-api/files-sources.json`; the verified sources
 can regenerate the additions with `generate-files.php`. These fixtures contain
 API signatures rather than copied implementation bodies.
+
+## Personal settings browser dependencies
+
+The personal connection selector bundles components from `@nextcloud/vue` 9.15.0
+(AGPL-3.0-or-later). Its browser JavaScript and stylesheet retain the source
+notices and are distributed with the AGPL and GPL texts in `LICENSES/`. The
+resolved sources and versions are pinned in `package-lock.json`.
+
+| Package | License | Upstream notice for MIT packages |
+| --- | --- | --- |
+| `@nextcloud/vue` | AGPL-3.0-or-later | |
+| `@nextcloud/auth`, `@nextcloud/browser-storage`, `@nextcloud/event-bus`, `@nextcloud/l10n`, `@nextcloud/logger`, `@nextcloud/router` | GPL-3.0-or-later | |
+| `vue`, `@vue/reactivity`, `@vue/runtime-core`, `@vue/runtime-dom`, `@vue/shared` | MIT | Copyright (c) 2018-present, Yuxi (Evan) You |
+| `vue-router` | MIT | Copyright (c) 2019-present Eduardo San Martin Morote |
+| `@vueuse/core`, `@vueuse/shared` | MIT | Copyright (c) 2019-PRESENT Anthony Fu |
+| `tabbable` | MIT | Copyright (c) 2015 David Clark |
+| `focus-trap` | MIT | Copyright (c) 2015-2016 David Clark |
+| `@floating-ui/core`, `@floating-ui/dom`, `@floating-ui/utils` | MIT | Copyright (c) 2021-present Floating UI contributors |
+| `floating-vue` | MIT | Copyright (c) 2018 Guillaume Chau (alias Akryum) |
+| `escape-html` | MIT | Copyright (c) 2012-2013 TJ Holowaychuk, Copyright (c) 2015 Andreas Lubbe, Copyright (c) 2015 Tiancheng "Timothy" Gu |
+| `dompurify` | Apache-2.0 OR MPL-2.0 | |
+| `semver` | ISC | |
+
+The MIT permissions and disclaimer are in `LICENSES/MIT.txt`. The SemVer ISC
+text is included above. DOMPurify is distributed here under Apache-2.0 with
+its upstream copyright notice and the license in `LICENSES/Apache-2.0.txt`.

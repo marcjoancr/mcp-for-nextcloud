@@ -19,7 +19,7 @@ async function sources(root, directory = join(root, 'src')) {
         const path = join(directory, entry.name)
         if (entry.isSymbolicLink()) throw new Error(`Source symlink is not allowed: ${path}`)
         if (entry.isDirectory()) found.push(...await sources(root, path))
-        else if (entry.name.endsWith('.js')) found.push(relative(root, path))
+        else if (/\.(?:js|css)$/.test(entry.name)) found.push(relative(root, path))
     }
     return found
 }
@@ -50,8 +50,8 @@ function verifyGraph(metadata, inventory) {
     for (const source of Object.keys(inputs)) visit(source)
     for (const [output, details] of Object.entries(metadata.outputs)) {
         if (details.imports.length) throw new Error(`Bundle still imports runtime resources: ${output}`)
-        if (!output.endsWith('/files.js') && Object.keys(details.inputs).some(input => input.startsWith('node_modules/'))) {
-            throw new Error('Only the Files sidebar may bundle the official Nextcloud client libraries.')
+        if (output.endsWith('/admin.js') && Object.keys(details.inputs).some(input => input.startsWith('node_modules/'))) {
+            throw new Error('The administration bundle must not include browser dependencies.')
         }
         if (output.endsWith('/personal.js') && Object.keys(details.inputs).some(input => input.startsWith('src/admin/'))) {
             throw new Error('The personal bundle must not include administration features.')
@@ -61,13 +61,16 @@ function verifyGraph(metadata, inventory) {
 
 /** Build an app source tree; CLI always uses this app, tests provide isolated trees. */
 export async function buildAssets(root = app) {
-    const outputs = entries.map(entry => join(root, 'js', `${entry}.js`))
+    const scripts = entries.map(entry => `${entry}.js`)
+    const stylesheet = join(root, 'css', 'personal-ui.css')
+    const outputs = [...scripts.map(name => join(root, 'js', name)), stylesheet]
     await Promise.all(outputs.map(path => rm(path, { force: true })))
     let stage
     try {
         if (process.versions.node !== '24.22.1') throw new Error('Asset builds require Node 24.22.1; see docs/en/development/setup.md.')
         await mkdir(join(root, 'build'), { recursive: true })
         await mkdir(join(root, 'js'), { recursive: true })
+        await mkdir(join(root, 'css'), { recursive: true })
         stage = await mkdtemp(join(root, 'build/assets-stage-'))
         const { build } = await import('esbuild')
         const result = await build({
@@ -75,7 +78,13 @@ export async function buildAssets(root = app) {
             entryPoints: Object.fromEntries(entries.map(entry => [entry, `src/entries/${entry}.js`])),
             outdir: 'js', bundle: true, format: 'iife', platform: 'browser', target: 'es2020',
             write: false, metafile: true, minify: false, sourcemap: false, charset: 'utf8',
-            legalComments: 'inline', banner: { js: banner },
+            legalComments: 'inline', banner: { js: banner, css: banner },
+            define: {
+                'process.env.NODE_ENV': '"production"',
+                __VUE_OPTIONS_API__: 'true',
+                __VUE_PROD_DEVTOOLS__: 'false',
+                __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
+            },
             plugins: [{
                 name: 'sax-browser-fallback',
                 setup(builder) {
@@ -90,9 +99,15 @@ export async function buildAssets(root = app) {
             }],
         })
         verifyGraph(result.metafile, await sources(root))
-        if (result.outputFiles.length !== entries.length) throw new Error('Expected exactly three production scripts.')
-        for (const output of result.outputFiles) await writeFile(join(stage, basename(output.path)), output.contents)
-        for (const entry of entries) await rename(join(stage, `${entry}.js`), join(root, 'js', `${entry}.js`))
+        const styles = basename(stylesheet)
+        const expected = [...scripts, styles]
+        for (const output of result.outputFiles) {
+            const name = basename(output.path).replace(/^personal\.css$/, styles)
+            if (!expected.includes(name)) throw new Error(`Unexpected production asset: ${output.path}`)
+            await writeFile(join(stage, name), output.contents)
+        }
+        for (const name of scripts) await rename(join(stage, name), join(root, 'js', name))
+        await rename(join(stage, styles), stylesheet)
         await writeFile(join(root, 'build/assets-metafile.json'), JSON.stringify(result.metafile, null, 2) + '\n')
         return result.metafile
     } catch (error) {

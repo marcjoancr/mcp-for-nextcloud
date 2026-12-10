@@ -88,13 +88,14 @@ composer --working-dir=mcp check
 
 `test`, `test:js` and `package` always build fresh assets. `assets:build` rejects
 missing inputs, authored import cycles, unreachable authored modules and runtime
-external imports. Only the Files entry may bundle the pinned official Nextcloud
-client libraries; their licenses are included in THIRD-PARTY-NOTICES. The personal
-entry cannot contain the administration graph. It records the input graph in
-ignored `mcp/build/assets-metafile.json`. Never edit or commit generated bundles.
+external imports. The Files sidebar and the personal tool selector bundle pinned
+official Nextcloud libraries. The administration entry does not include third-party
+browser packages, and the personal entry cannot contain administration modules.
+The build records the input graph in ignored `mcp/build/assets-metafile.json`.
+Never edit or commit generated bundles.
 
-The package contains all three generated entries and existing styles/translations,
-plus their license notices. Sources, development dependencies, scripts, tests,
+The package contains all three generated entries, the personal component stylesheet,
+existing styles and translations, and the notices in THIRD-PARTY-NOTICES. Sources, development dependencies, scripts, tests,
 configuration and source maps stay outside the production archive. A source checkout
 is the development artifact; the checked tarball is the deployment artifact.
 

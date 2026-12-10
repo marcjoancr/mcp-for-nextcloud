@@ -2,6 +2,10 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.20.1
+
+- Use the official Nextcloud dialog, search field and checkboxes to manage the tools selected for a connection. Keep save actions visible on desktop and mobile.
+
 ## 2.20.0
 
 - Manage BudgetCheck closing, reconciliation, cash commitments, annual plans, procurement receipts, economic documents and imports from CSV and JSON.

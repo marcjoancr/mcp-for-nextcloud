@@ -92,7 +92,8 @@ test('late tool loads and saves cannot replace a different connection selection'
 	await expect(dialog).toBeVisible()
 	const read = page.locator('#mcp-tool-selection-list input[value="files_read"]')
 	await expect(read).not.toBeChecked()
-	await read.check()
+	await dialog.getByText('Read file', { exact: true }).click()
+	await expect(read).toBeChecked()
 	await page.getByRole('button', { name: 'Save selection' }).click()
 	await expect.poll(() => app.calls.some(call => call.method === 'PUT' && call.path === '/settings/my/connections/1/tools')).toBe(true)
 	await page.keyboard.press('Escape')
@@ -115,8 +116,10 @@ test('personal sharing variants keep saved choices and require an explicit repla
 	const links = page.getByRole('checkbox', { name: 'Public links' })
 	await expect(people).toBeChecked()
 	await expect(links).not.toBeChecked()
-	await links.check()
-	await people.uncheck()
+	await page.getByText('Public links', { exact: true }).click()
+	await page.getByText('People and groups', { exact: true }).click()
+	await expect(links).toBeChecked()
+	await expect(people).not.toBeChecked()
 	await page.getByRole('button', { name: 'Save selection' }).click()
 	await expect(page.locator('#mcp-tool-selection-status')).toHaveText('Tool selection saved.')
 	expect(app.calls.find(call => call.method === 'PUT' && call.path === '/settings/my/connections/1/tools').body).toEqual({
@@ -183,3 +186,64 @@ for (const path of ['/admin#clients', '/personal']) {
             .toEqual(headers.map(text => text.trim()))
     })
 }
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 }]) {
+	test(`tool selector keeps its actions in view with a long list at ${viewport.width}px`, async ({ page, app }) => {
+		await page.setViewportSize(viewport)
+		const rows = Array.from({ length: 60 }, (_, index) => ({
+			name: `files_${index}`, module: 'files', title: `File operation ${index}`,
+			description: 'A tool description shown below its title.', available: true, selected: index === 0,
+		}))
+		app.on('GET', '/settings/my/connections/0/tools', () => ({ body: { revision: '0:0', tools: rows } }))
+		app.on('PUT', '/settings/my/connections/0/tools', ({ body }) => ({ body: { ...body, revision: '0:1' } }))
+		await app.open('/personal')
+		// The fixture loads app styles only. Supply the core layout variables used by NcDialog.
+		await page.addStyleTag({ content: `
+			:root {
+				--header-height: 50px;
+				--body-container-margin: 8px;
+				--default-clickable-area: 34px;
+				--default-grid-baseline: 4px;
+				--border-radius-container: 12px;
+			}
+			dialog { margin: 0; }
+		` })
+		const trigger = page.getByRole('button', { name: 'Manage available tools' })
+		await trigger.click()
+		const dialog = page.getByRole('dialog', { name: 'Tools for this connection' })
+		await expect(dialog.getByText('File operation 0', { exact: true })).toBeVisible()
+		const bounds = await dialog.locator('.modal-container').boundingBox()
+		expect(bounds.y).toBeGreaterThanOrEqual(0)
+		expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1)
+		expect(Math.abs(bounds.x + bounds.width / 2 - viewport.width / 2)).toBeLessThan(3)
+		await expect(dialog.getByRole('button', { name: 'Save selection' })).toBeInViewport()
+		const list = dialog.locator('#mcp-tool-selection-list')
+		expect(await list.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true)
+		const title = await dialog.getByText('File operation 0', { exact: true }).boundingBox()
+		const description = await dialog.getByText(rows[0].description, { exact: true }).first().boundingBox()
+		expect(description.y).toBeGreaterThan(title.y)
+		const search = dialog.getByRole('searchbox')
+		await search.fill('File operation 59')
+		await expect(dialog.getByText('File operation 0', { exact: true })).toBeHidden()
+		await dialog.getByText('File operation 59', { exact: true }).click()
+		await expect(dialog.getByRole('checkbox', { name: 'File operation 59' })).toBeChecked()
+		await dialog.getByRole('button', { name: 'Save selection' }).click()
+		await expect(dialog.getByText('Tool selection saved.')).toBeVisible()
+		expect(app.calls.find(call => call.method === 'PUT').body.tools).toEqual(['files_0', 'files_59'])
+		await search.press('Escape')
+		await expect(dialog).toBeHidden()
+		await expect(trigger).toBeFocused()
+	})
+}
+
+test('closing the selector before its opening transition returns focus to the trigger', async ({ page, app }) => {
+	await app.open('/personal')
+	await page.addStyleTag({ content: '.modal-in-enter-active, .fade-enter-active { transition-duration: 8s !important; }' })
+	app.on('GET', '/settings/my/connections/0/tools', () => ({ body: { revision: '0:0', tools: [] } }))
+	const trigger = page.getByRole('button', { name: 'Manage available tools' })
+	await trigger.click()
+	const dialog = page.getByRole('dialog', { name: 'Tools for this connection' })
+	await dialog.getByRole('searchbox').press('Escape')
+	await expect(dialog).toBeHidden()
+	await expect(trigger).toBeFocused()
+})
