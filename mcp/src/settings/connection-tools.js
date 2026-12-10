@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { createApp, h, reactive, shallowRef } from 'vue'
+import { createApp, h, nextTick, reactive, shallowRef } from 'vue'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcCheckboxRadioSwitch from '@nextcloud/vue/components/NcCheckboxRadioSwitch'
 import NcDialog from '@nextcloud/vue/components/NcDialog'
@@ -172,7 +172,13 @@ export function mountConnectionTools(root, request, localize) {
         render() {
             const session = current.value
             if (!session) return null
-            const dismiss = () => { if (current.value === session) current.value = null }
+            const dismiss = async () => {
+                if (current.value !== session) return
+                current.value = null
+                // A fast close may happen before NcDialog activates its focus trap.
+                await nextTick()
+                if (!current.value && session.trigger.isConnected) session.trigger.focus()
+            }
             return h(NcDialog, {
                 name: t('mcp', 'Tools for this connection'),
                 size: 'normal',

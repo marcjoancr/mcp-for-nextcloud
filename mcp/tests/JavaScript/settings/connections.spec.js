@@ -235,3 +235,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 640 
 		await expect(trigger).toBeFocused()
 	})
 }
+
+test('closing the selector before its opening transition returns focus to the trigger', async ({ page, app }) => {
+	await app.open('/personal')
+	await page.addStyleTag({ content: '.modal-in-enter-active, .fade-enter-active { transition-duration: 8s !important; }' })
+	app.on('GET', '/settings/my/connections/0/tools', () => ({ body: { revision: '0:0', tools: [] } }))
+	const trigger = page.getByRole('button', { name: 'Manage available tools' })
+	await trigger.click()
+	const dialog = page.getByRole('dialog', { name: 'Tools for this connection' })
+	await dialog.getByRole('searchbox').press('Escape')
+	await expect(dialog).toBeHidden()
+	await expect(trigger).toBeFocused()
+})
