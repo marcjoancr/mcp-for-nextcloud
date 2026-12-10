@@ -11,6 +11,8 @@ namespace OCA\Mcp\Modules\Check\CustomerCheck;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListWorkspaces;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\SearchCompanies;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCompany;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCommercialDossier;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadDossierLinkHistory;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListContacts;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListDeals;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListActivities;
@@ -24,6 +26,28 @@ use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ChangeDealStage;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\CreateActivity;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\CompleteActivity;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\LinkProjectCheckCustomer;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadProjectCheckCustomerLink;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\UnlinkProjectCheckCustomer;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadAgreement;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\CreateAgreement;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\UpdateAgreement;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\SetCompanyArchived;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCommercialTerms;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\AppendCommercialTerms;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListCommercialProposals;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCommercialProposal;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\CreateCommercialProposal;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\AppendCommercialProposalVersion;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\AcceptCommercialProposalVersion;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCommercialProposalEvidence;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\AttachCommercialProposalEvidence;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadAcceptedProposalProject;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\LinkAcceptedProposalProject;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\DetachAcceptedProposalProject;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\LinkProposalOpportunity;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\DetachProposalOpportunity;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\LinkAcceptedProposalContract;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\DetachAcceptedProposalContract;
 
 use OCA\Mcp\Mcp\Tools\Tool;
 use OCA\Mcp\Mcp\Tools\WriteTool;
@@ -35,6 +59,8 @@ final class CustomerCheckToolCatalog {
             ListWorkspaces::class,
             SearchCompanies::class,
             ReadCompany::class,
+            ReadCommercialDossier::class,
+            ReadDossierLinkHistory::class,
             ListContacts::class,
             ListDeals::class,
             ListActivities::class,
@@ -48,6 +74,28 @@ final class CustomerCheckToolCatalog {
             CreateActivity::class,
             CompleteActivity::class,
             LinkProjectCheckCustomer::class,
+            ReadProjectCheckCustomerLink::class,
+            UnlinkProjectCheckCustomer::class,
+            ReadAgreement::class,
+            CreateAgreement::class,
+            UpdateAgreement::class,
+            SetCompanyArchived::class,
+            ReadCommercialTerms::class,
+            AppendCommercialTerms::class,
+            ListCommercialProposals::class,
+            ReadCommercialProposal::class,
+            CreateCommercialProposal::class,
+            AppendCommercialProposalVersion::class,
+            AcceptCommercialProposalVersion::class,
+            ReadCommercialProposalEvidence::class,
+            AttachCommercialProposalEvidence::class,
+            ReadAcceptedProposalProject::class,
+            LinkAcceptedProposalProject::class,
+            DetachAcceptedProposalProject::class,
+            LinkProposalOpportunity::class,
+            DetachProposalOpportunity::class,
+            LinkAcceptedProposalContract::class,
+            DetachAcceptedProposalContract::class,
         ];
     }
     /** @return array<string, array<string, mixed>> */

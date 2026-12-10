@@ -52,6 +52,7 @@ final class CustomerCheckPlanRenderer {
             $value === null => '∅',
             is_bool($value) => $value ? Translator::t('yes') : Translator::t('no'),
             is_string($value) => PlanText::quoted($value),
+            is_array($value) => PlanText::quoted(json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)),
             is_scalar($value) => PlanText::inline((string)$value),
             default => '',
         };

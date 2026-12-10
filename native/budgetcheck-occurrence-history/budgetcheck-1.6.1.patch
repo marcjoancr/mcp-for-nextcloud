@@ -1,0 +1,675 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -87,6 +87,9 @@
+ 		['name' => 'api#replaceTransactionAttachment', 'url' => '/api/transaction-attachments/{id}/replace', 'verb' => 'POST', 'requirements' => ['id' => '\\d+']],
+ 		['name' => 'attachment#download', 'url' => '/api/transaction-attachments/{id}', 'verb' => 'GET', 'requirements' => ['id' => '\\d+']],
+ 
++		// Read-only durable recurring outcome history.
++		['name' => 'recurring_occurrence_history#list', 'url' => '/api/workspaces/{workspaceId}/recurring-rules/{ruleId}/occurrences', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'ruleId' => '\\d+']],
++
+ 		// Recurring rules
+ 		['name' => 'api#listRecurringRules',     'url' => '/api/recurring-rules',                  'verb' => 'GET'],
+ 		['name' => 'api#createRecurringRule',    'url' => '/api/recurring-rules',                  'verb' => 'POST'],
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -36,6 +36,7 @@
+ use OCA\BudgetCheck\Service\MoneyService;
+ use OCA\BudgetCheck\Service\RateLimitService;
+ use OCA\BudgetCheck\Service\RecurringRuleService;
++use OCA\BudgetCheck\Service\RecurringOccurrenceHistory;
+ use OCA\BudgetCheck\Service\SavingsTargetService;
+ use OCA\BudgetCheck\Service\SnapshotService;
+ use OCA\BudgetCheck\Service\SummaryService;
+@@ -224,6 +225,7 @@
+ 				$c->query(CategoryService::class),
+ 				$c->query(BookingStatusService::class),
+ 				$c->query(TransactionAttachmentService::class),
++				$c->query(RecurringOccurrenceHistory::class),
+ 			);
+ 		});
+ 
+@@ -354,6 +356,10 @@
+ 			);
+ 		});
+ 
++		$context->registerService(RecurringOccurrenceHistory::class, function ($c): RecurringOccurrenceHistory {
++			return new RecurringOccurrenceHistory($c->query(\OCP\IDBConnection::class), $c->query(AccessControlService::class), $c->query(AuditLogService::class));
++		});
++
+ 		$context->registerService(RecurringRuleService::class, function ($c): RecurringRuleService {
+ 			return new RecurringRuleService(
+ 				$c->query(\OCP\IDBConnection::class),
+@@ -361,6 +367,7 @@
+ 				$c->query(MoneyService::class),
+ 				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
+ 				$c->query(AuditLogService::class),
++				$c->query(RecurringOccurrenceHistory::class),
+ 			);
+ 		});
+ 
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -29,6 +29,7 @@
+ 		'bc_internal_debt_reversals',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
++		'bc_recurring_occurrences',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_transactions',
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -27,6 +27,7 @@
+ 	/** Child tables deleted by workspace_id (attachments handled separately). */
+ 	public const CHILD_TABLES = [
+ 		'bc_transactions',
++		'bc_recurring_occurrences',
+ 		'bc_recurring_rules',
+ 		'bc_budgets',
+ 		'bc_budget_defaults',
+--- a/lib/Service/RecurringRuleService.php
++++ b/lib/Service/RecurringRuleService.php
+@@ -62,9 +62,20 @@
+ 		private MoneyService $money,
+ 		private ITimeFactory $timeFactory,
+ 		private AuditLogService $audit,
++		private RecurringOccurrenceHistory $occurrenceHistory,
+ 	) {
+ 	}
+ 
++	public function occurrenceHistoryForWorkspace(int $workspaceId, int $ruleId, string $userId, ?string $from = null, ?string $to = null, int $limit = 50, ?int $afterId = null): array
++	{
++		return $this->occurrenceHistory->occurrenceHistoryForWorkspace($workspaceId, $ruleId, $userId, $from, $to, $limit, $afterId);
++	}
++
++	public function supportsOccurrenceHistory(): bool
++	{
++		return $this->occurrenceHistory->supportsOccurrenceHistory();
++	}
++
+ 	public function listForWorkspace(int $workspaceId, string $userId, string $currencyCode): array
+ 	{
+ 		$this->access->ensureMembership($workspaceId, $userId);
+@@ -529,6 +540,7 @@
+ 				$bookingDate = $finalNext->format('Y-m-d');
+ 				$ym = substr($bookingDate, 0, 7);
+ 				if ($tx->isMonthClosed((int)$workspace['id'], $ym)) {
++					$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'skipped_closed', null, self::occurrenceAmountMinor($schedule, $bookingDate, (int)$row['amount_minor']), $userId, 'native', (string)$workspace['currencyCode'], (int)$workspace['currencyDecimals'], $asPlanned ? 'plan' : 'book');
+ 					$skippedClosedCount++;
+ 					$skippedCount++;
+ 					$finalNext = $this->advanceForRow($row, $schedule, $finalNext);
+@@ -555,9 +567,13 @@
+ 							$generatedFrom ??= $finalNext;
+ 							$generatedTo = $finalNext;
+ 						} else {
++							$existing = $this->occurrenceHistory->existingTransaction((int)$workspace['id'], $ruleId, $bookingDate);
++							$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'skipped_existing', $existing === null ? null : (int)$existing['id'], $existing === null ? null : (int)$existing['amount_minor'], $userId, $existing === null ? 'unknown' : 'existing_transaction', null, null, $asPlanned ? 'plan' : 'book');
+ 							$skippedCount++;
+ 						}
+ 					} else {
++						$existing = $this->occurrenceHistory->existingTransaction((int)$workspace['id'], $ruleId, $bookingDate);
++						$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'skipped_existing', $existing === null ? null : (int)$existing['id'], $existing === null ? null : (int)$existing['amount_minor'], $userId, $existing === null ? 'unknown' : 'existing_transaction', null, null, $asPlanned ? 'plan' : 'book');
+ 						$skippedCount++;
+ 					}
+ 					$finalNext = $this->advanceForRow($row, $schedule, $finalNext);
+@@ -577,6 +593,7 @@
+ 					'isPlanned' => $asPlanned,
+ 					'recurringRuleId' => $ruleId,
+ 				], $workspace, $category);
++				$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'generated', (int)$created['id'], self::occurrenceAmountMinor($schedule, $bookingDate, (int)$row['amount_minor']), $userId, 'native', (string)$workspace['currencyCode'], (int)$workspace['currencyDecimals'], $asPlanned ? 'plan' : 'book');
+ 				$createdIds[] = (int)$created['id'];
+ 				$firstCreated ??= $created;
+ 				$generatedCount++;
+--- a/lib/Service/TransactionService.php
++++ b/lib/Service/TransactionService.php
+@@ -51,6 +51,7 @@
+ 		private CategoryService $categories,
+ 		private BookingStatusService $bookingStatuses,
+ 		private ?TransactionAttachmentService $attachments = null,
++		private ?RecurringOccurrenceHistory $occurrenceHistory = null,
+ 	) {
+ 	}
+ 
+@@ -1447,6 +1448,12 @@
+ 			if ($affected !== 1) {
+ 				throw new \RuntimeException('Concurrent update while confirming planned entry.');
+ 			}
++			$promoted = $this->loadHydrated($id, $currencyCode);
++			$this->occurrenceHistory?->record(
++				$workspaceId, $recurringRuleId, $bookingDate, 'promoted', $id,
++				(int)$promoted['amount']['minor'], $userId,
++				'native', (string)$promoted['amount']['currency'], (int)$promoted['amount']['decimals'], 'book',
++			);
+ 			$this->db->commit();
+ 		} catch (\Throwable $e) {
+ 			if ($this->db->inTransaction()) {
+--- /dev/null
++++ b/lib/Service/RecurringOccurrenceHistory.php
+@@ -0,0 +1,151 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCP\IDBConnection;
++
++/** Durable, workspace-scoped records of recurring occurrence decisions. */
++class RecurringOccurrenceHistory
++{
++    public const TABLE = 'bc_recurring_occurrences';
++
++    public function __construct(private IDBConnection $db, private AccessControlService $access, private AuditLogService $audit) {}
++
++    public function supportsOccurrenceHistory(): bool
++    {
++        return $this->db->tableExists(self::TABLE);
++    }
++
++    /** Record inside the caller's transaction so ledger and outcome cannot diverge. */
++    public function record(int $workspaceId, int $ruleId, string $date, string $outcome, ?int $transactionId, ?int $amountMinor, ?string $actor, string $provenance = 'native', ?string $currencyCode = null, ?int $currencyDecimals = null, ?string $postingMode = null): void
++    {
++        if (!$this->supportsOccurrenceHistory()) {
++            return;
++        }
++        if (!in_array($outcome, ['generated', 'promoted', 'skipped_closed', 'skipped_existing', 'legacy_transaction'], true) || ($postingMode !== null && !in_array($postingMode, ['plan', 'book'], true))) {
++            throw new \InvalidArgumentException('Unsupported recurring occurrence outcome.');
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert(self::TABLE)
++            ->values([
++                'workspace_id' => $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT),
++                'recurring_rule_id' => $qb->createNamedParameter($ruleId, \PDO::PARAM_INT),
++                'occurrence_date' => $qb->createNamedParameter($date),
++                'outcome' => $qb->createNamedParameter($outcome),
++                'transaction_id' => $qb->createNamedParameter($transactionId, $transactionId === null ? \PDO::PARAM_NULL : \PDO::PARAM_INT),
++                'amount_minor' => $qb->createNamedParameter($amountMinor, $amountMinor === null ? \PDO::PARAM_NULL : \PDO::PARAM_INT),
++                'currency_code' => $qb->createNamedParameter($currencyCode, $currencyCode === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++                'currency_decimals' => $qb->createNamedParameter($currencyDecimals, $currencyDecimals === null ? \PDO::PARAM_NULL : \PDO::PARAM_INT),
++                'posting_mode' => $qb->createNamedParameter($postingMode, $postingMode === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++                'amount_provenance' => $qb->createNamedParameter($provenance),
++                'event_at' => $qb->createNamedParameter(gmdate('Y-m-d H:i:s')),
++                'actor_uid' => $qb->createNamedParameter($actor, $actor === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++                'recorded_at' => $qb->createNamedParameter(gmdate('Y-m-d H:i:s')),
++            ])->executeStatement();
++        $this->audit->record($actor ?? 'system', 'recurring_occurrence_' . $outcome, 'recurring_rule', (string)$ruleId, [
++            'occurrenceDate' => $date,
++            'outcome' => $outcome,
++            'transactionId' => $transactionId,
++            'amountMinor' => $amountMinor,
++            'amountProvenance' => $provenance,
++            'currencyCode' => $currencyCode,
++            'currencyDecimals' => $currencyDecimals,
++            'postingMode' => $postingMode,
++        ], $workspaceId);
++    }
++
++    /** Return the live ledger identity behind an existing occurrence, if any. */
++    public function existingTransaction(int $workspaceId, int $ruleId, string $date): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('id', 'amount_minor', 'is_planned')
++            ->from('bc_transactions')
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('recurring_rule_id', $qb->createNamedParameter($ruleId, \PDO::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('booking_date', $qb->createNamedParameter($date)))
++            ->andWhere($qb->expr()->isNull('deleted_at'))
++            ->orderBy('id', 'ASC')->setMaxResults(1);
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); return $row === false ? null : $row; } finally { $result->closeCursor(); }
++    }
++
++    /** @return array{workspaceId:int,ruleId:int,items:list<array<string,mixed>>,nextAfterId:?int,historyCoverage:string} */
++    public function occurrenceHistoryForWorkspace(int $workspaceId, int $ruleId, string $userId, ?string $from = null, ?string $to = null, int $limit = 50, ?int $afterId = null): array
++    {
++        $this->access->ensureMembership($workspaceId, $userId);
++        if (!$this->supportsOccurrenceHistory()) {
++            throw new \RuntimeException('Recurring occurrence history schema is pending.');
++        }
++        if ($ruleId < 1 || $limit < 1 || $limit > 100 || ($afterId !== null && $afterId < 1)) {
++            throw new \InvalidArgumentException('Invalid recurring occurrence history page.');
++        }
++        foreach ([$from, $to] as $date) {
++            if ($date !== null && (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !self::validDate($date))) {
++                throw new \InvalidArgumentException('Occurrence history dates must use YYYY-MM-DD.');
++            }
++        }
++        if ($from !== null && $to !== null && $from > $to) {
++            throw new \InvalidArgumentException('from must be on or before to.');
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('h.id', 'h.occurrence_date', 'h.outcome', 'h.transaction_id', 'h.amount_minor', 'h.currency_code', 'h.currency_decimals', 'h.posting_mode', 'h.amount_provenance', 'h.event_at', 'h.actor_uid', 'h.recorded_at')
++            ->selectAlias('t.id', 'current_transaction_id')
++            ->selectAlias('t.amount_minor', 'current_amount_minor')
++            ->selectAlias('t.is_planned', 'current_is_planned')
++            ->selectAlias('t.deleted_at', 'transaction_deleted_at')
++            ->from(self::TABLE, 'h')
++            ->leftJoin('h', 'bc_transactions', 't', $qb->expr()->andX($qb->expr()->eq('t.id', 'h.transaction_id'), $qb->expr()->eq('t.workspace_id', 'h.workspace_id')))
++            ->where($qb->expr()->eq('h.workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('h.recurring_rule_id', $qb->createNamedParameter($ruleId, \PDO::PARAM_INT)));
++        if ($from !== null) { $qb->andWhere($qb->expr()->gte('h.occurrence_date', $qb->createNamedParameter($from))); }
++        if ($to !== null) { $qb->andWhere($qb->expr()->lte('h.occurrence_date', $qb->createNamedParameter($to))); }
++        if ($afterId !== null) { $qb->andWhere($qb->expr()->lt('h.id', $qb->createNamedParameter($afterId, \PDO::PARAM_INT))); }
++        $qb->orderBy('h.id', 'DESC')->setMaxResults($limit + 1);
++        $result = $qb->executeQuery();
++        $rows = [];
++        try { while (($row = $result->fetch()) !== false) { $rows[] = $row; } } finally { $result->closeCursor(); }
++        $hasMore = count($rows) > $limit;
++        if ($hasMore) { array_pop($rows); }
++        $items = array_map(static function (array $row): array {
++            $currentId = $row['current_transaction_id'] === null ? null : (int)$row['current_transaction_id'];
++            return [
++                'id' => (int)$row['id'],
++                'occurrenceDate' => (string)$row['occurrence_date'],
++                'outcome' => (string)$row['outcome'],
++                'transactionId' => $row['transaction_id'] === null ? null : (int)$row['transaction_id'],
++                'amountMinor' => $row['amount_minor'] === null ? null : (int)$row['amount_minor'],
++                'currencyCode' => $row['currency_code'] === null ? null : (string)$row['currency_code'],
++                'currencyDecimals' => $row['currency_decimals'] === null ? null : (int)$row['currency_decimals'],
++                'postingMode' => $row['posting_mode'] === null ? null : (string)$row['posting_mode'],
++                'amountProvenance' => (string)$row['amount_provenance'],
++                'actorUid' => $row['actor_uid'] === null ? null : (string)$row['actor_uid'],
++                'eventAt' => $row['event_at'] === null ? null : (string)$row['event_at'],
++                'recordedAt' => (string)$row['recorded_at'],
++                'currentTransactionExists' => $currentId !== null,
++                'currentAmountMinor' => $row['current_amount_minor'] === null ? null : (int)$row['current_amount_minor'],
++                'currentIsPlanned' => $row['current_is_planned'] === null ? null : (bool)$row['current_is_planned'],
++                'transactionDeletedAt' => $row['transaction_deleted_at'] === null ? null : (string)$row['transaction_deleted_at'],
++            ];
++        }, $rows);
++        return [
++            'workspaceId' => $workspaceId,
++            'ruleId' => $ruleId,
++            'items' => $items,
++            'nextAfterId' => $hasMore && $items !== [] ? (int)$items[count($items) - 1]['id'] : null,
++            'historyCoverage' => 'New events preserve amount and currency snapshots when known. Legacy transaction amounts reflect migration-time rows, legacy currency is unknown, and omitted pre-migration dates cannot be reconstructed.',
++        ];
++    }
++
++    private static function validDate(string $date): bool
++    {
++        $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $date, new \DateTimeZone('UTC'));
++        return $parsed !== false && $parsed->format('Y-m-d') === $date;
++    }
++}
+--- /dev/null
++++ b/lib/Migration/Version1029Date20261209100000.php
+@@ -0,0 +1,100 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\IDBConnection;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Durable outcome history for recurring occurrence materialization. */
++class Version1029Date20261209100000 extends SimpleMigrationStep
++{
++    public function __construct(private IDBConnection $db) {}
++
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_recurring_occurrences')) {
++            $table = $schema->createTable('bc_recurring_occurrences');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('recurring_rule_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('occurrence_date', 'date', ['notnull' => true]);
++            $table->addColumn('outcome', 'string', ['length' => 24, 'notnull' => true]);
++            $table->addColumn('transaction_id', 'bigint', ['notnull' => false]);
++            $table->addColumn('amount_minor', 'bigint', ['notnull' => false]);
++            $table->addColumn('currency_code', 'string', ['length' => 3, 'notnull' => false]);
++            $table->addColumn('currency_decimals', 'smallint', ['notnull' => false]);
++            $table->addColumn('posting_mode', 'string', ['length' => 8, 'notnull' => false]);
++            $table->addColumn('amount_provenance', 'string', ['length' => 24, 'notnull' => true]);
++            $table->addColumn('actor_uid', 'string', ['length' => 64, 'notnull' => false]);
++            $table->addColumn('event_at', 'datetime', ['notnull' => false]);
++            $table->addColumn('recorded_at', 'datetime', ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_rec_occ_pk');
++            $table->addIndex(['workspace_id', 'recurring_rule_id', 'occurrence_date', 'id'], 'bc_rec_occ_ws_rule_dt_idx');
++            $table->addIndex(['workspace_id', 'transaction_id'], 'bc_rec_occ_tx_idx');
++        }
++        return $schema;
++    }
++
++    public function postSchemaChange(IOutput $output, Closure $schemaClosure, array $options): void
++    {
++        if (!$this->db->tableExists('bc_recurring_occurrences') || !$this->db->tableExists('bc_transactions')) { return; }
++        $lastId = 0;
++        $count = 0;
++        do {
++            $qb = $this->db->getQueryBuilder();
++            $qb->select('id', 'workspace_id', 'recurring_rule_id', 'booking_date', 'amount_minor', 'created_at')
++                ->from('bc_transactions')
++                ->where($qb->expr()->isNotNull('recurring_rule_id'))
++                ->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($lastId, \PDO::PARAM_INT)))
++                ->orderBy('id', 'ASC')->setMaxResults(250);
++            $result = $qb->executeQuery();
++            $rows = [];
++            try { while (($row = $result->fetch()) !== false) { $rows[] = $row; } } finally { $result->closeCursor(); }
++            if ($rows === []) { break; }
++            $lastId = (int)$rows[count($rows) - 1]['id'];
++            $ids = array_map(static fn (array $row): int => (int)$row['id'], $rows);
++            $existingQuery = $this->db->getQueryBuilder();
++            $existingQuery->select('transaction_id')->from('bc_recurring_occurrences')
++                ->where($existingQuery->expr()->in('transaction_id', $existingQuery->createNamedParameter($ids, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT_ARRAY)))
++                ->andWhere($existingQuery->expr()->eq('outcome', $existingQuery->createNamedParameter('legacy_transaction')));
++            $existingResult = $existingQuery->executeQuery();
++            $existingIds = [];
++            try { while (($existing = $existingResult->fetch()) !== false) { $existingIds[(int)$existing['transaction_id']] = true; } } finally { $existingResult->closeCursor(); }
++            foreach ($rows as $row) {
++                $transactionId = (int)$row['id'];
++                if (isset($existingIds[$transactionId])) { continue; }
++                $insert = $this->db->getQueryBuilder();
++                $insert->insert('bc_recurring_occurrences')->values([
++                    'workspace_id' => $insert->createNamedParameter((int)$row['workspace_id'], \PDO::PARAM_INT),
++                    'recurring_rule_id' => $insert->createNamedParameter((int)$row['recurring_rule_id'], \PDO::PARAM_INT),
++                    'occurrence_date' => $insert->createNamedParameter((string)$row['booking_date']),
++                    'outcome' => $insert->createNamedParameter('legacy_transaction'),
++                    'transaction_id' => $insert->createNamedParameter($transactionId, \PDO::PARAM_INT),
++                    'amount_minor' => $insert->createNamedParameter((int)$row['amount_minor'], \PDO::PARAM_INT),
++                    'currency_code' => $insert->createNamedParameter(null, \PDO::PARAM_NULL),
++                    'currency_decimals' => $insert->createNamedParameter(null, \PDO::PARAM_NULL),
++                    'posting_mode' => $insert->createNamedParameter(null, \PDO::PARAM_NULL),
++                    'amount_provenance' => $insert->createNamedParameter('legacy_current_amount'),
++                    'actor_uid' => $insert->createNamedParameter(null, \PDO::PARAM_NULL),
++                    'event_at' => $insert->createNamedParameter((string)$row['created_at']),
++                    'recorded_at' => $insert->createNamedParameter(gmdate('Y-m-d H:i:s')),
++                ]);
++                $insert->executeStatement();
++                $count++;
++            }
++        } while (count($rows) === 250);
++        if ($count > 0) { $output->info(sprintf('BudgetCheck: recorded %d legacy recurring transaction identities; original amounts and skipped dates are not reconstructed.', $count)); }
++    }
++
++}
+--- /dev/null
++++ b/lib/Controller/RecurringOccurrenceHistoryController.php
+@@ -0,0 +1,71 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\RecurringRuleService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++/** Read-only workspace-scoped occurrence history endpoint. */
++class RecurringOccurrenceHistoryController extends Controller
++{
++    public function __construct(string $appName, IRequest $request, private RecurringRuleService $rules, private AccessControlService $access, private IL10N $l10n)
++    {
++        parent::__construct($appName, $request);
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function list(int $workspaceId, int $ruleId): JSONResponse
++    {
++        try {
++            $uid = $this->access->currentUserId();
++            $from = $this->optionalText('from');
++            $to = $this->optionalText('to');
++            return new JSONResponse($this->rules->occurrenceHistoryForWorkspace($workspaceId, $ruleId, $uid, $from, $to, $this->page('limit', 50), $this->optionalPage('afterId')));
++        } catch (NotAuthenticatedException) {
++            return new JSONResponse(['error' => 'not_authenticated', 'message' => $this->l10n->t('Log in to continue.')], 401);
++        } catch (AccessDeniedException) {
++            return new JSONResponse(['error' => 'access_denied', 'message' => $this->l10n->t('This occurrence history is not available to you.')], 403);
++        } catch (\InvalidArgumentException $error) {
++            return new JSONResponse(['error' => 'invalid_input', 'message' => $this->l10n->t($error->getMessage())], 400);
++        }
++    }
++
++    private function optionalText(string $key): ?string
++    {
++        $value = $this->request->getParam($key);
++        if ($value !== null && !is_string($value)) { throw new \InvalidArgumentException('Invalid recurring occurrence history page.'); }
++        return $value;
++    }
++
++    private function optionalPage(string $key): ?int
++    {
++        $value = $this->request->getParam($key);
++        if ($value === null) { return null; }
++        $int = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++        if ($int === false || $int < 1) { throw new \InvalidArgumentException('Invalid recurring occurrence history page.'); }
++        return $int;
++    }
++
++    private function page(string $key, int $default): int
++    {
++        $value = $this->request->getParam($key, $default);
++        $int = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++        if ($int === false || $int < 0 || ($key === 'limit' && ($int < 1 || $int > 100))) { throw new \InvalidArgumentException('Invalid recurring occurrence history page.'); }
++        return $int;
++    }
++}
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.1</version>
++	<version>1.6.1.2</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/js/settings.js
++++ b/js/settings.js
+@@ -1585,6 +1585,52 @@
+ 		});
+ 	}
+ 
++	let occurrenceHistoryRequest = 0;
++
++	async function showOccurrenceHistory(rule, panel, afterId = 0) {
++		const request = ++occurrenceHistoryRequest;
++		const heading = panel.querySelector('[data-bc-occurrence-heading]');
++		const status = panel.querySelector('[data-bc-occurrence-status]');
++		const rows = panel.querySelector('[data-bc-occurrence-items]');
++		const next = panel.querySelector('[data-bc-occurrence-next]');
++		if (afterId === 0) rows.replaceChildren();
++		panel.hidden = false;
++		heading.textContent = t('budgetcheck', 'Occurrence history') + ' · ' + rule.title;
++		status.textContent = t('budgetcheck', 'Loading…');
++		next.hidden = true;
++		if (afterId === 0) heading.focus();
++		try {
++			const data = await Api.get('/apps/budgetcheck/api/workspaces/' + Ws.workspace.id
++				+ '/recurring-rules/' + rule.id + '/occurrences', afterId > 0 ? { afterId } : {});
++			if (request !== occurrenceHistoryRequest) return;
++			const labels = {
++				generated: t('budgetcheck', 'Generated'),
++				promoted: t('budgetcheck', 'Booked from plan'),
++				skipped_closed: t('budgetcheck', 'Skipped in a closed period'),
++				skipped_existing: t('budgetcheck', 'Skipped because a transaction already exists'),
++				legacy_transaction: t('budgetcheck', 'Earlier transaction'),
++			};
++			for (const item of data.items) {
++				const amount = item.amountMinor === null || item.currencyCode === null
++					? t('budgetcheck', 'Unknown')
++					: Money.formatEnvelope({ minor: item.amountMinor, currency: item.currencyCode, decimals: item.currencyDecimals }, Ws.htmlLang);
++				const transaction = item.transactionId === null ? '' : ' · #' + item.transactionId;
++				rows.appendChild(C.createElement('li', {
++					text: Dates.formatDisplayDate(item.occurrenceDate, Ws.htmlLang) + ' · '
++						+ (labels[item.outcome] || t('budgetcheck', 'Unknown')) + ' · ' + amount + transaction,
++				}));
++			}
++			status.textContent = data.items.length === 0 ? t('budgetcheck', 'No recorded occurrences for this rule.') : '';
++			if (data.nextAfterId !== null) {
++				next.onclick = () => showOccurrenceHistory(rule, panel, data.nextAfterId);
++				next.hidden = false;
++			}
++		} catch (error) {
++			if (request !== occurrenceHistoryRequest) return;
++			status.textContent = error.message || t('budgetcheck', 'Occurrence history could not be loaded.');
++		}
++	}
++
+ 	function renderRecurringRow(rule) {
+ 		const tr = C.createElement('tr');
+ 		const ruleLabel = rule.title || ('#' + rule.id);
+@@ -1678,6 +1724,17 @@
+ 			});
+ 			del.addEventListener('click', () => deleteRecurring(rule));
+ 			actionsGroup.appendChild(del);
++		}
++		const historyPanel = document.querySelector('[data-bc-occurrence-history]');
++		if (historyPanel) {
++			const history = C.createElement('button', {
++				type: 'button',
++				class: 'button',
++				text: t('budgetcheck', 'Occurrence history'),
++				attrs: { 'aria-label': t('budgetcheck', 'Occurrence history') + ' · ' + ruleLabel },
++			});
++			history.addEventListener('click', () => showOccurrenceHistory(rule, historyPanel));
++			actionsGroup.appendChild(history);
+ 		}
+ 		actions.appendChild(actionsGroup);
+ 		tr.appendChild(actions);
+--- a/l10n/de.js
++++ b/l10n/de.js
+@@ -1,4 +1,13 @@
+ OC.L10N.register(
++		"Occurrence history": "Wiederholungsverlauf",
++		"Generated": "Erzeugt",
++		"Booked from plan": "Aus Planung gebucht",
++		"Skipped in a closed period": "In abgeschlossenem Zeitraum übersprungen",
++		"Skipped because a transaction already exists": "Wegen vorhandener Buchung übersprungen",
++		"Earlier transaction": "Frühere Buchung",
++		"No recorded occurrences for this rule.": "Für diese Regel wurden keine Vorkommen aufgezeichnet.",
++		"Occurrence history could not be loaded.": "Der Wiederholungsverlauf konnte nicht geladen werden.",
++		"Earlier skipped dates and the original amounts of legacy transactions may be unknown.": "Frühere Auslassungen und die ursprünglichen Beträge alter Buchungen können unbekannt sein.",
+ 		"External reference": "Externe Referenz",
+ 		"Ledger state": "Buchungsstatus",
+ 		"Booked": "Gebucht",
+--- a/l10n/de.json
++++ b/l10n/de.json
+@@ -1,5 +1,14 @@
+ {
+ 	"translations": {
++		"Occurrence history": "Wiederholungsverlauf",
++		"Generated": "Erzeugt",
++		"Booked from plan": "Aus Planung gebucht",
++		"Skipped in a closed period": "In abgeschlossenem Zeitraum übersprungen",
++		"Skipped because a transaction already exists": "Wegen vorhandener Buchung übersprungen",
++		"Earlier transaction": "Frühere Buchung",
++		"No recorded occurrences for this rule.": "Für diese Regel wurden keine Vorkommen aufgezeichnet.",
++		"Occurrence history could not be loaded.": "Der Wiederholungsverlauf konnte nicht geladen werden.",
++		"Earlier skipped dates and the original amounts of legacy transactions may be unknown.": "Frühere Auslassungen und die ursprünglichen Beträge alter Buchungen können unbekannt sein.",
+ 		"External reference": "Externe Referenz",
+ 		"Ledger state": "Buchungsstatus",
+ 		"Booked": "Gebucht",
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,4 +1,13 @@
+ OC.L10N.register(
++		"Occurrence history": "Historial de recurrencias",
++		"Generated": "Generado",
++		"Booked from plan": "Contabilizado desde la previsión",
++		"Skipped in a closed period": "Omitido por periodo cerrado",
++		"Skipped because a transaction already exists": "Omitido porque ya existe un movimiento",
++		"Earlier transaction": "Movimiento anterior",
++		"No recorded occurrences for this rule.": "Esta regla no tiene ocurrencias registradas.",
++		"Occurrence history could not be loaded.": "No se pudo cargar el historial de recurrencias.",
++		"Earlier skipped dates and the original amounts of legacy transactions may be unknown.": "Algunas omisiones anteriores y los importes originales de los movimientos antiguos pueden ser desconocidos.",
+ 		"External reference": "Referencia externa",
+ 		"Ledger state": "Estado del movimiento",
+ 		"Booked": "Contabilizado",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,14 @@
+ {
+ 	"translations": {
++		"Occurrence history": "Historial de recurrencias",
++		"Generated": "Generado",
++		"Booked from plan": "Contabilizado desde la previsión",
++		"Skipped in a closed period": "Omitido por periodo cerrado",
++		"Skipped because a transaction already exists": "Omitido porque ya existe un movimiento",
++		"Earlier transaction": "Movimiento anterior",
++		"No recorded occurrences for this rule.": "Esta regla no tiene ocurrencias registradas.",
++		"Occurrence history could not be loaded.": "No se pudo cargar el historial de recurrencias.",
++		"Earlier skipped dates and the original amounts of legacy transactions may be unknown.": "Algunas omisiones anteriores y los importes originales de los movimientos antiguos pueden ser desconocidos.",
+ 		"External reference": "Referencia externa",
+ 		"Ledger state": "Estado del movimiento",
+ 		"Booked": "Contabilizado",
+--- a/l10n/pt_BR.js
++++ b/l10n/pt_BR.js
+@@ -1,4 +1,13 @@
+ OC.L10N.register(
++		"Occurrence history": "Histórico de recorrências",
++		"Generated": "Gerada",
++		"Booked from plan": "Contabilizada a partir da previsão",
++		"Skipped in a closed period": "Ignorada por período fechado",
++		"Skipped because a transaction already exists": "Ignorada porque já existe um lançamento",
++		"Earlier transaction": "Lançamento anterior",
++		"No recorded occurrences for this rule.": "Nenhuma ocorrência registrada para esta regra.",
++		"Occurrence history could not be loaded.": "Não foi possível carregar o histórico de recorrências.",
++		"Earlier skipped dates and the original amounts of legacy transactions may be unknown.": "Ocorrências ignoradas anteriormente e valores originais de lançamentos antigos podem ser desconhecidos.",
+ 		"External reference": "Referência externa",
+ 		"Ledger state": "Estado do lançamento",
+ 		"Booked": "Contabilizado",
+--- a/l10n/pt_BR.json
++++ b/l10n/pt_BR.json
+@@ -1,5 +1,14 @@
+ {
+ 	"translations": {
++		"Occurrence history": "Histórico de recorrências",
++		"Generated": "Gerada",
++		"Booked from plan": "Contabilizada a partir da previsão",
++		"Skipped in a closed period": "Ignorada por período fechado",
++		"Skipped because a transaction already exists": "Ignorada porque já existe um lançamento",
++		"Earlier transaction": "Lançamento anterior",
++		"No recorded occurrences for this rule.": "Nenhuma ocorrência registrada para esta regra.",
++		"Occurrence history could not be loaded.": "Não foi possível carregar o histórico de recorrências.",
++		"Earlier skipped dates and the original amounts of legacy transactions may be unknown.": "Ocorrências ignoradas anteriormente e valores originais de lançamentos antigos podem ser desconhecidos.",
+ 		"External reference": "Referência externa",
+ 		"Ledger state": "Estado do lançamento",
+ 		"Booked": "Contabilizado",
+--- a/templates/parts/settings/recurring.php
++++ b/templates/parts/settings/recurring.php
+@@ -85,5 +85,13 @@
+ 			</tbody>
+ 		</table>
+ 	</div>
++
++</section>
++<section class="bc-card bc-section" aria-labelledby="bc-occurrence-history-title" data-bc-occurrence-history hidden>
++	<h2 id="bc-occurrence-history-title" data-bc-occurrence-heading tabindex="-1"><?php p($l->t('Occurrence history')); ?></h2>
++	<p><?php p($l->t('Earlier skipped dates and the original amounts of legacy transactions may be unknown.')); ?></p>
++	<p role="status" data-bc-occurrence-status></p>
++	<ul data-bc-occurrence-items></ul>
++	<button type="button" class="button" data-bc-occurrence-next hidden><?php p($l->t('Next page')); ?></button>
+ </section>
+ <?php endif; ?>

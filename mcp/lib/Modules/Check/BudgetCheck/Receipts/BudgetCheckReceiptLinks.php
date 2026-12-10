@@ -73,6 +73,102 @@ final class BudgetCheckReceiptLinks {
         return ['workspaceId' => $target['workspaceId'], 'transactionId' => $target['transactionId'], 'receipt' => $receipt];
     }
 
+    public function removeSnapshot(array $arguments, string $uid, bool $lock): array {
+        $workspaceId = (int)$arguments['workspaceId'];
+        $transactionId = (int)$arguments['transactionId'];
+        $receiptId = (int)$arguments['receiptId'];
+        $workspace = $this->workspace($workspaceId, $uid);
+        if ($lock) {
+            ($this->lockWorkspace)($this->db, $workspaceId);
+            $workspace = $this->workspace($workspaceId, $uid);
+        }
+        $transaction = $this->transaction($workspaceId, $transactionId);
+        $attachment = $this->sourceAttachment($transactionId, $receiptId, $uid);
+        $file = $this->file($uid, (int)$attachment['sourceFileId']);
+        if (!$workspace['isActive'] || $workspace['isClosed']
+            || $this->native->snapshots()->isMonthClosed($workspaceId, substr($transaction['booking_date'], 0, 7))) {
+            throw new ToolFailure(ToolFailure::CONFLICT);
+        }
+        return ['target' => [
+            'workspaceId' => $workspaceId,
+            'workspaceName' => $workspace['name'],
+            'transactionId' => $transactionId,
+            'transactionTitle' => $transaction['title'],
+            'receiptId' => $receiptId,
+            'fileId' => (int)$file['fileId'],
+            'fileName' => $file['name'],
+        ]];
+    }
+
+    public function remove(array $state, string $uid): array {
+        $target = $state['target'];
+        try {
+            // Native deletion removes the reference row; source_file_id references are never file-owned here.
+            $this->native->attachments()->deleteInWorkspace($target['receiptId'], $uid, $target['workspaceId']);
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
+        return [
+            'workspaceId' => $target['workspaceId'],
+            'transactionId' => $target['transactionId'],
+            'receiptId' => $target['receiptId'],
+            'fileId' => $target['fileId'],
+            'removed' => true,
+            'originalFilePreserved' => true,
+        ];
+    }
+
+    public function authorizeRemoval(array $arguments, string $uid, array $refs): void {
+        foreach (['workspaceId' => 'workspace_id', 'transactionId' => 'transaction_id', 'receiptId' => 'receipt_id'] as $argument => $ref) {
+            if (isset($refs['budgetcheck_' . $ref]) && $refs['budgetcheck_' . $ref] !== (int)$arguments[$argument]) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+        }
+        $this->workspace((int)$arguments['workspaceId'], $uid);
+        $this->transaction((int)$arguments['workspaceId'], (int)$arguments['transactionId']);
+        if ($refs !== []) {
+            if (($refs['budgetcheck_receipt_id'] ?? null) !== (int)$arguments['receiptId']) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            $fileId = $refs['budgetcheck_receipt_file_id'] ?? null;
+            if (!is_int($fileId) || $fileId < 1) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            $this->file($uid, $fileId);
+        }
+    }
+
+    public function authorizeLedgerFilter(int $workspaceId, int $receiptId, string $uid): void {
+        $this->access->workspace($workspaceId, $uid);
+        $attachments = $this->native->attachments();
+        if (!method_exists($attachments, 'resolveReceiptForLedger')) {
+            throw new \InvalidArgumentException('This filter requires the BudgetCheck ledger filter companion.');
+        }
+        try {
+            $receipt = $attachments->resolveReceiptForLedger($workspaceId, $uid, $receiptId);
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
+        if ($receipt['sourceFileId'] !== null) {
+            $this->file($uid, $receipt['sourceFileId']);
+        }
+    }
+
+    public function removalReferences(array $result): array {
+        return [
+            'budgetcheck_workspace_id' => $result['workspaceId'],
+            'budgetcheck_transaction_id' => $result['transactionId'],
+            'budgetcheck_receipt_id' => $result['receiptId'],
+            'budgetcheck_receipt_file_id' => $result['fileId'],
+        ];
+    }
+
     public function authorize(array $arguments, string $uid, array $refs): void {
         foreach (['workspaceId' => 'workspace_id', 'transactionId' => 'transaction_id', 'fileId' => 'receipt_file_id'] as $argument => $ref) {
             if (isset($refs['budgetcheck_' . $ref]) && $refs['budgetcheck_' . $ref] !== $arguments[$argument]) {
@@ -193,6 +289,15 @@ final class BudgetCheckReceiptLinks {
             throw new ToolFailure(ToolFailure::NOT_FOUND);
         }
         return $transaction;
+    }
+
+    private function sourceAttachment(int $transactionId, int $receiptId, string $uid): array {
+        foreach ($this->native->attachments()->listForTransaction($transactionId, $uid) as $attachment) {
+            if ((int)($attachment['id'] ?? 0) === $receiptId && (int)($attachment['sourceFileId'] ?? 0) > 0) {
+                return $attachment;
+            }
+        }
+        throw new ToolFailure(ToolFailure::NOT_FOUND);
     }
 
     private function file(string $uid, int $id): array {

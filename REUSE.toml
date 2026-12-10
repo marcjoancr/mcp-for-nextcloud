@@ -194,3 +194,56 @@ path = ["native/budgetcheck-receipt-references/budgetcheck-1.6.1.patch", "native
 precedence = "aggregate"
 SPDX-FileCopyrightText = ["2026 Software by Design GbR", "2026 MCP for Nextcloud contributors"]
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# Compatibility patches applied to pinned Check app releases.
+[[annotations]]
+path = [
+  "native/budgetcheck-amount-revisions/*.patch",
+  "native/budgetcheck-annual-plans/*.patch",
+  "native/budgetcheck-cash-commitments/*.patch",
+  "native/budgetcheck-cash-commitments-ui/*.patch",
+  "native/budgetcheck-document-intake/*.patch",
+  "native/budgetcheck-document-payment-ui/*.patch",
+  "native/budgetcheck-economic-documents/*.patch",
+  "native/budgetcheck-expense-reimbursements/*.patch",
+  "native/budgetcheck-expense-splits/*.patch",
+  "native/budgetcheck-ledger-filters/*.patch",
+  "native/budgetcheck-localization-repair/*.patch",
+  "native/budgetcheck-month-close/*.patch",
+  "native/budgetcheck-occurrence-history/*.patch",
+  "native/budgetcheck-procurement-receipt-link/*.patch",
+  "native/budgetcheck-procurement-receipt-ui/*.patch",
+  "native/budgetcheck-project-margin/*.patch",
+  "native/budgetcheck-project-workspace-links/*.patch",
+  "native/budgetcheck-statement-chain/*.patch",
+  "native/budgetcheck-statement-chain-ui/*.patch",
+  "native/budgetcheck-statement-reconciliation/*.patch",
+  "native/budgetcheck-transaction-import/*.patch",
+  "native/budgetcheck-treasury/*.patch",
+  "native/contractcheck-budget-document-link/*.patch",
+  "native/contractcheck-draft-lifecycle/*.patch",
+  "native/contractcheck-scoped-costs-parties/*.patch",
+  "native/customercheck-accepted-project-link/*.patch",
+  "native/customercheck-commercial-dossier/*.patch",
+  "native/customercheck-commercial-dossier-ui/*.patch",
+  "native/customercheck-commercial-proposals/*.patch",
+  "native/customercheck-commercial-terms/*.patch",
+  "native/customercheck-proposal-evidence/*.patch",
+  "native/expensecheck-project-allocation-totals/*.patch",
+  "native/expensecheck-reimbursable-lines/*.patch",
+  "native/inventorycheck-asset-files/*.patch",
+  "native/inventorycheck-asset-files-ui/*.patch",
+  "native/inventorycheck-asset-loan-ui/*.patch",
+  "native/inventorycheck-asset-loans/*.patch",
+  "native/inventorycheck-assets/*.patch",
+  "native/inventorycheck-cycle-count/*.patch",
+  "native/inventorycheck-tracked-movements/*.patch",
+  "native/inventorycheck-tracked-stock-pages/*.patch",
+  "native/projectcheck-billing-transition/*.patch",
+  "native/projectcheck-missing-prices/*.patch",
+  "native/projectcheck-project-details/*.patch",
+  "native/ticketcheck-defect-intake/*.patch",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2026 Software by Design GbR", "2026 MCP for Nextcloud contributors"]
+SPDX-License-Identifier = "AGPL-3.0-or-later"

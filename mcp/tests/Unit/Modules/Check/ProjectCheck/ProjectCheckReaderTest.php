@@ -40,7 +40,7 @@ final class ProjectCheckReaderTest extends TestCase {
             'OCA\\ProjectCheck\\Service\\ProjectService' => $projectService,
             default => throw new \LogicException('Unexpected ProjectCheck service: ' . $service),
         });
-        $reader = new ProjectCheckReader(new ProjectCheckAccess($apps, $users, $native), $native);
+        $reader = new ProjectCheckReader(new ProjectCheckAccess($apps, $users, $native), $native, $this->createStub(\OCP\IURLGenerator::class));
 
         $result = $reader->searchProjects(['query' => '  delivery  ', 'limit' => 5], 'alice');
 
@@ -77,7 +77,7 @@ final class ProjectCheckReaderTest extends TestCase {
             'OCA\\ProjectCheck\\Db\\TimeEntryMapper' => $entries,
             default => throw new \LogicException('Unexpected ProjectCheck service: ' . $service),
         });
-        $reader = new ProjectCheckReader(new ProjectCheckAccess($apps, $users, $native), $native);
+        $reader = new ProjectCheckReader(new ProjectCheckAccess($apps, $users, $native), $native, $this->createStub(\OCP\IURLGenerator::class));
 
         $result = $reader->listOwnTimeEntries(['limit' => 3, 'offset' => 6], 'alice');
 
@@ -105,7 +105,7 @@ final class ProjectCheckReaderTest extends TestCase {
             'OCA\\ProjectCheck\\Db\\TimeEntryMapper' => $mapper,
             default => throw new \LogicException('Unexpected ProjectCheck service: ' . $service),
         });
-        $reader = new ProjectCheckReader(new ProjectCheckAccess($apps, $users, $native), $native);
+        $reader = new ProjectCheckReader(new ProjectCheckAccess($apps, $users, $native), $native, $this->createStub(\OCP\IURLGenerator::class));
 
         try {
             $reader->listOwnTimeEntries([], '');

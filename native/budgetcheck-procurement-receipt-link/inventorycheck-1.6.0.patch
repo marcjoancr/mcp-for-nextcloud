@@ -1,0 +1,143 @@
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -23,6 +23,7 @@
+ use OCA\InventoryCheck\Middleware\AppAccessMiddleware;
+ use OCA\InventoryCheck\Notification\Notifier;
+ use OCA\InventoryCheck\Public\StockIssueFacade;
++use OCA\InventoryCheck\Public\ProcurementReceiptReadFacade;
+ use OCA\InventoryCheck\Repair\BackupBeforeUpdate;
+ use OCA\InventoryCheck\Repair\EnsureInventoryCheckSchema;
+ use OCA\InventoryCheck\Repair\ScrubStaleAclSubjects;
+@@ -570,6 +571,15 @@
+ 				$c->get(LocationAclService::class),
+ 			);
+ 		});
++		$context->registerService(ProcurementReceiptReadFacade::class, static function ($c): ProcurementReceiptReadFacade {
++			return new ProcurementReceiptReadFacade(
++				$c->get(AccessControlService::class),
++				$c->get(\OCA\InventoryCheck\Service\OrderSheetService::class),
++				$c->get(MovementMapper::class),
++				$c->get(LocationService::class),
++				$c->get(LocationAclService::class),
++			);
++		});
+ 		$context->registerService(StockIssueFacade::class, static function ($c): StockIssueFacade {
+ 			return new StockIssueFacade(
+ 				$c->get(IDBConnection::class),
+--- /dev/null
++++ b/lib/Public/ProcurementReceiptReadFacade.php
+@@ -0,0 +1,95 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++declare(strict_types=1);
++
++namespace OCA\InventoryCheck\Public;
++
++use OCA\InventoryCheck\Db\MovementMapper;
++use OCA\InventoryCheck\Exception\NotFoundException;
++use OCA\InventoryCheck\Service\AccessControlService;
++use OCA\InventoryCheck\Service\LocationAclService;
++use OCA\InventoryCheck\Service\LocationService;
++use OCA\InventoryCheck\Service\MovementService;
++use OCA\InventoryCheck\Service\OrderSheetService;
++
++/** Server-only read seam for exact order-backed receipt evidence. */
++final class ProcurementReceiptReadFacade
++{
++	public const FACADE_VERSION = 1;
++
++	public function __construct(
++		private readonly AccessControlService $access,
++		private readonly OrderSheetService $orders,
++		private readonly MovementMapper $movements,
++		private readonly LocationService $locations,
++		private readonly LocationAclService $locationAcl,
++	) {
++	}
++
++	/**
++	 * Return one exact stock movement only when its immutable source is a receive
++	 * against this order sheet and the current actor can still access its location.
++	 *
++	 * @return array{orderSheetId:int,orderStatus:string,movementId:int,itemId:int,qty:int,locationId:int,lotCode:?string,createdAt:int,createdBy:string}
++	 */
++	public function readOrderBackedReceipt(string $actorUid, int $orderSheetId, int $movementId): array
++	{
++		if ($actorUid === '' || $this->access->currentUserId() !== $actorUid) {
++			throw new NotFoundException('unknown_movement');
++		}
++		$this->access->requireAppUser($actorUid);
++		$this->access->requireOffice($actorUid);
++		if ($orderSheetId < 1 || $movementId < 1) {
++			throw new NotFoundException('unknown_movement');
++		}
++
++		try {
++			$order = $this->orders->show($actorUid, $orderSheetId);
++			$movement = $this->movements->findById($movementId);
++		} catch (\Throwable) {
++			throw new NotFoundException('unknown_movement');
++		}
++		if ($movement->getRefType() !== MovementService::REF_TYPE_ORDER_RECEIVE
++			|| (int)$movement->getRefId() !== $orderSheetId
++			|| $movement->getKind() !== 'receive'
++			|| (int)$movement->getQtyDelta() <= 0) {
++			throw new NotFoundException('unknown_movement');
++		}
++
++		$itemId = (int)$movement->getItemId();
++		$hasOrderLine = false;
++		foreach ($order['lines'] as $line) {
++			if ((int)($line['itemId'] ?? 0) === $itemId) {
++				$hasOrderLine = true;
++				break;
++			}
++		}
++		if (!$hasOrderLine) {
++			throw new NotFoundException('unknown_movement');
++		}
++
++		$locationId = (int)$movement->getLocationId();
++		try {
++			$this->locations->get($actorUid, $locationId);
++			$this->locationAcl->assertVisibleLocation($actorUid, $locationId);
++		} catch (\Throwable) {
++			throw new NotFoundException('unknown_movement');
++		}
++
++		return [
++			'orderSheetId' => $orderSheetId,
++			'orderStatus' => (string)($order['sheet']['status'] ?? ''),
++			'movementId' => (int)$movement->getId(),
++			'itemId' => $itemId,
++			'qty' => (int)$movement->getQtyDelta(),
++			'locationId' => $locationId,
++			'lotCode' => $movement->getLotCode(),
++			'createdAt' => (int)$movement->getCreatedAt(),
++			'createdBy' => (string)$movement->getCreatedBy(),
++		];
++	}
++}
+--- a/lib/Service/MovementService.php
++++ b/lib/Service/MovementService.php
+@@ -130,6 +130,7 @@
+ 		?string $lotCode = null,
+ 		?int $expiresAt = null,
+ 		?string $locationCode = null,
++		bool $notifyLowStock = true,
+ 	): array {
+ 		$this->access->requireOffice($actorUid);
+ 		$this->assertLocationAccess($actorUid, $locationId);
+@@ -138,7 +139,7 @@
+ 		LocationScanPolicy::assertMatches($this->config, $this->locations, $locationId, $locationCode);
+ 		return $this->postSingle(
+ 			$actorUid, 'receive', $itemId, $locationId, $qty, $reason, $lotCode,
+-			true, null, $expiresAt, $sheetId,
++			$notifyLowStock, null, $expiresAt, $sheetId,
+ 		);
+ 	}
+ 

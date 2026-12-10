@@ -27,7 +27,7 @@ final class InventoryCheckAccess {
             return $user !== null
                 && $user->isEnabled()
                 && AppEnablement::forUser($this->apps, InventoryCheckNativeServices::APP, $user)
-                && $this->apps->getAppVersion(InventoryCheckNativeServices::APP) === InventoryCheckNativeServices::VERSION
+                && in_array($this->apps->getAppVersion(InventoryCheckNativeServices::APP), InventoryCheckNativeServices::QUALIFIED_VERSIONS, true)
                 && $this->native->accessControl()->canUseApp($uid);
         } catch (\Throwable) {
             return false;
@@ -49,6 +49,20 @@ final class InventoryCheckAccess {
         $this->assertAppAccess($uid);
         try {
             if (!$this->native->accessControl()->isOffice($uid)) {
+                throw new ToolFailure(ToolFailure::FORBIDDEN);
+            }
+        } catch (ToolFailure $failure) {
+            throw $failure;
+        } catch (\Throwable) {
+            throw new ToolFailure(ToolFailure::FORBIDDEN);
+        }
+    }
+
+    /** Office-only serialized asset access; pending native migration stays unavailable. */
+    public function assertAssetAccess(string $uid): void {
+        $this->assertOfficeAccess($uid);
+        try {
+            if (!$this->native->assets()->supportsAssets()) {
                 throw new ToolFailure(ToolFailure::FORBIDDEN);
             }
         } catch (ToolFailure $failure) {

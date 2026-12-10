@@ -28,6 +28,19 @@ final class BudgetCheckDebtAccess {
         return $this->native->debts();
     }
 
+    /** @return array{canManage:bool,id:int} */
+    public function readWorkspace(int $id, string $uid): array {
+        $workspace = $this->access->workspace($id, $uid);
+        $canManage = $workspace['role'] === 'manager';
+        if (!$canManage) {
+            $native = $this->nativeDebts();
+            if (!method_exists($native, 'supportsParticipantReads') || $native->supportsParticipantReads() !== true) {
+                throw new ToolFailure(ToolFailure::FORBIDDEN);
+            }
+        }
+        return ['id' => $id, 'canManage' => $canManage];
+    }
+
     /** @return array{id:int,name:string,key:string,currencyCode:string,currencyDecimals:int} */
     public function workspace(int $id, string $uid, bool $write = false): array {
         $workspace = $this->access->managerWorkspace($id, $uid);

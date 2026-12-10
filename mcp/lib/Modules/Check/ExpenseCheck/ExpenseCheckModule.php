@@ -24,11 +24,14 @@ use OCA\Mcp\Modules\Check\ExpenseCheck\Presentation\ExpenseCheckResult;
 use Psr\Log\LoggerInterface;
 
 final class ExpenseCheckModule implements ToolModule, RestrictedModule, PreviewsWrites, RendersPlans {
+    private const PROJECT_TOTALS_TOOL = 'expensecheck_read_project_expense_totals';
+
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
         private ExpenseCheckAccess $access,
         private ?LoggerInterface $logger = null,
+        private ?Closure $projectTotalsStatus = null,
     ) {
         $expected = array_keys(ExpenseCheckToolCatalog::definitions());
         if (array_diff($expected, array_keys($factories)) !== [] || array_diff(array_keys($factories), $expected) !== []) {
@@ -42,7 +45,18 @@ final class ExpenseCheckModule implements ToolModule, RestrictedModule, Previews
     }
 
     public function definitions(): array {
-        return array_values(ExpenseCheckToolCatalog::definitions());
+        $definitions = ExpenseCheckToolCatalog::definitions();
+        if (!$this->projectTotalsAvailable()) {
+            unset($definitions[self::PROJECT_TOTALS_TOOL]);
+        }
+        return array_values($definitions);
+    }
+
+    public function diagnosticNativeState(string $name): string {
+        if ($name === self::PROJECT_TOTALS_TOOL && $this->projectTotalsStatus !== null) {
+            return ($this->projectTotalsStatus)();
+        }
+        return 'native_extension_required';
     }
 
     public function permits(string $userId): bool {
@@ -82,7 +96,7 @@ final class ExpenseCheckModule implements ToolModule, RestrictedModule, Previews
     }
 
     private function resolve(string $name): Tool {
-        if (!isset($this->factories[$name])) {
+        if (!isset($this->factories[$name]) || ($name === self::PROJECT_TOTALS_TOOL && !$this->projectTotalsAvailable())) {
             throw new UnknownToolException();
         }
         $tool = ($this->factories[$name])();
@@ -93,5 +107,9 @@ final class ExpenseCheckModule implements ToolModule, RestrictedModule, Previews
             throw new \LogicException('Writes must implement WriteTool.');
         }
         return $tool;
+    }
+
+    private function projectTotalsAvailable(): bool {
+        return $this->projectTotalsStatus !== null && ($this->projectTotalsStatus)() === 'available';
     }
 }

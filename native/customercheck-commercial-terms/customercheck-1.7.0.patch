@@ -1,0 +1,676 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -73,6 +73,8 @@
+ 		['name' => 'identity_health_api#summary', 'url' => '/api/v1/admin/identity-health', 'verb' => 'GET'],
+ 		['name' => 'company_api#export', 'url' => '/api/v1/companies/{id}/export', 'verb' => 'POST', 'requirements' => ['id' => '\d+']],
+ 		['name' => 'company_api#timeline', 'url' => '/api/v1/companies/{id}/timeline', 'verb' => 'GET', 'requirements' => ['id' => '\d+']],
++		['name' => 'commercial_terms_api#show', 'url' => '/api/v1/companies/{companyId}/commercial-terms', 'verb' => 'GET', 'requirements' => ['companyId' => '\d+']],
++		['name' => 'commercial_terms_api#append', 'url' => '/api/v1/companies/{companyId}/commercial-terms', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+']],
+ 
+ 		// ── Command Center M5 (CUC-PLAN-CC §10.2) ────────────────────────
+ 		['name' => 'command_api#command', 'url' => '/api/v1/companies/{id}/command', 'verb' => 'GET', 'requirements' => ['id' => '\d+']],
+--- a/js/pages/company-detail.js
++++ b/js/pages/company-detail.js
+@@ -4126,4 +4126,100 @@
+     }
+   })();
+ 
++  (function () {
++    const box = document.querySelector('[data-crm-commercial-terms]');
++    if (!box || !Api) return;
++    const id = parseInt(box.getAttribute('data-company-id') || '0', 10);
++    const current = box.querySelector('[data-commercial-terms-current]');
++    const form = box.querySelector('[data-commercial-terms-form]');
++    const message = box.querySelector('[data-commercial-terms-message]');
++    const path = '/companies/' + id + '/commercial-terms';
++    let revision = 0;
++
++    function show(snapshot) {
++      revision = Number(snapshot.revision || 0);
++      const item = snapshot.current;
++      if (!item) {
++        current.textContent = t('No commercial terms have been recorded.');
++        return;
++      }
++      const amount = item.amountCents == null ? '' : ' · ' + (Number(item.amountCents) / 100).toFixed(2) + ' EUR';
++      current.textContent = t('Revision %s: %s · %s%s · effective date %s (%s)', [
++        item.revision, item.priceStatus, item.billingCadence, amount,
++        item.effectiveDate || t('unknown'), item.effectiveDateStatus,
++      ]);
++      if (form) {
++        form.elements.priceStatus.value = item.priceStatus;
++        form.elements.amountEur.value = item.amountCents == null ? '' : (Number(item.amountCents) / 100).toFixed(2);
++        form.elements.billingCadence.value = item.billingCadence;
++        form.elements.effectiveDateStatus.value = item.effectiveDateStatus;
++        form.elements.effectiveDate.value = item.effectiveDate || '';
++        form.elements.billingResponsibleUid.value = item.billingResponsibleUid || '';
++        form.elements.priceStatus.dispatchEvent(new Event('change'));
++        form.elements.effectiveDateStatus.dispatchEvent(new Event('change'));
++      }
++    }
++
++    Api.get(path).then((response) => show(response.data || {})).catch((error) => {
++      current.textContent = (error.payload && error.payload.message) || error.message;
++    });
++    if (!form) return;
++    form.elements.priceStatus.addEventListener('change', () => {
++      const hasAmount = ['estimated', 'agreed'].includes(form.elements.priceStatus.value);
++      form.elements.amountEur.required = hasAmount;
++      form.elements.amountEur.disabled = !hasAmount;
++      if (!hasAmount) form.elements.amountEur.value = '';
++    });
++    form.elements.effectiveDateStatus.addEventListener('change', () => {
++      const hasDate = form.elements.effectiveDateStatus.value !== 'unknown';
++      form.elements.effectiveDate.required = hasDate;
++      form.elements.effectiveDate.disabled = !hasDate;
++      if (!hasDate) form.elements.effectiveDate.value = '';
++    });
++    form.addEventListener('submit', async (event) => {
++      event.preventDefault();
++      if (message) message.textContent = '';
++      const confirmed = C && C.confirmDialog
++        ? await C.confirmDialog({
++          title: t('Append commercial revision'),
++          message: t('This adds a permanent commercial terms revision. It does not create an invoice or record cash.'),
++          confirmLabel: t('Append revision'), cancelLabel: t('Cancel'), variant: 'warning',
++        })
++        : { confirmed: window.confirm(t('Append a permanent commercial terms revision?')) };
++      if (!confirmed || !confirmed.confirmed) return;
++      const amountText = form.elements.amountEur.value.trim().replace(',', '.');
++      const amountMatch = amountText === '' ? null : amountText.match(/^(\d+)(?:\.(\d{1,2}))?$/);
++      const amountCents = amountMatch
++        ? Number(amountMatch[1]) * 100 + Number((amountMatch[2] || '').padEnd(2, '0') || 0)
++        : null;
++      const needsAmount = ['estimated', 'agreed'].includes(form.elements.priceStatus.value);
++      if ((needsAmount && (!Number.isSafeInteger(amountCents) || amountCents <= 0))
++        || (!needsAmount && amountText !== '')) {
++        if (message) message.textContent = t('Enter a positive amount in euros with up to two decimal places, or clear the amount for this status.');
++        return;
++      }
++      const payload = {
++        expectedRevision: revision,
++        priceStatus: form.elements.priceStatus.value,
++        amountCents,
++        billingCadence: form.elements.billingCadence.value,
++        effectiveDateStatus: form.elements.effectiveDateStatus.value,
++        effectiveDate: form.elements.effectiveDate.value || null,
++        billingResponsibleUid: form.elements.billingResponsibleUid.value.trim() || null,
++      };
++      try {
++        const response = await Api.post(path, payload);
++        show(response.data || {});
++        if (message) message.textContent = t('Commercial terms revision appended.');
++      } catch (error) {
++        if (message) message.textContent = (error.payload && error.payload.message) || error.message;
++        if (error.status === 409) {
++          try { show((await Api.get(path)).data || {}); } catch (_ignored) { /* preserve conflict message */ }
++        }
++      }
++    });
++    form.elements.priceStatus.dispatchEvent(new Event('change'));
++    form.elements.effectiveDateStatus.dispatchEvent(new Event('change'));
++  })();
++
+ })();
+--- /dev/null
++++ b/lib/Controller/CommercialTermsApiController.php
+@@ -0,0 +1,73 @@
++<?php
++
++declare(strict_types=1);
++
++/**
++ * SPDX-FileCopyrightText: 2026 Alexander Mäule <info@software-by-design.de>
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++namespace OCA\CustomerCheck\Controller;
++
++use OCA\CustomerCheck\Service\AccessControlService;
++use OCA\CustomerCheck\Service\CommercialTermsService;
++use OCA\CustomerCheck\Service\CompanyService;
++use OCA\CustomerCheck\Service\WorkspaceAccessService;
++use OCA\CustomerCheck\Exception\ValidationException;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IRequest;
++
++/** Read and append company commercial intent independently of license records. */
++final class CommercialTermsApiController extends Controller
++{
++	use ApiControllerTrait;
++	use WorkspaceScopedTrait;
++
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private readonly AccessControlService $accessControl,
++		private readonly WorkspaceAccessService $workspaces,
++		private readonly CompanyService $companies,
++		private readonly CommercialTermsService $terms,
++	) {
++		parent::__construct($appName, $request);
++	}
++
++	#[NoAdminRequired]
++	public function show(int $companyId): JSONResponse
++	{
++		try {
++			$this->requireCompanyInResolvedWorkspace($companyId);
++			$before = $this->request->getParam('beforeRevision');
++			$beforeRevision = null;
++			if ($before !== null && $before !== '') {
++				$parsedBefore = filter_var((string)$before, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
++				if ($parsedBefore === false) {
++					throw new ValidationException('History cursor must be a positive revision number.');
++				}
++				$beforeRevision = $parsedBefore;
++			}
++			$limit = (int)$this->request->getParam('limit', 50);
++			return $this->ok($this->terms->readForCompany($companyId, $beforeRevision, $limit));
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function append(int $companyId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'write');
++			$result = $this->terms->appendForCompany($companyId, $ctx['workspaceId'], $ctx['uid'], $this->request->getParams());
++			return $this->ok($result);
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++}
+--- /dev/null
++++ b/lib/Migration/Version1023Date20261209120000.php
+@@ -0,0 +1,60 @@
++<?php
++
++declare(strict_types=1);
++
++/**
++ * SPDX-FileCopyrightText: 2026 Alexander Mäule <info@software-by-design.de>
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++namespace OCA\CustomerCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Append-only commercial terms series, kept separate from license agreements. */
++class Version1023Date20261209120000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		/** @var ISchemaWrapper $schema */
++		$schema = $schemaClosure();
++
++		if (!$schema->hasTable('crm_comterms')) {
++			$t = $schema->createTable('crm_comterms');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('company_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('created_by', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++			$t->setPrimaryKey(['id'], 'crm_ct_pk');
++			$t->addUniqueIndex(['company_id'], 'crm_ct_company_uniq');
++			$t->addForeignKeyConstraint($schema->getTable('crm_company'), ['company_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_ct_company_fk');
++		}
++
++		if (!$schema->hasTable('crm_comterm_rev')) {
++			$t = $schema->createTable('crm_comterm_rev');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('terms_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++			$t->addColumn('price_status', Types::STRING, ['notnull' => true, 'length' => 16]);
++			$t->addColumn('amount_cents', Types::BIGINT, ['notnull' => false]);
++			$t->addColumn('billing_cadence', Types::STRING, ['notnull' => true, 'length' => 16]);
++			$t->addColumn('effective_date', Types::DATE, ['notnull' => false]);
++			$t->addColumn('effective_date_status', Types::STRING, ['notnull' => true, 'length' => 16]);
++			$t->addColumn('billing_responsible_uid', Types::STRING, ['notnull' => false, 'length' => 64]);
++			$t->addColumn('actor_uid', Types::STRING, ['notnull' => true, 'length' => 64]);
++			$t->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++			$t->setPrimaryKey(['id'], 'crm_ctr_pk');
++			$t->addUniqueIndex(['terms_id', 'revision'], 'crm_ctr_rev_uniq');
++			$t->addIndex(['terms_id', 'id'], 'crm_ctr_terms');
++			$t->addForeignKeyConstraint($schema->getTable('crm_comterms'), ['terms_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_ctr_terms_fk');
++		}
++
++		return $schema;
++	}
++}
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -30,6 +30,8 @@
+ 		'crm_cl_tmpl_item',
+ 		'crm_commit',
+ 		'crm_company',
++		'crm_comterms',
++		'crm_comterm_rev',
+ 		'crm_cust_prm',
+ 		'crm_deal',
+ 		'crm_deal_cl_file',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -54,6 +54,8 @@
+ 		'crm_cl_tmpl_item',
+ 		'crm_commit',
+ 		'crm_company',
++		'crm_comterms',
++		'crm_comterm_rev',
+ 		'crm_cust_prm',
+ 		'crm_deal',
+ 		'crm_deal_cl_file',
+--- /dev/null
++++ b/lib/Service/CommercialTermsService.php
+@@ -0,0 +1,260 @@
++<?php
++
++declare(strict_types=1);
++
++/**
++ * SPDX-FileCopyrightText: 2026 Alexander Mäule <info@software-by-design.de>
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++namespace OCA\CustomerCheck\Service;
++
++use OCA\CustomerCheck\Exception\AccessDeniedException;
++use OCA\CustomerCheck\Exception\ConflictException;
++use OCA\CustomerCheck\Exception\ValidationException;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\IDBConnection;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IUserManager;
++
++/** Company-scoped, append-only commercial intent. It never writes invoices or cash. */
++final class CommercialTermsService
++{
++	private const PRICE_STATUSES = ['unknown', 'pending', 'estimated', 'agreed', 'free'];
++	private const CADENCES = ['unknown', 'monthly', 'annual', 'one_time'];
++	private const DATE_STATUSES = ['unknown', 'provisional', 'confirmed'];
++
++	public function __construct(
++		private readonly IDBConnection $db,
++		private readonly CompanyService $companies,
++		private readonly ITimeFactory $timeFactory,
++		private readonly IUserManager $users,
++		private readonly WorkspaceAccessService $workspaces,
++	) {
++	}
++
++	/** @return array{seriesId:?int, revision:int, current:?array, history:array{items:list<array>,hasMore:bool,nextBeforeRevision:?int}} */
++	public function readForCompany(int $companyId, ?int $beforeRevision = null, int $limit = 50): array
++	{
++		if ($companyId <= 0 || ($beforeRevision !== null && $beforeRevision < 1)) {
++			throw new ValidationException('Company ID and history cursor must be positive integers.');
++		}
++		$limit = max(1, min(100, $limit));
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id')->from('crm_comterms')->where($qb->expr()->eq('company_id', $qb->createNamedParameter($companyId)));
++		$seriesId = self::fetchScalar($qb);
++		if ($seriesId === false) {
++			return ['seriesId' => null, 'revision' => 0, 'current' => null, 'history' => ['items' => [], 'hasMore' => false, 'nextBeforeRevision' => null]];
++		}
++		$seriesId = (int)$seriesId;
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id', 'revision', 'price_status', 'amount_cents', 'billing_cadence', 'effective_date', 'effective_date_status', 'billing_responsible_uid', 'actor_uid', 'created_at')
++			->from('crm_comterm_rev')->where($qb->expr()->eq('terms_id', $qb->createNamedParameter($seriesId)))
++			->orderBy('revision', 'DESC')->setMaxResults(1);
++		$currentResult = $qb->executeQuery();
++		$currentRow = $currentResult->fetch();
++		$currentResult->closeCursor();
++		$current = $currentRow === false ? null : $this->shape($currentRow);
++
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id', 'revision', 'price_status', 'amount_cents', 'billing_cadence', 'effective_date', 'effective_date_status', 'billing_responsible_uid', 'actor_uid', 'created_at')
++			->from('crm_comterm_rev')->where($qb->expr()->eq('terms_id', $qb->createNamedParameter($seriesId)));
++		$qb->andWhere($qb->expr()->lte('revision', $qb->createNamedParameter($current['revision'] ?? 0, IQueryBuilder::PARAM_INT)));
++		if ($beforeRevision !== null) {
++			$qb->andWhere($qb->expr()->lt('revision', $qb->createNamedParameter($beforeRevision, IQueryBuilder::PARAM_INT)));
++		}
++		$qb->orderBy('revision', 'DESC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$items = [];
++		while (($row = $result->fetch()) !== false) {
++			$items[] = $this->shape($row);
++		}
++		$result->closeCursor();
++		$hasMore = count($items) > $limit;
++		if ($hasMore) {
++			array_pop($items);
++		}
++		$nextBeforeRevision = $hasMore && $items !== [] ? $items[count($items) - 1]['revision'] : null;
++
++		return ['seriesId' => $seriesId, 'revision' => $current === null ? 0 : $current['revision'], 'current' => $current, 'history' => ['items' => $items, 'hasMore' => $hasMore, 'nextBeforeRevision' => $nextBeforeRevision]];
++	}
++
++	/** Validate and return exactly the writable snapshot, without storing it. */
++	public function previewForCompany(int $companyId, array $input): array
++	{
++		$company = $this->companies->get($companyId);
++		if ($company->isArchived()) {
++			throw new ConflictException('Restore the company before changing its commercial terms.');
++		}
++		$values = $this->normalise($input);
++		$this->assertResponsible($values['billingResponsibleUid'], (int)($company->getWorkspaceId() ?? 0));
++		return $values + ['currencyCode' => 'EUR'];
++	}
++
++	/** @param array<string,mixed> $input
++	 * @return array{seriesId:int, revision:int, current:array, history:array{items:list<array>,hasMore:bool,nextBeforeRevision:?int}}
++	 */
++	public function appendForCompany(int $companyId, int $workspaceId, string $actorUid, array $input): array
++	{
++		if ($companyId <= 0 || trim($actorUid) === '') {
++			throw new ValidationException('A company and actor are required.');
++		}
++		$expected = $input['expectedRevision'] ?? null;
++		if (!is_int($expected) || $expected < 0) {
++			throw new ValidationException('Expected revision must be a non-negative integer.', 'VALIDATION_ERROR', ['expectedRevision' => 'Enter the revision you reviewed.']);
++		}
++		$values = $this->normalise($input);
++		$this->db->beginTransaction();
++		try {
++			// Serialize first creation and all later appends with company edits/merges.
++			$this->companies->lockRow($companyId);
++			$company = $this->companies->get($companyId);
++			if ((int)$company->getWorkspaceId() !== $workspaceId) {
++				throw new AccessDeniedException();
++			}
++			$this->workspaces->assertCapability($actorUid, $workspaceId, 'write', false);
++			if ($company->isArchived()) {
++				throw new ConflictException('Restore the company before changing its commercial terms.');
++			}
++			$this->assertResponsible($values['billingResponsibleUid'], $workspaceId);
++			$qb = $this->db->getQueryBuilder();
++			$qb->select('id')->from('crm_comterms')->where($qb->expr()->eq('company_id', $qb->createNamedParameter($companyId)));
++			$seriesId = self::fetchScalar($qb);
++			if ($seriesId === false) {
++				if ($expected !== 0) {
++					throw new ConflictException('Commercial terms changed. Reload before saving.');
++				}
++				$qb = $this->db->getQueryBuilder();
++				$qb->insert('crm_comterms')->values([
++					'company_id' => $qb->createNamedParameter($companyId),
++					'created_by' => $qb->createNamedParameter($actorUid),
++					'created_at' => $qb->createNamedParameter($this->now()),
++				]);
++				$qb->executeStatement();
++				$seriesId = (int)$this->db->lastInsertId('crm_comterms');
++			} else {
++				$seriesId = (int)$seriesId;
++			}
++			$qb = $this->db->getQueryBuilder();
++			$qb->select('revision')->from('crm_comterm_rev')->where($qb->expr()->eq('terms_id', $qb->createNamedParameter($seriesId)))
++				->orderBy('revision', 'DESC')->setMaxResults(1);
++			$latest = self::fetchScalar($qb);
++			$currentRevision = $latest === false ? 0 : (int)$latest;
++			if ($expected !== $currentRevision) {
++				throw new ConflictException('Commercial terms changed. Reload before saving.');
++			}
++			$revision = $currentRevision + 1;
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('crm_comterm_rev')->values([
++				'terms_id' => $qb->createNamedParameter($seriesId),
++				'revision' => $qb->createNamedParameter($revision),
++				'price_status' => $qb->createNamedParameter($values['priceStatus']),
++				'amount_cents' => $qb->createNamedParameter($values['amountCents'], $values['amountCents'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT),
++				'billing_cadence' => $qb->createNamedParameter($values['billingCadence']),
++				'effective_date' => $qb->createNamedParameter($values['effectiveDate'], $values['effectiveDate'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++				'effective_date_status' => $qb->createNamedParameter($values['effectiveDateStatus']),
++				'billing_responsible_uid' => $qb->createNamedParameter($values['billingResponsibleUid'], $values['billingResponsibleUid'] === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
++				'actor_uid' => $qb->createNamedParameter($actorUid),
++				'created_at' => $qb->createNamedParameter($this->now()),
++			]);
++			$qb->executeStatement();
++			$snapshot = $this->readForCompany($companyId);
++			$this->db->commit();
++		} catch (\Throwable $e) {
++			$this->db->rollBack();
++			throw $e;
++		}
++
++		return $snapshot;
++	}
++
++	private function normalise(array $input): array
++	{
++		$price = $input['priceStatus'] ?? null;
++		$cadence = $input['billingCadence'] ?? null;
++		$dateStatus = $input['effectiveDateStatus'] ?? null;
++		if (!is_string($price) || !in_array($price, self::PRICE_STATUSES, true)
++			|| !is_string($cadence) || !in_array($cadence, self::CADENCES, true)
++			|| !is_string($dateStatus) || !in_array($dateStatus, self::DATE_STATUSES, true)) {
++			throw new ValidationException('Commercial terms contain an unsupported value.');
++		}
++		$amount = $input['amountCents'] ?? null;
++		if ($price === 'estimated' || $price === 'agreed') {
++			if (!is_int($amount) || $amount <= 0 || $amount > 9007199254740991) {
++				throw new ValidationException('Estimated and agreed prices require a positive integer amount in euro cents.', 'VALIDATION_ERROR', ['amountCents' => 'Enter a positive amount in cents.']);
++			}
++		} elseif ($amount !== null) {
++			throw new ValidationException('Unknown, pending, and free prices must not contain an amount.', 'VALIDATION_ERROR', ['amountCents' => 'Leave this field empty for this price status.']);
++		}
++		$date = $input['effectiveDate'] ?? null;
++		if ($dateStatus === 'unknown') {
++			if ($date !== null && $date !== '') {
++				throw new ValidationException('An unknown effective date must be empty.', 'VALIDATION_ERROR', ['effectiveDate' => 'Clear the date or select a known date state.']);
++			}
++			$date = null;
++		} else {
++			if (!is_string($date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)) {
++				throw new ValidationException('A provisional or confirmed effective date is required.', 'VALIDATION_ERROR', ['effectiveDate' => 'Enter a date in YYYY-MM-DD format.']);
++			}
++			$d = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
++			if ($d === false || $d->format('Y-m-d') !== $date) {
++				throw new ValidationException('The effective date is invalid.', 'VALIDATION_ERROR', ['effectiveDate' => 'Enter a valid calendar date.']);
++			}
++		}
++		$responsible = $input['billingResponsibleUid'] ?? null;
++		if ($responsible !== null) {
++			if (!is_string($responsible) || trim($responsible) === '' || strlen(trim($responsible)) > 64) {
++				throw new ValidationException('Billing responsible must be a user ID or empty.', 'VALIDATION_ERROR', ['billingResponsibleUid' => 'Choose a valid user ID or leave empty.']);
++			}
++			$responsible = trim($responsible);
++		}
++		return ['priceStatus' => $price, 'amountCents' => $amount, 'billingCadence' => $cadence, 'effectiveDate' => $date, 'effectiveDateStatus' => $dateStatus, 'billingResponsibleUid' => $responsible];
++	}
++
++	private function assertResponsible(?string $uid, int $workspaceId): void
++	{
++		if ($uid === null) {
++			return;
++		}
++		$user = $this->users->get($uid);
++		if ($user === null || !$user->isEnabled() || $workspaceId <= 0) {
++			throw new ValidationException('Billing responsible must be an enabled user in this workspace.', 'VALIDATION_ERROR', ['billingResponsibleUid' => 'Choose an enabled member of this workspace or leave empty.']);
++		}
++		try {
++			$this->workspaces->resolveForUser($uid, $workspaceId, false);
++		} catch (\Throwable) {
++			throw new ValidationException('Billing responsible must be authorized in this workspace.', 'VALIDATION_ERROR', ['billingResponsibleUid' => 'Choose an enabled member of this workspace or leave empty.']);
++		}
++	}
++
++	private function shape(array $row): array
++	{
++		return [
++			'id' => (int)$row['id'], 'revision' => (int)$row['revision'],
++			'priceStatus' => (string)$row['price_status'],
++			'amountCents' => $row['amount_cents'] === null ? null : (int)$row['amount_cents'],
++			'currencyCode' => 'EUR', 'billingCadence' => (string)$row['billing_cadence'],
++			'effectiveDate' => $row['effective_date'] === null ? null : (string)$row['effective_date'],
++			'effectiveDateStatus' => (string)$row['effective_date_status'],
++			'billingResponsibleUid' => $row['billing_responsible_uid'] === null ? null : (string)$row['billing_responsible_uid'],
++			'actorUid' => (string)$row['actor_uid'], 'createdAt' => (string)$row['created_at'],
++		];
++	}
++
++	private static function fetchScalar(IQueryBuilder $qb): mixed
++	{
++		$cursor = $qb->executeQuery();
++		try {
++			return $cursor->fetchOne();
++		} finally {
++			$cursor->closeCursor();
++		}
++	}
++
++	private function now(): string
++	{
++		return $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++	}
++}
+--- a/templates/company-detail.php
++++ b/templates/company-detail.php
+@@ -697,6 +697,57 @@
+ 		</div>
+ 	</section>
+ 
++<section class="crm-card" id="crm-commercial-terms" aria-labelledby="crm-commercial-terms-title">
++	<header class="crm-card__header">
++		<div class="crm-card__header-text">
++			<h2 id="crm-commercial-terms-title" class="crm-card__title"><?php p($l->t('Commercial terms')); ?></h2>
++			<p class="crm-card__lead"><?php p($l->t('Record price intent and billing cadence separately from licenses and cash.')); ?></p>
++		</div>
++	</header>
++	<div class="crm-card__body" data-crm-commercial-terms data-company-id="<?php p((int)$company->getId()); ?>">
++		<p data-commercial-terms-current class="crm-muted" role="status"><?php p($l->t('Loading commercial terms…')); ?></p>
++		<?php if (!empty($_['canWrite'])): ?>
++		<form data-commercial-terms-form class="crm-form-grid">
++			<label><?php p($l->t('Price status')); ?>
++				<select name="priceStatus" required>
++					<option value="unknown"><?php p($l->t('Unknown')); ?></option>
++					<option value="pending"><?php p($l->t('Pending')); ?></option>
++					<option value="estimated"><?php p($l->t('Estimated')); ?></option>
++					<option value="agreed"><?php p($l->t('Agreed')); ?></option>
++					<option value="free"><?php p($l->t('Free')); ?></option>
++				</select>
++			</label>
++			<label><?php p($l->t('Amount (EUR)')); ?>
++				<input name="amountEur" inputmode="decimal" type="text" autocomplete="off" />
++			</label>
++			<label><?php p($l->t('Billing cadence')); ?>
++				<select name="billingCadence" required>
++					<option value="unknown"><?php p($l->t('Unknown')); ?></option>
++					<option value="monthly"><?php p($l->t('Monthly')); ?></option>
++					<option value="annual"><?php p($l->t('Annual')); ?></option>
++					<option value="one_time"><?php p($l->t('One-time')); ?></option>
++				</select>
++			</label>
++			<label><?php p($l->t('Effective date status')); ?>
++				<select name="effectiveDateStatus" required>
++					<option value="unknown"><?php p($l->t('Unknown')); ?></option>
++					<option value="provisional"><?php p($l->t('Provisional')); ?></option>
++					<option value="confirmed"><?php p($l->t('Confirmed')); ?></option>
++				</select>
++			</label>
++			<label><?php p($l->t('Billing effective date')); ?>
++				<input name="effectiveDate" type="date" />
++			</label>
++			<label><?php p($l->t('Billing responsible user ID')); ?>
++				<input name="billingResponsibleUid" type="text" maxlength="64" autocomplete="off" />
++			</label>
++			<div><button type="submit" class="crm-btn crm-btn--primary"><?php p($l->t('Append commercial revision')); ?></button></div>
++			<p data-commercial-terms-message class="crm-muted" role="status" aria-live="polite"></p>
++		</form>
++		<?php endif; ?>
++	</div>
++</section>
++
+ <section class="crm-card" id="crm-contracts" aria-labelledby="crm-contracts-title">
+ 		<header class="crm-card__header">
+ 			<div class="crm-card__header-text">
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -341,7 +341,7 @@
+ - MySQL/MariaDB eller PostgreSQL
+ 	]]></description>
+ 
+-		<version>1.7.0</version>
++		<version>1.7.0.1</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>CustomerCheck</namespace>
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,6 +1,31 @@
+ OC.L10N.register(
+ 	"customercheck",
+ 	{
++		"Commercial terms" : "Condiciones comerciales",
++		"Record price intent and billing cadence separately from licenses and cash." : "Registra el precio y la periodicidad acordados.",
++		"Loading commercial terms…" : "Cargando condiciones comerciales…",
++		"No commercial terms have been recorded." : "Esta empresa todavía no tiene condiciones comerciales registradas.",
++		"Price status" : "Estado del precio",
++		"unknown" : "desconocida",
++		"Pending" : "Pendiente",
++		"Estimated" : "Estimado",
++		"Agreed" : "Acordado",
++		"Free" : "Gratuito",
++		"Billing cadence" : "Periodicidad de facturación",
++		"Monthly" : "Mensual",
++		"Annual" : "Anual",
++		"Effective date status" : "Estado de la fecha de inicio",
++		"Provisional" : "Provisional",
++		"Confirmed" : "Confirmada",
++		"Billing effective date" : "Fecha de inicio de facturación",
++		"Billing responsible user ID" : "ID de la persona responsable de facturar",
++		"Append commercial revision" : "Añadir revisión comercial",
++		"Append a permanent commercial terms revision?" : "¿Añadir esta revisión al historial comercial?",
++		"This adds a permanent commercial terms revision. It does not create an invoice or record cash." : "Esta acción añade una revisión al historial de condiciones comerciales.",
++		"Append revision" : "Añadir revisión",
++		"Revision %s: %s · %s%s · effective date %s (%s)" : "Revisión %s: %s · %s%s · inicio %s (%s)",
++		"Commercial terms revision appended." : "Revisión comercial añadida.",
++		"Enter a positive amount in euros with up to two decimal places, or clear the amount for this status." : "Introduce un importe positivo en euros con hasta dos decimales. Si el estado no admite importe, déjalo en blanco.",
+ 		"%1$d of %2$d device slots in use." : "%1$d de %2$d espacios para dispositivos en uso.",
+ 		"%1$d of %2$d seats assigned" : "%1$d de %2$d plazas asignadas",
+ 		"%1$d renewals, %2$d overdue activities — open Today." : "Renovaciones %1$d, actividades vencidas %2$d: abre Hoy.",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,30 @@
+ {
+ 	"translations": {
++		"Commercial terms" : "Condiciones comerciales",
++		"Record price intent and billing cadence separately from licenses and cash." : "Registra el precio y la periodicidad acordados.",
++		"Loading commercial terms…" : "Cargando condiciones comerciales…",
++		"No commercial terms have been recorded." : "Esta empresa todavía no tiene condiciones comerciales registradas.",
++		"Price status" : "Estado del precio",
++		"unknown" : "desconocida",
++		"Pending" : "Pendiente",
++		"Estimated" : "Estimado",
++		"Agreed" : "Acordado",
++		"Free" : "Gratuito",
++		"Billing cadence" : "Periodicidad de facturación",
++		"Monthly" : "Mensual",
++		"Annual" : "Anual",
++		"Effective date status" : "Estado de la fecha de inicio",
++		"Provisional" : "Provisional",
++		"Confirmed" : "Confirmada",
++		"Billing effective date" : "Fecha de inicio de facturación",
++		"Billing responsible user ID" : "ID de la persona responsable de facturar",
++		"Append commercial revision" : "Añadir revisión comercial",
++		"Append a permanent commercial terms revision?" : "¿Añadir esta revisión al historial comercial?",
++		"This adds a permanent commercial terms revision. It does not create an invoice or record cash." : "Esta acción añade una revisión al historial de condiciones comerciales.",
++		"Append revision" : "Añadir revisión",
++		"Revision %s: %s · %s%s · effective date %s (%s)" : "Revisión %s: %s · %s%s · inicio %s (%s)",
++		"Commercial terms revision appended." : "Revisión comercial añadida.",
++		"Enter a positive amount in euros with up to two decimal places, or clear the amount for this status." : "Introduce un importe positivo en euros con hasta dos decimales. Si el estado no admite importe, déjalo en blanco.",
+ 		"%1$d of %2$d device slots in use.": "%1$d de %2$d espacios para dispositivos en uso.",
+ 		"%1$d of %2$d seats assigned": "%1$d de %2$d plazas asignadas",
+ 		"%1$d renewals, %2$d overdue activities — open Today.": "Renovaciones %1$d, actividades vencidas %2$d: abre Hoy.",

@@ -191,11 +191,26 @@ try {
     $ledger = readTool($client, 'budgetcheck_list_transactions', $workspace + ['from' => $date, 'to' => $date]);
     check($ledger['total'] === 0, 'Debt operations posted a transaction to the BudgetCheck ledger');
 
-    $reader = setupClient($viewer, ['budgetcheck_read_internal_debt']);
-    check(!$reader->tool('budgetcheck_read_internal_debt', $args)->ok(), 'A viewer could read a manager-only debt through MCP');
-    $denied = nativeDebt(LoginFactory::basic($viewer), 'GET', $debtPath);
-    check(!in_array($denied['status'], [200, 201], true), 'Native debt API exposed a manager-only debt');
-    echo "MCP/native debt round trips, settlements, reversal, cancellation, replays, manager ACL and empty ledger verified\n";
+    $reader = setupClient($viewer, [
+        'budgetcheck_read_internal_debt', 'budgetcheck_list_internal_debts', 'budgetcheck_record_internal_settlement',
+    ]);
+    $viewerPassword = LoginFactory::basic($viewer);
+    $participant = readTool($reader, 'budgetcheck_read_internal_debt', $args);
+    check($participant['debt']['id'] === $debtId && $participant['debt']['allowedActions'] === ['read'], 'Participant reads must not expose management actions');
+    check(readTool($reader, 'budgetcheck_read_internal_debt', $args)['debt']['url'] !== '', 'Missing native debt page link');
+    check(responseData(nativeDebt($viewerPassword, 'GET', $debtPath), 200)['debt'] === $participant['debt'], 'The native and MCP read views differ');
+    check(!$reader->tool('budgetcheck_record_internal_settlement', $args + ['amountMinor' => 1, 'paidOn' => $date])->ok(), 'A participant could write through MCP');
+    check(nativeDebt($viewerPassword, 'POST', $debtPath . '/settlements', ['amountMinor' => 1, 'paidOn' => $date])['status'] === 403, 'A participant could write through native HTTP');
+    $other = 'non-party-' . $tag;
+    check(Server::get(IUserManager::class)->createUser($other, bin2hex(random_bytes(24))) !== false, 'Could not create fixture non-participant');
+    writeTool($client, 'budgetcheck_add_workspace_member', $workspace + ['userId' => $other, 'role' => 'viewer']);
+    $otherReader = setupClient($other, ['budgetcheck_read_internal_debt', 'budgetcheck_list_internal_debts']);
+    check(readTool($otherReader, 'budgetcheck_list_internal_debts', $workspace)['debts'] === [], 'Workspace listing leaked debts to an unrelated member');
+    check(!$otherReader->tool('budgetcheck_read_internal_debt', $args)->ok(), 'An unrelated member read a debt through MCP');
+    $otherCredential = LoginFactory::basic($other);
+    check(responseData(nativeDebt($otherCredential, 'GET', 'api/internal-debts?workspaceId=' . $workspaceId), 200)['items'] === [], 'Native listing leaked debts to an unrelated viewer');
+    check(nativeDebt($otherCredential, 'GET', $debtPath)['status'] === 403, 'Native debt API exposed a debt to an unrelated viewer');
+    echo "MCP/native debt round trips, settlements, reversal, cancellation, replays, participant ACL and empty ledger verified\n";
     $nativeWorkspace = Server::get(WorkspaceService::class)->getForUser($workspaceId, $manager);
     $workspaceKey = hash('sha256', json_encode([$workspaceId, $nativeWorkspace['createdBy'], $nativeWorkspace['createdAt']], JSON_THROW_ON_ERROR));
     $epoch = time();

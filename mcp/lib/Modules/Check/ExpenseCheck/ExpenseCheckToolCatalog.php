@@ -13,11 +13,12 @@ use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\CreateOwnExpenseDraft;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\FileOwnInboxReceipt;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ListOwnExpenses;
 use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ListOwnReceiptItems;
+use OCA\Mcp\Modules\Check\ExpenseCheck\Tools\ReadProjectExpenseTotals;
 
 final class ExpenseCheckToolCatalog {
     /** @return list<class-string<Tool>> */
     public static function classes(): array {
-        return [ListOwnExpenses::class, ListOwnReceiptItems::class, CreateOwnExpenseDraft::class, FileOwnInboxReceipt::class];
+        return [ListOwnExpenses::class, ListOwnReceiptItems::class, CreateOwnExpenseDraft::class, FileOwnInboxReceipt::class, ReadProjectExpenseTotals::class];
     }
 
     /** @return array<string, array<string, mixed>> */

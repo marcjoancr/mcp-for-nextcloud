@@ -2,6 +2,14 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.20.0
+
+- Manage BudgetCheck closing, reconciliation, cash commitments, annual plans, procurement receipts, economic documents and imports from CSV and JSON.
+- Link a settled ExpenseCheck reimbursement to an existing BudgetCheck expense. Retain the same association on replay and prevent duplicate ledger movements or reuse of the linked claim or transaction.
+- Review booked project margin using BudgetCheck costs and ProjectCheck team time. Trace billable entries and billed amounts through the native project tools.
+- Manage CustomerCheck commercial dossiers, proposals and acceptance evidence. Connect accepted proposals to projects, and ContractCheck agreements to economic documents.
+- Manage InventoryCheck cycle counts, tracked stock, asset loans and attachment references. Connect specialist maintenance, expense and defect records using native permissions.
+
 ## 2.19.0
 
 - Move BudgetCheck internal debts and settlement history to the native companion. Qualify explicit payment and expense-compensation records and a verified legacy import.

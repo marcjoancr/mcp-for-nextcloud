@@ -1,0 +1,2016 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.3</version>
++	<version>1.6.1.4</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -87,6 +87,13 @@
+ 		['name' => 'treasury_api#confirmEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/confirm', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
+ 		['name' => 'treasury_api#readEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/{eventId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'eventId' => '\\d+']],
+ 
++		// Manager-reviewed bank statement imports and native cash-event matches.
++		['name' => 'statement_api#listImports', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts/{accountId}/statements', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'accountId' => '\\d+']],
++		['name' => 'statement_api#previewImport', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts/{accountId}/statements/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'accountId' => '\\d+']],
++		['name' => 'statement_api#confirmImport', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts/{accountId}/statements', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'accountId' => '\\d+']],
++		['name' => 'statement_api#readRows', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/{importId}/rows', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'importId' => '\\d+']],
++		['name' => 'statement_api#reconcile', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/{importId}/reconcile', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'importId' => '\\d+']],
++
+ 		// Transactions
+ 		['name' => 'api#listTransactions',   'url' => '/api/transactions',                 'verb' => 'GET'],
+ 		['name' => 'api#createTransaction',  'url' => '/api/transactions',                 'verb' => 'POST'],
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -31,6 +31,8 @@
+ use OCA\BudgetCheck\Service\ImportPreferencesService;
+ use OCA\BudgetCheck\Service\InternalDebtService;
+ use OCA\BudgetCheck\Service\TreasuryService;
++use OCA\BudgetCheck\Service\StatementCsvParser;
++use OCA\BudgetCheck\Service\StatementImportService;
+ use OCA\BudgetCheck\Service\ExpenseSplitService;
+ use OCA\BudgetCheck\Service\SummaryViewPreferencesService;
+ use OCA\BudgetCheck\Service\LocaleFormatService;
+@@ -205,6 +207,18 @@
+ 			);
+ 		});
+ 
++		$context->registerService(StatementCsvParser::class, static fn () => new StatementCsvParser());
++		$context->registerService(StatementImportService::class, static function ($c): StatementImportService {
++			return new StatementImportService(
++				$c->query(\OCP\IDBConnection::class),
++				$c->query(AccessControlService::class),
++				$c->query(AuditLogService::class),
++				$c->query(TreasuryService::class),
++				$c->query(StatementCsvParser::class),
++				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
++			);
++		});
++
+ 		$context->registerService(TreasuryService::class, function ($c): TreasuryService {
+ 			return new TreasuryService(
+ 				$c->query(\OCP\IDBConnection::class),
+@@ -213,6 +227,11 @@
+ 				$c->query(MoneyService::class),
+ 				$c->query(AuditLogService::class),
+ 				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
++				static function (int $workspaceId, string $uid, int $accountId) use ($c): array {
++					$service = $c->query(StatementImportService::class);
++					return $service->supportsStatementReconciliation()
++						? $service->reconciliationStatusForAccount($workspaceId, $uid, $accountId) : ['status' => 'absent'];
++				},
+ 			);
+ 		});
+ 
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -699,6 +699,9 @@
+ 			Util::addScript(Application::APP_ID, 'expense-splits');
+ 		}
+ 		Util::addScript(Application::APP_ID, $pageScript);
++		if ($pageScript === 'treasury') {
++			Util::addScript(Application::APP_ID, 'treasury-statements');
++		}
+ 	}
+ 
+ 	/**
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -34,6 +34,8 @@
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_transactions',
++		'bc_statement_imports',
++		'bc_statement_rows',
+ 		'bc_treasury_accounts',
+ 		'bc_treasury_events',
+ 		'bc_tx_attachments',
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -27,6 +27,8 @@
+ {
+ 	/** Child tables deleted by workspace_id (attachments handled separately). */
+ 	public const CHILD_TABLES = [
++		'bc_statement_rows',
++		'bc_statement_imports',
+ 		'bc_treasury_events',
+ 		'bc_treasury_accounts',
+ 		'bc_tx_split_allocs',
+--- a/lib/Service/TreasuryService.php
++++ b/lib/Service/TreasuryService.php
+@@ -28,6 +28,7 @@
+         private readonly MoneyService $money,
+         private readonly AuditLogService $audit,
+         private readonly ITimeFactory $timeFactory,
++        private readonly ?\Closure $statementStatus = null,
+     ) {}
+ 
+     public function supportsTreasury(): bool
+@@ -194,6 +195,20 @@
+         return ['items' => $items, 'nextAfterId' => $hasMore && $items !== [] ? (int)$items[count($items) - 1]['id'] : null];
+     }
+ 
++    /** Authorized account identity without balance, event or statement computation. */
++    public function readAccountIdentityForWorkspace(int $workspaceId, int $accountId, string $userId): array
++    {
++        $workspace = $this->readWorkspace($workspaceId, $userId);
++        $account = $this->loadAccount($workspaceId, $accountId);
++        if (!$this->canReadAccount($account, $workspace, $userId)) { throw new AccessDeniedException(); }
++        return $this->accountView($account) + ['workspaceTimezone' => (string)$workspace['timezone']];
++    }
++
++    public function assertStatementWritesAllowed(int $workspaceId, string $userId): void
++    {
++        $this->assertManager($workspaceId, $userId);
++    }
++
+     public function readAccountForWorkspace(int $workspaceId, int $accountId, string $userId): array
+     {
+         $workspace = $this->readWorkspace($workspaceId, $userId);
+@@ -206,7 +221,15 @@
+         $view['calculationAsOfDate'] = $asOfDate;
+         $view['calculationTimezone'] = (string)$workspace['timezone'];
+         $view['calculatedAt'] = $this->timeFactory->getDateTime('now', new \DateTimeZone('UTC'))->format(DATE_ATOM);
+-        $view['reconciliation'] = ['status' => 'absent', 'reconciledBalanceMinor' => null, 'differenceMinor' => null];
++        $statement = $this->statementStatus === null ? ['status' => 'absent']
++            : ($this->statementStatus)($workspaceId, $userId, $accountId);
++        $closing = $statement['statementBalanceMinor'] ?? null;
++        $balanceAtClosing = $statement['calculatedBalanceMinor'] ?? null;
++        $view['reconciliation'] = $statement + [
++            'reconciledBalanceMinor' => $statement['status'] === 'reconciled' ? $closing : null,
++            'differenceMinor' => $closing !== null && $balanceAtClosing !== null ? $closing - $balanceAtClosing : null,
++        ];
++        $view['reconciliationStatus'] = $statement['status'];
+         $view['movementHistory'] = $this->accountEventPage($workspaceId, $accountId, $userId, $account, $workspace, 0, 50);
+         return ['account' => $view];
+     }
+--- a/templates/treasury.php
++++ b/templates/treasury.php
+@@ -92,6 +92,7 @@
+ 		</form>
+ 	</section>
+ 	<?php endif; ?>
++	<?php include __DIR__ . '/treasury-statements.php'; ?>
+ </div>
+ <?php else: ?>
+ 	<section class="bc-card bc-empty"><h2><?php p($l->t('Select a workspace')); ?></h2></section>
+--- a/js/treasury.js
++++ b/js/treasury.js
+@@ -136,12 +136,16 @@
+ 			const format = (amount) => money(amount, account.currencyCode, account.currencyDecimals);
+ 			select('declared').textContent = `${format(account.openingBalanceMinor)} • ${civilDate(account.openingEffectiveDate)}`;
+ 			select('calculated').textContent = `${format(account.calculatedBalanceMinor)} • ${civilDate(account.calculationAsOfDate)}`;
+-			select('reconciled').textContent = account.reconciliation.reconciledBalanceMinor === null
+-				? t('No reconciled balance yet.') : format(account.reconciliation.reconciledBalanceMinor);
++			const reconciliation = account.reconciliation;
++			const statusText = reconciliation.status === 'partial' ? t('Reconciliation pending') : t('No reconciled balance yet.');
++			const difference = reconciliation.differenceMinor == null ? '' : ` • ${t('Difference')} ${format(reconciliation.differenceMinor)}`;
++			select('reconciled').textContent = reconciliation.reconciledBalanceMinor === null
++				? statusText + difference : `${format(reconciliation.reconciledBalanceMinor)} • ${civilDate(reconciliation.closingDate)}`;
+ 			await loadAccountEvents(id, token);
+ 			if (token !== requestNumber) return;
+ 			detail.hidden = false;
+ 			status(accountStatus, '');
++			root.dispatchEvent(new CustomEvent('budgetcheck:treasury-account-selected'));
+ 		} catch (error) {
+ 			if (token === requestNumber) {
+ 				status(accountStatus, error.message, true);
+@@ -287,5 +291,6 @@
+ 	select('events-more').addEventListener('click', () => loadAccountEvents(Number(picker.value), requestNumber, eventCursor)
+ 		.catch(error => status(accountStatus, error.message, true)));
+ 	picker.addEventListener('change', () => showAccount(Number(picker.value)));
++	root.addEventListener('budgetcheck:treasury-refresh', () => showAccount(Number(picker.value)));
+ 	loadAccounts();
+ })();
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -49,6 +49,45 @@
+ 		"Remove filter: {label}": "Quitar filtro: {label}",
+ 	"budgetcheck",
+ 	{
++	"Bank statements" : "Extractos bancarios",
++	"Select a cash account to review its statements." : "Selecciona una cuenta para consultar sus extractos.",
++	"Statement import" : "Importación de extracto",
++	"Load more statements" : "Cargar más extractos",
++	"Import statement CSV" : "Importar extracto CSV",
++	"Statement file" : "Archivo del extracto",
++	"Date column" : "Columna de fecha",
++	"Amount column" : "Columna de importe",
++	"Description column" : "Columna de descripción",
++	"Reference column" : "Columna de referencia",
++	"Date format" : "Formato de fecha",
++	"Field delimiter" : "Separador de campos",
++	"Tab" : "Tabulación",
++	"Decimal separator" : "Separador decimal",
++	"Digit grouping separator" : "Separador de miles",
++	"Space" : "Espacio",
++	"Statement closing date" : "Fecha de cierre del extracto",
++	"Use the selected statement date format." : "Usa el formato de fecha elegido para el extracto.",
++	"Statement closing balance" : "Saldo de cierre del extracto",
++	"Preview statement" : "Simular el extracto",
++	"Confirm statement import" : "Confirmar importación del extracto",
++	"Statement rows" : "Filas del extracto",
++	"First page" : "Primera página",
++	"Review reconciliation" : "Revisar conciliación",
++	"Confirm reconciliation" : "Confirmar conciliación",
++	"Select a statement" : "Selecciona un extracto",
++	"Review input" : "Requiere revisión",
++	"Known statement reference" : "Referencia de extracto conocida",
++	"One suggested match" : "Una coincidencia sugerida",
++	"Several possible matches" : "Varias coincidencias posibles",
++	"No match found" : "Sin coincidencia",
++	"Reconciled" : "Conciliadas",
++	"Cash event for row" : "Movimiento de tesorería para la fila",
++	"Pending rows" : "Filas pendientes",
++	"Choose a CSV file up to 5 MB." : "Selecciona un CSV de hasta 5 MB.",
++	"Select at least one match." : "Selecciona al menos una coincidencia.",
++	"Reconciliation saved." : "Conciliación guardada.",
++	"Reconciliation pending" : "Conciliación pendiente",
++	"Difference" : "Diferencia",
+ 	"Treasury" : "Tesorería",
+ 	"Cash accounts" : "Cuentas de tesorería",
+ 	"Review cash accounts and confirmed cash events." : "Consulta las cuentas de tesorería y sus movimientos confirmados.",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,44 @@
+ {
+ 	"translations": {
++	"Bank statements" : "Extractos bancarios",
++	"Select a cash account to review its statements." : "Selecciona una cuenta para consultar sus extractos.",
++	"Statement import" : "Importación de extracto",
++	"Load more statements" : "Cargar más extractos",
++	"Import statement CSV" : "Importar extracto CSV",
++	"Statement file" : "Archivo del extracto",
++	"Date column" : "Columna de fecha",
++	"Amount column" : "Columna de importe",
++	"Description column" : "Columna de descripción",
++	"Reference column" : "Columna de referencia",
++	"Date format" : "Formato de fecha",
++	"Field delimiter" : "Separador de campos",
++	"Tab" : "Tabulación",
++	"Decimal separator" : "Separador decimal",
++	"Digit grouping separator" : "Separador de miles",
++	"Space" : "Espacio",
++	"Statement closing date" : "Fecha de cierre del extracto",
++	"Use the selected statement date format." : "Usa el formato de fecha elegido para el extracto.",
++	"Statement closing balance" : "Saldo de cierre del extracto",
++	"Preview statement" : "Simular el extracto",
++	"Confirm statement import" : "Confirmar importación del extracto",
++	"Statement rows" : "Filas del extracto",
++	"First page" : "Primera página",
++	"Review reconciliation" : "Revisar conciliación",
++	"Confirm reconciliation" : "Confirmar conciliación",
++	"Select a statement" : "Selecciona un extracto",
++	"Review input" : "Requiere revisión",
++	"Known statement reference" : "Referencia de extracto conocida",
++	"One suggested match" : "Una coincidencia sugerida",
++	"Several possible matches" : "Varias coincidencias posibles",
++	"No match found" : "Sin coincidencia",
++	"Reconciled" : "Conciliadas",
++	"Cash event for row" : "Movimiento de tesorería para la fila",
++	"Pending rows" : "Filas pendientes",
++	"Choose a CSV file up to 5 MB." : "Selecciona un CSV de hasta 5 MB.",
++	"Select at least one match." : "Selecciona al menos una coincidencia.",
++	"Reconciliation saved." : "Conciliación guardada.",
++	"Reconciliation pending" : "Conciliación pendiente",
++	"Difference" : "Diferencia",
+ 	"Treasury" : "Tesorería",
+ 	"Cash accounts" : "Cuentas de tesorería",
+ 	"Review cash accounts and confirmed cash events." : "Consulta las cuentas de tesorería y sus movimientos confirmados.",
+--- /dev/null
++++ b/lib/Migration/Version1033Date20261209110000.php
+@@ -0,0 +1,82 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Durable, resumable statement rows linked to existing native cash events. */
++class Version1033Date20261209110000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		/** @var ISchemaWrapper $schema */
++		$schema = $schemaClosure();
++
++		if (!$schema->hasTable('bc_statement_imports')) {
++			$imports = $schema->createTable('bc_statement_imports');
++			$imports->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++			$imports->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++			$imports->addColumn('account_id', 'bigint', ['notnull' => true]);
++			$imports->addColumn('file_hash', 'string', ['length' => 64, 'notnull' => true]);
++			$imports->addColumn('mapping_hash', 'string', ['length' => 64, 'notnull' => true]);
++			$imports->addColumn('closing_hash', 'string', ['length' => 64, 'notnull' => true]);
++			$imports->addColumn('closing_date', 'date', ['notnull' => false]);
++			$imports->addColumn('closing_balance_minor', 'bigint', ['notnull' => false]);
++			$imports->addColumn('preview_hash', 'string', ['length' => 64, 'notnull' => true]);
++			$imports->addColumn('currency_code', 'string', ['length' => 3, 'notnull' => true]);
++			$imports->addColumn('currency_decimals', 'smallint', ['notnull' => true]);
++			$imports->addColumn('total_rows', 'integer', ['notnull' => true]);
++			$imports->addColumn('valid_rows', 'integer', ['notnull' => true]);
++			$imports->addColumn('invalid_rows', 'integer', ['notnull' => true]);
++			$imports->addColumn('created_by', 'string', ['length' => 64, 'notnull' => true]);
++			$imports->addColumn('created_at', 'datetime', ['notnull' => true]);
++			$imports->addColumn('updated_at', 'datetime', ['notnull' => true]);
++			$imports->setPrimaryKey(['id'], 'bc_st_imp_pk');
++			$imports->addUniqueIndex(['workspace_id', 'account_id', 'file_hash', 'mapping_hash', 'closing_hash'], 'bc_st_imp_identity_uq');
++			$imports->addIndex(['workspace_id', 'account_id', 'id'], 'bc_st_imp_account_idx');
++		}
++
++		if (!$schema->hasTable('bc_statement_rows')) {
++			$rows = $schema->createTable('bc_statement_rows');
++			$rows->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++			$rows->addColumn('import_id', 'bigint', ['notnull' => true]);
++			$rows->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++			$rows->addColumn('account_id', 'bigint', ['notnull' => true]);
++			$rows->addColumn('row_number', 'integer', ['notnull' => true]);
++			$rows->addColumn('booked_on', 'date', ['notnull' => false]);
++			$rows->addColumn('signed_amount_minor', 'bigint', ['notnull' => false]);
++			$rows->addColumn('description', 'string', ['length' => 500, 'notnull' => false]);
++			$rows->addColumn('source_transaction_ref', 'string', ['length' => 255, 'notnull' => false]);
++			$rows->addColumn('source_ref_hash', 'string', ['length' => 64, 'notnull' => false]);
++			$rows->addColumn('fingerprint', 'string', ['length' => 64, 'notnull' => false]);
++			$rows->addColumn('parse_errors', 'string', ['length' => 1000, 'notnull' => false]);
++			$rows->addColumn('duplicate_of_row', 'integer', ['notnull' => false]);
++			$rows->addColumn('row_hash', 'string', ['length' => 64, 'notnull' => true]);
++			$rows->addColumn('reconciled_event_id', 'bigint', ['notnull' => false]);
++			$rows->addColumn('reconciled_by', 'string', ['length' => 64, 'notnull' => false]);
++			$rows->addColumn('reconciled_at', 'datetime', ['notnull' => false]);
++			$rows->addColumn('preview_hash', 'string', ['length' => 64, 'notnull' => false]);
++			$rows->addColumn('created_at', 'datetime', ['notnull' => true]);
++			$rows->addColumn('updated_at', 'datetime', ['notnull' => true]);
++			$rows->setPrimaryKey(['id'], 'bc_st_row_pk');
++			$rows->addUniqueIndex(['import_id', 'row_number'], 'bc_st_row_no_uq');
++			$rows->addUniqueIndex(['import_id', 'source_ref_hash'], 'bc_st_ref_uq');
++			$rows->addUniqueIndex(['import_id', 'reconciled_event_id'], 'bc_st_event_uq');
++			$rows->addIndex(['workspace_id', 'account_id', 'source_ref_hash'], 'bc_st_ref_lookup_idx');
++			$rows->addIndex(['workspace_id', 'account_id', 'reconciled_event_id'], 'bc_st_event_lookup_idx');
++			$rows->addIndex(['workspace_id', 'account_id', 'booked_on'], 'bc_st_match_scan_idx');
++			$rows->addIndex(['import_id', 'duplicate_of_row'], 'bc_st_duplicate_idx');
++		}
++
++		return $schema;
++	}
++}
+--- /dev/null
++++ b/lib/Service/StatementCsvParser.php
+@@ -0,0 +1,293 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++/**
++ * Parses a bank statement using an explicit column and locale mapping.
++ *
++ * This parser never creates ledger or treasury events. It emits exact signed
++ * minor units plus stable row fingerprints for preview/reconciliation.
++ */
++final class StatementCsvParser
++{
++	public const MAX_BYTES = 5_000_000;
++	public const MAX_ROWS = 10_000;
++	public const MAX_AMOUNT_MINOR = 9_999_999_999_999;
++	private const FULL_DATE_FORMATS = ['Y-m-d', 'd/m/Y', 'm/d/Y', 'd.m.Y', 'Y/m/d', 'd-m-Y'];
++
++	/**
++	 * @param array{
++	 *   dateColumn:string,
++	 *   amountColumn:string,
++	 *   descriptionColumn:string,
++	 *   referenceColumn?:?string,
++	 *   dateFormat:string,
++	 *   decimalSeparator:string,
++	 *   groupSeparator?:string,
++	 *   delimiter?:string,
++	 *   enclosure?:string
++	 * } $mapping
++	 * @return array{headers:list<string>,rows:list<array<string,mixed>>,totalRows:int,validRows:int,invalidRows:int,duplicateReferences:int}
++	 */
++	public function parse(string $csv, array $mapping, int $currencyDecimals): array
++	{
++		if (strlen($csv) > self::MAX_BYTES) {
++			throw new \InvalidArgumentException('Statement CSV exceeds the maximum size.');
++		}
++		if ($csv === '' || !in_array($currencyDecimals, [0, 2, 3], true)) {
++			throw new \InvalidArgumentException('Statement CSV and currency precision are required.');
++		}
++		$delimiter = $mapping['delimiter'] ?? ',';
++		$enclosure = $mapping['enclosure'] ?? '"';
++		$decimalSeparator = $mapping['decimalSeparator'] ?? '';
++		$groupSeparator = $mapping['groupSeparator'] ?? '';
++		if (!is_string($delimiter) || !is_string($enclosure) || !is_string($decimalSeparator) || !is_string($groupSeparator)
++			|| strlen($delimiter) !== 1 || strlen($enclosure) !== 1 || $delimiter === $enclosure
++			|| !in_array($decimalSeparator, ['.', ','], true)
++			|| ($groupSeparator !== '' && (strlen($groupSeparator) !== 1 || $groupSeparator === $decimalSeparator
++				|| $groupSeparator === $delimiter || $groupSeparator === $enclosure))) {
++			throw new \InvalidArgumentException('CSV separators are invalid.');
++		}
++		foreach (['dateColumn', 'amountColumn', 'descriptionColumn', 'dateFormat'] as $required) {
++			if (!isset($mapping[$required]) || !is_string($mapping[$required]) || trim($mapping[$required]) === '') {
++				throw new \InvalidArgumentException('CSV column and date mappings are required.');
++			}
++		}
++		if (isset($mapping['referenceColumn']) && $mapping['referenceColumn'] !== null && !is_string($mapping['referenceColumn'])) {
++			throw new \InvalidArgumentException('The reference column mapping must be text or null.');
++		}
++		$allowedMappingKeys = ['dateColumn', 'amountColumn', 'descriptionColumn', 'referenceColumn', 'dateFormat', 'decimalSeparator', 'groupSeparator', 'delimiter', 'enclosure'];
++		if (array_diff(array_keys($mapping), $allowedMappingKeys) !== []) {
++			throw new \InvalidArgumentException('Statement column mapping contains unsupported fields.');
++		}
++
++		// A UTF-8 BOM is common in exported spreadsheets and does not change the
++		// actual first header name.
++		$csv = preg_replace('/^\xEF\xBB\xBF/', '', $csv) ?? $csv;
++		$stream = fopen('php://temp', 'r+');
++		if ($stream === false) {
++			throw new \RuntimeException('Unable to parse statement CSV.');
++		}
++		fwrite($stream, $csv);
++		rewind($stream);
++		$headerRow = fgetcsv($stream, 0, $delimiter, $enclosure, '');
++		if (!is_array($headerRow) || $headerRow === []) {
++			fclose($stream);
++			throw new \InvalidArgumentException('Statement CSV is missing its header row.');
++		}
++		$headers = array_map(static fn (mixed $v): string => trim((string)$v), $headerRow);
++		if (count(array_filter($headers, static fn (string $h): bool => $h !== '' && preg_match('//u', $h) === 1)) !== count($headers)
++			|| count(array_unique($headers)) !== count($headers)) {
++			fclose($stream);
++			throw new \InvalidArgumentException('Statement CSV headers must be non-empty and unique.');
++		}
++		$requiredColumns = [$mapping['dateColumn'], $mapping['amountColumn'], $mapping['descriptionColumn']];
++		$referenceColumn = $mapping['referenceColumn'] ?? null;
++		if ($referenceColumn !== null && $referenceColumn !== '') {
++			$requiredColumns[] = $referenceColumn;
++		}
++		if (count(array_unique($requiredColumns)) !== count($requiredColumns)) {
++			fclose($stream);
++			throw new \InvalidArgumentException('Each statement field must use a distinct CSV column.');
++		}
++		$indexes = [];
++		foreach ($requiredColumns as $column) {
++			$matches = array_keys($headers, $column, true);
++			if (count($matches) !== 1) {
++				fclose($stream);
++				throw new \InvalidArgumentException('A mapped CSV column is missing or ambiguous.');
++			}
++			$indexes[$column] = $matches[0];
++		}
++
++		$rows = [];
++		$seenReferences = [];
++		$totalRows = 0;
++		$validRows = 0;
++		$invalidRows = 0;
++		$duplicateReferences = 0;
++		while (($cells = fgetcsv($stream, 0, $delimiter, $enclosure, '')) !== false) {
++			if ($cells === [null] || $cells === []) {
++				continue;
++			}
++			$totalRows++;
++			if ($totalRows > self::MAX_ROWS) {
++				fclose($stream);
++				throw new \InvalidArgumentException('Statement CSV exceeds the maximum row count.');
++			}
++			$rowNumber = $totalRows + 1;
++			$errors = [];
++			if (count($cells) !== count($headers)) {
++				$errors[] = 'column_count';
++			}
++			foreach ($cells as $cell) {
++				if (!is_string($cell) || preg_match('//u', $cell) !== 1) {
++					$errors[] = 'invalid_utf8';
++					break;
++				}
++			}
++			$invalidUtf8 = in_array('invalid_utf8', $errors, true);
++			$rawDate = $this->cell($cells, $indexes[$mapping['dateColumn']] ?? -1);
++			$rawAmount = $this->cell($cells, $indexes[$mapping['amountColumn']] ?? -1);
++			$description = trim($this->cell($cells, $indexes[$mapping['descriptionColumn']] ?? -1));
++			$reference = $referenceColumn === null || $referenceColumn === ''
++				? null
++				: trim($this->cell($cells, $indexes[$referenceColumn] ?? -1));
++			$bookedOn = null;
++			$signedMinor = null;
++			if ($errors === []) {
++				try {
++					$bookedOn = $this->parseMappedDate($rawDate, $mapping['dateFormat']);
++				} catch (\InvalidArgumentException) {
++					$errors[] = 'invalid_date';
++				}
++				try {
++					$signedMinor = $this->parseSignedMinor($rawAmount, $decimalSeparator, $groupSeparator, $currencyDecimals);
++				} catch (\InvalidArgumentException) {
++					$errors[] = 'invalid_amount';
++				}
++				if ($description === '') {
++					$errors[] = 'missing_description';
++				} elseif (mb_strlen($description, 'UTF-8') > 500) {
++					$errors[] = 'description_too_long';
++				}
++				if ($reference !== null && mb_strlen($reference, 'UTF-8') > 255) {
++					$errors[] = 'reference_too_long';
++				}
++			}
++			if ($invalidUtf8) {
++				// Do not attempt to persist untrusted invalid byte sequences in
++				// text columns or JSON. The durable row records its error code.
++				$bookedOn = null;
++				$signedMinor = null;
++				$description = '';
++				$reference = null;
++			}
++			$duplicateOfRow = null;
++			if ($errors === [] && $reference !== null && $reference !== '') {
++				if (isset($seenReferences[$reference])) {
++					$duplicateOfRow = $seenReferences[$reference];
++					$duplicateReferences++;
++				} else {
++					$seenReferences[$reference] = $rowNumber;
++				}
++			}
++			if ($errors === []) {
++				$validRows++;
++			} else {
++				$invalidRows++;
++			}
++			$rows[] = [
++				'rowNumber' => $rowNumber,
++				'bookedOn' => $bookedOn,
++				'signedAmountMinor' => $signedMinor,
++				'description' => $description,
++				'sourceTransactionRef' => $reference === '' ? null : $reference,
++				'duplicateOfRow' => $duplicateOfRow,
++				'fingerprint' => $errors === [] ? $this->fingerprint($bookedOn, $signedMinor, $description) : null,
++				'errors' => array_values(array_unique($errors)),
++			];
++		}
++		fclose($stream);
++		if ($rows === []) {
++			throw new \InvalidArgumentException('Statement CSV contains no data rows.');
++		}
++
++		return [
++			'headers' => $headers,
++			'rows' => $rows,
++			'totalRows' => $totalRows,
++			'validRows' => $validRows,
++			'invalidRows' => $invalidRows,
++			'duplicateReferences' => $duplicateReferences,
++		];
++	}
++
++	private function cell(array $cells, int $index): string
++	{
++		return $index >= 0 && array_key_exists($index, $cells) && is_string($cells[$index]) ? trim($cells[$index]) : '';
++	}
++
++	public function parseMappedDate(string $raw, string $format): string
++	{
++		if ($raw === '' || str_contains($format, "\0") || !in_array($format, self::FULL_DATE_FORMATS, true)) {
++			throw new \InvalidArgumentException('Date is required.');
++		}
++		try {
++			$date = \DateTimeImmutable::createFromFormat('!' . $format, $raw);
++		} catch (\ValueError) {
++			throw new \InvalidArgumentException('Date format is invalid.');
++		}
++		$errors = \DateTimeImmutable::getLastErrors();
++		if ($date === false || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))
++			|| $date->format($format) !== $raw) {
++			throw new \InvalidArgumentException('Date does not match the selected format.');
++		}
++		return $date->format('Y-m-d');
++	}
++
++	public function parseBalanceMinor(string $raw, string $decimal, string $group, int $decimals): int
++	{
++		return $this->parseSignedMinor($raw, $decimal, $group, $decimals, true);
++	}
++
++	private function parseSignedMinor(string $raw, string $decimal, string $group, int $decimals, bool $allowZero = false): int
++	{
++		$value = trim($raw);
++		if ($value === '' || str_contains($value, $decimal . $decimal)) {
++			throw new \InvalidArgumentException('Signed amount is invalid.');
++		}
++		$sign = 1;
++		if ($value[0] === '-' || $value[0] === '+') {
++			$sign = $value[0] === '-' ? -1 : 1;
++			$value = substr($value, 1);
++		}
++		if ($value === '' || str_contains($value, '+') || str_contains($value, '-')) {
++			throw new \InvalidArgumentException('Signed amount is invalid.');
++		}
++		$parts = explode($decimal, $value);
++		if (count($parts) > 2 || (count($parts) === 2 && $parts[1] === '')) {
++			throw new \InvalidArgumentException('Signed amount is invalid.');
++		}
++		$integer = $parts[0];
++		$fraction = $parts[1] ?? '';
++		if ($group !== '' && str_contains($integer, $group)) {
++			$groupPattern = preg_quote($group, '/');
++			if (preg_match('/^[0-9]{1,3}(?:' . $groupPattern . '[0-9]{3})+$/D', $integer) !== 1) {
++				throw new \InvalidArgumentException('Thousands grouping is invalid.');
++			}
++			$integer = str_replace($group, '', $integer);
++		}
++		if (preg_match('/^[0-9]+$/D', $integer) !== 1
++			|| ($fraction !== '' && preg_match('/^[0-9]+$/D', $fraction) !== 1)
++			|| strlen($fraction) > $decimals
++			|| ($decimals === 0 && $fraction !== '')) {
++			throw new \InvalidArgumentException('Signed amount precision is invalid.');
++		}
++		$fraction = str_pad($fraction, $decimals, '0', STR_PAD_RIGHT);
++		$digits = ltrim($integer . $fraction, '0');
++		$digits = $digits === '' ? '0' : $digits;
++		// Compare as decimal strings before casting, preventing platform integer
++		// overflow and avoiding all floating-point arithmetic.
++		$limit = (string)self::MAX_AMOUNT_MINOR;
++		if (strlen($digits) > strlen($limit) || (strlen($digits) === strlen($limit) && strcmp($digits, $limit) > 0)) {
++			throw new \InvalidArgumentException('Signed amount exceeds the supported range.');
++		}
++		$minor = (int)$digits;
++		if ($minor === 0 && !$allowZero) {
++			throw new \InvalidArgumentException('Zero-value statement rows cannot be reconciled.');
++		}
++		return $sign * $minor;
++	}
++
++	private function fingerprint(string $date, int $signedMinor, string $description): string
++	{
++		return hash('sha256', $date . "\0" . $signedMinor . "\0" . mb_strtolower(trim($description), 'UTF-8'));
++	}
++}
+--- /dev/null
++++ b/lib/Service/StatementImportService.php
+@@ -0,0 +1,904 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCP\IDBConnection;
++
++/** Durable statement parsing and matching against already recorded treasury events. */
++final class StatementImportService
++{
++	public function __construct(
++		private IDBConnection $db,
++		private AccessControlService $access,
++		private AuditLogService $audit,
++		private TreasuryService $treasury,
++		private StatementCsvParser $parser,
++		private ?\OCP\AppFramework\Utility\ITimeFactory $timeFactory = null,
++	) {
++	}
++
++	/** @param array<string,mixed> $mapping @param ?array{date:string,amount:string} $closingBalance */
++	public function previewImport(int $workspaceId, string $userId, int $accountId, string $csv, array $mapping, ?array $closingBalance = null): array
++	{
++		$this->assertWriteAccess($workspaceId, $userId);
++		$draft = $this->buildImportPreview($workspaceId, $userId, $accountId, $csv, $mapping, $closingBalance);
++		return [
++			'accountId' => $draft['accountId'], 'currencyCode' => $draft['currencyCode'],
++			'closingDate' => $draft['closingDate'], 'closingBalanceMinor' => $draft['closingBalanceMinor'],
++			'totalRows' => $draft['totalRows'], 'validRows' => $draft['validRows'],
++			'invalidRows' => $draft['invalidRows'], 'duplicateReferences' => $draft['duplicateReferences'],
++			'rows' => array_slice($draft['rows'], 0, self::PREVIEW_IMPORT_ROWS),
++			'rowsTruncated' => count($draft['rows']) > self::PREVIEW_IMPORT_ROWS,
++			'resumableImportId' => $draft['resumableImportId'], 'previewHash' => $draft['previewHash'],
++		];
++	}
++
++	/**
++	 * Persist exactly the reviewed parse. The expected preview hash is mandatory
++	 * for a new import. Exact retries return the existing import unchanged.
++	 *
++	 * @param array<string,mixed> $mapping
++	 * @param ?array{date:string,amount:string} $closingBalance
++	 * @return array{importId:int,resumed:bool,previewHash:string,totalRows:int,validRows:int,invalidRows:int,duplicateReferences:int}
++	 */
++	public function importCsv(int $workspaceId, string $userId, int $accountId, string $csv, array $mapping, string $expectedPreviewHash, ?array $closingBalance = null): array
++	{
++		$this->assertWriteAccess($workspaceId, $userId);
++		$preview = $this->buildImportPreview($workspaceId, $userId, $accountId, $csv, $mapping, $closingBalance);
++		$now = $this->now();
++		$this->db->beginTransaction();
++		try {
++			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			$this->assertWriteAccess($workspaceId, $userId);
++			$currentAccount = $this->loadAccount($workspaceId, $userId, $accountId);
++			if ((string)$currentAccount['currency_code'] !== (string)$preview['currencyCode']
++				|| (int)$currentAccount['currency_decimals'] !== (int)$preview['currencyDecimals']) {
++				throw new \InvalidArgumentException('Treasury account currency changed; preview the statement again.');
++			}
++			$existing = $this->findImport($workspaceId, $accountId, $preview['fileHash'], $preview['mappingHash'], $preview['closingHash']);
++			if ($existing !== null) {
++				$this->db->commit();
++				return [
++					'importId' => (int)$existing['id'], 'resumed' => true,
++				'previewHash' => (string)$existing['preview_hash'],
++					'totalRows' => (int)$existing['total_rows'], 'validRows' => (int)$existing['valid_rows'],
++					'invalidRows' => (int)$existing['invalid_rows'],
++					'duplicateReferences' => $this->countImportDuplicates((int)$existing['id']),
++				];
++			}
++			if (!hash_equals((string)$preview['previewHash'], $expectedPreviewHash)) {
++				throw new \InvalidArgumentException('Statement import changed; review its preview again.');
++			}
++			$this->insertImport($workspaceId, $accountId, $preview, $userId, $expectedPreviewHash, $now);
++			$importId = $this->lastInsertId();
++			foreach ($preview['parsed']['rows'] as $row) {
++				$ref = $row['sourceTransactionRef'];
++				$refHash = $ref === null || $row['duplicateOfRow'] !== null ? null : hash('sha256', $ref);
++				$rowHash = hash('sha256', json_encode([
++					$row['rowNumber'], $row['bookedOn'], $row['signedAmountMinor'], $row['description'], $ref,
++					$row['duplicateOfRow'], $row['errors'],
++				], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
++				$this->insertRow($importId, $workspaceId, $accountId, $row, $refHash, $row['duplicateOfRow'], $rowHash, $now);
++			}
++			$this->audit->record($userId, 'statement_imported', 'statement_import', (string)$importId, [
++				'accountId' => $accountId, 'rows' => $preview['totalRows'], 'valid' => $preview['validRows'],
++				'invalid' => $preview['invalidRows'], 'closingDateProvided' => $preview['closingDate'] !== null,
++			], $workspaceId);
++			$this->db->commit();
++		} catch (\Throwable $e) {
++			if ($this->db->inTransaction()) {
++				$this->db->rollBack();
++			}
++			throw $e;
++		}
++		return [
++			'importId' => $importId, 'resumed' => false, 'previewHash' => $expectedPreviewHash,
++			'totalRows' => $preview['totalRows'], 'validRows' => $preview['validRows'],
++			'invalidRows' => $preview['invalidRows'], 'duplicateReferences' => $preview['duplicateReferences'],
++		];
++	}
++
++	/** @return array<string,mixed> */
++	private function buildImportPreview(int $workspaceId, string $userId, int $accountId, string $csv, array $mapping, ?array $closingBalance): array
++	{
++		$account = $this->loadAccount($workspaceId, $userId, $accountId);
++		$parsed = $this->parser->parse($csv, $mapping, (int)$account['currency_decimals']);
++		$closingDate = null;
++		$closingMinor = null;
++		if ($closingBalance !== null) {
++			if (!isset($closingBalance['date'], $closingBalance['amount']) || !is_string($closingBalance['date']) || !is_string($closingBalance['amount'])
++				|| count($closingBalance) !== 2) {
++				throw new \InvalidArgumentException('Closing balance requires one mapped date and one exact amount.');
++			}
++			$closingDate = $this->parser->parseMappedDate($closingBalance['date'], (string)$mapping['dateFormat']);
++			$closingMinor = $this->parser->parseBalanceMinor(
++				$closingBalance['amount'], (string)$mapping['decimalSeparator'], (string)($mapping['groupSeparator'] ?? ''), (int)$account['currency_decimals'],
++			);
++			if ($closingDate > $this->todayInWorkspace($account)) {
++				throw new \InvalidArgumentException('Closing balance date cannot be in the future.');
++			}
++		}
++		$fileHash = hash('sha256', $csv);
++		$canonicalMapping = $mapping;
++		ksort($canonicalMapping);
++		$mappingHash = hash('sha256', json_encode($canonicalMapping, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
++		$closingHash = hash('sha256', json_encode([$closingDate, $closingMinor], JSON_THROW_ON_ERROR));
++		$previewRows = [];
++		foreach ($parsed['rows'] as $row) {
++			$previewRows[] = [
++				'rowNumber' => $row['rowNumber'], 'bookedOn' => $row['bookedOn'],
++				'signedAmountMinor' => $row['signedAmountMinor'], 'description' => $row['description'],
++				'sourceTransactionRef' => $row['sourceTransactionRef'], 'duplicateOfRow' => $row['duplicateOfRow'],
++				'errors' => $row['errors'],
++			];
++		}
++		$previewHash = hash('sha256', json_encode([
++			'workspaceId' => $workspaceId, 'accountId' => $accountId, 'fileHash' => $fileHash,
++			'mappingHash' => $mappingHash, 'closingHash' => $closingHash,
++			'currencyCode' => $account['currency_code'], 'currencyDecimals' => $account['currency_decimals'],
++			'rows' => $previewRows,
++		], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
++		$existing = $this->findImport($workspaceId, $accountId, $fileHash, $mappingHash, $closingHash);
++		return [
++			'workspaceId' => $workspaceId, 'accountId' => $accountId, 'currencyCode' => (string)$account['currency_code'],
++			'currencyDecimals' => (int)$account['currency_decimals'], 'fileHash' => $fileHash, 'mappingHash' => $mappingHash,
++			'closingHash' => $closingHash, 'closingDate' => $closingDate, 'closingBalanceMinor' => $closingMinor,
++			'parsed' => $parsed, 'totalRows' => $parsed['totalRows'], 'validRows' => $parsed['validRows'],
++			'invalidRows' => $parsed['invalidRows'], 'duplicateReferences' => $parsed['duplicateReferences'],
++			'previewHash' => $previewHash, 'resumableImportId' => $existing === null ? null : (int)$existing['id'],
++			'rows' => $previewRows,
++		];
++	}
++
++	private const PREVIEW_IMPORT_ROWS = 50;
++
++	public function supportsStatementReconciliation(): bool
++	{
++		return $this->db->tableExists('bc_statement_imports') && $this->db->tableExists('bc_statement_rows')
++			&& $this->db->tableExists('bc_treasury_accounts') && $this->db->tableExists('bc_treasury_events');
++	}
++
++	/**
++	 * Preview statements against cash events already recorded for the selected
++	 * account. Fingerprint matches are candidates only and never select an event.
++	 *
++	 * @return array{importId:int,accountId:int,rows:list<array<string,mixed>>,totals:array<string,int>,afterId:int,nextAfterId:?int,hasMore:bool,previewHash:string}
++	 */
++	public function previewReconciliation(int $workspaceId, string $userId, int $importId, int $afterId = 0, int $limit = 50): array
++	{
++		$this->access->ensureMembership($workspaceId, $userId);
++		$import = $this->loadImport($workspaceId, $importId);
++		$this->loadAccount($workspaceId, $userId, (int)$import['account_id']);
++		if ($afterId < 0 || $limit < 1) {
++			throw new \InvalidArgumentException('Invalid reconciliation cursor.');
++		}
++		$limit = min($limit, self::MAX_PREVIEW_ROWS);
++		$rows = $this->loadRowsPage($workspaceId, $importId, $afterId, $limit);
++		$hasMore = count($rows) > $limit;
++		if ($hasMore) {
++			array_pop($rows);
++		}
++		$previewRows = [];
++		foreach ($rows as $row) {
++			$previewRows[] = $this->previewOneRow($workspaceId, $userId, $import, $row);
++		}
++		$nextAfterId = $hasMore && $previewRows !== [] ? (int)$previewRows[array_key_last($previewRows)]['id'] : null;
++		$totals = $this->importTotals($workspaceId, $importId);
++		$hash = hash('sha256', json_encode([
++			'workspaceId' => $workspaceId,
++			'importId' => $importId,
++			'accountId' => (int)$import['account_id'],
++			'afterId' => $afterId,
++			'nextAfterId' => $nextAfterId,
++			'totals' => $totals,
++			'rows' => $previewRows,
++		], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
++		return [
++			'importId' => $importId, 'accountId' => (int)$import['account_id'], 'rows' => $previewRows,
++			'totals' => $totals, 'afterId' => $afterId, 'nextAfterId' => $nextAfterId,
++			'hasMore' => $hasMore, 'previewHash' => $hash,
++		];
++	}
++
++	private const MAX_PREVIEW_ROWS = 100;
++
++	/** Stable ascending-ID cursor for resumable statement-import history. */
++	public function listImportsForAccount(int $workspaceId, string $userId, int $accountId, int $afterId = 0, int $limit = 25): array
++	{
++		$this->access->ensureMembership($workspaceId, $userId);
++		$this->loadAccount($workspaceId, $userId, $accountId);
++		if ($afterId < 0 || $limit < 1) {
++			throw new \InvalidArgumentException('Invalid statement import cursor.');
++		}
++		$limit = min($limit, 100);
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id', 'created_at', 'total_rows', 'valid_rows', 'invalid_rows', 'closing_date', 'closing_balance_minor')
++			->from('bc_statement_imports')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, \PDO::PARAM_INT)))
++			->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$rows = [];
++		while (($row = $result->fetch()) !== false) {
++			$rows[] = $row;
++		}
++		$result->closeCursor();
++		$hasMore = count($rows) > $limit;
++		if ($hasMore) {
++			array_pop($rows);
++		}
++		$items = array_map(static fn (array $row): array => [
++			'id' => (int)$row['id'], 'createdAt' => (string)$row['created_at'],
++			'totalRows' => (int)$row['total_rows'], 'validRows' => (int)$row['valid_rows'],
++			'invalidRows' => (int)$row['invalid_rows'], 'closingDate' => $row['closing_date'],
++			'closingBalanceMinor' => $row['closing_balance_minor'] === null ? null : (int)$row['closing_balance_minor'],
++		], $rows);
++		return [
++			'accountId' => $accountId, 'items' => $items,
++			'nextAfterId' => $hasMore && $items !== [] ? $items[array_key_last($items)]['id'] : null,
++		];
++	}
++
++	/** Lightweight authorized import metadata for replay authorization. */
++	public function readImportForWorkspace(int $workspaceId, string $userId, int $importId): array
++	{
++		$this->access->ensureMembership($workspaceId, $userId);
++		$import = $this->loadImport($workspaceId, $importId);
++		$this->loadAccount($workspaceId, $userId, (int)$import['account_id']);
++		return [
++			'id' => (int)$import['id'], 'workspaceId' => (int)$import['workspace_id'],
++			'accountId' => (int)$import['account_id'], 'currencyCode' => (string)$import['currency_code'],
++			'currencyDecimals' => (int)$import['currency_decimals'], 'createdAt' => (string)$import['created_at'],
++			'totalRows' => (int)$import['total_rows'], 'validRows' => (int)$import['valid_rows'],
++			'invalidRows' => (int)$import['invalid_rows'], 'closingDate' => $import['closing_date'],
++			'closingBalanceMinor' => $import['closing_balance_minor'] === null ? null : (int)$import['closing_balance_minor'],
++			'previewHash' => (string)$import['preview_hash'],
++		];
++	}
++
++	/**
++	 * Calculate a statement balance status without changing events or clearing
++	 * pending statement rows. Only a dated provided closing balance can become
++	 * reconciled, after every in-range row/event is accounted for.
++	 */
++	public function reconciliationStatusForAccount(int $workspaceId, string $userId, int $accountId, ?int $importId = null): array
++	{
++		$this->access->ensureMembership($workspaceId, $userId);
++		$account = $this->loadAccount($workspaceId, $userId, $accountId);
++		$importFilter = $importId === null ? '' : ' AND i.id = ?';
++
++		// All mutable statement/event totals are read in one SQL statement, so
++		// a concurrent confirmation cannot produce a mixed balance snapshot.
++		$sql = 'SELECT i.id AS import_id, i.closing_date, i.closing_balance_minor, '
++			. '(SELECT COUNT(*) FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = i.id '
++			. 'AND (s.booked_on IS NULL OR s.booked_on <= i.closing_date)) AS rows_in_scope, '
++			. '(SELECT COALESCE(SUM(CASE WHEN s.parse_errors IS NULL AND s.duplicate_of_row IS NULL '
++			. 'AND s.booked_on >= ? AND s.booked_on <= i.closing_date THEN 1 ELSE 0 END), 0) '
++			. 'FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = i.id) AS eligible_rows, '
++			. '(SELECT COALESCE(SUM(CASE WHEN s.booked_on IS NULL OR s.booked_on < ? '
++			. 'OR (s.booked_on <= i.closing_date AND (s.parse_errors IS NOT NULL OR s.duplicate_of_row IS NOT NULL OR s.reconciled_event_id IS NULL)) '
++			. 'THEN 1 ELSE 0 END), 0) FROM *PREFIX*bc_statement_rows s WHERE s.workspace_id = ? AND s.import_id = i.id) AS pending_rows, '
++			. '(SELECT COUNT(e.id) FROM *PREFIX*bc_treasury_events e WHERE e.workspace_id = ? '
++			. 'AND e.event_date >= ? AND e.event_date <= i.closing_date AND (e.from_account_id = ? OR e.to_account_id = ?)) AS event_count, '
++			. '(SELECT COALESCE(SUM(CASE WHEN e.to_account_id = ? THEN e.amount_minor '
++			. 'WHEN e.from_account_id = ? THEN -e.amount_minor ELSE 0 END), 0) '
++			. 'FROM *PREFIX*bc_treasury_events e WHERE e.workspace_id = ? AND e.event_date >= ? '
++			. 'AND e.event_date <= i.closing_date AND (e.from_account_id = ? OR e.to_account_id = ?)) AS movement_minor, '
++			. '(SELECT COUNT(e.id) FROM *PREFIX*bc_treasury_events e WHERE e.workspace_id = ? '
++			. 'AND e.event_date >= ? AND e.event_date <= i.closing_date AND (e.from_account_id = ? OR e.to_account_id = ?) '
++			. 'AND NOT EXISTS (SELECT 1 FROM *PREFIX*bc_statement_rows m WHERE m.workspace_id = ? '
++			. 'AND m.account_id = ? AND m.import_id = i.id AND m.reconciled_event_id = e.id)) AS unmatched_events '
++			. 'FROM *PREFIX*bc_statement_imports i WHERE i.workspace_id = ? AND i.account_id = ? '
++			. 'AND i.closing_date IS NOT NULL AND i.closing_balance_minor IS NOT NULL' . $importFilter
++			. ' ORDER BY i.closing_date DESC, i.id DESC LIMIT 1';
++
++		// Bind order follows the scalar subqueries, then the import selector.
++		$params = [
++			$workspaceId,
++			$account['opening_effective_date'], $workspaceId,
++			$account['opening_effective_date'], $workspaceId,
++			$workspaceId, $account['opening_effective_date'], $accountId, $accountId,
++			$accountId, $accountId, $workspaceId, $account['opening_effective_date'], $accountId, $accountId,
++			$workspaceId, $account['opening_effective_date'], $accountId, $accountId, $workspaceId, $accountId,
++			$workspaceId, $accountId,
++		];
++		if ($importId !== null) {
++			$params[] = $importId;
++		}
++		$result = $this->db->executeQuery($sql, $params);
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			return ['status' => 'unknown', 'reason' => 'closing_balance_missing', 'accountId' => $accountId];
++		}
++		$closingDate = (string)$row['closing_date'];
++		$openingDate = (string)$account['opening_effective_date'];
++		$today = $this->todayInWorkspace($account);
++		if ($closingDate > $today) {
++			return ['status' => 'unknown', 'reason' => 'closing_date_in_future', 'accountId' => $accountId, 'importId' => (int)$row['import_id'], 'closingDate' => $closingDate];
++		}
++		if ($closingDate < $openingDate) {
++			return ['status' => 'unknown', 'reason' => 'closing_before_account_opening', 'accountId' => $accountId, 'importId' => (int)$row['import_id'], 'closingDate' => $closingDate];
++		}
++		$eligibleRows = (int)$row['eligible_rows'];
++		$pendingRows = (int)$row['pending_rows'];
++		$eventCount = (int)$row['event_count'];
++		$unmatchedEvents = (int)$row['unmatched_events'];
++		$calculated = (int)$account['opening_balance_minor'] + (int)$row['movement_minor'];
++		$statementBalance = (int)$row['closing_balance_minor'];
++		$balanceMatches = $calculated === $statementBalance;
++		$status = $pendingRows === 0 && $unmatchedEvents === 0 && $balanceMatches ? 'reconciled' : 'partial';
++		$reasons = [];
++		if ($pendingRows > 0) { $reasons[] = 'pending_statement_rows'; }
++		if ($unmatchedEvents > 0) { $reasons[] = 'unmatched_cash_events'; }
++		if (!$balanceMatches) { $reasons[] = 'closing_balance_mismatch'; }
++		if ($eligibleRows === 0 && $eventCount === 0 && !$balanceMatches) { $reasons[] = 'no_proven_movements'; }
++		return [
++			'status' => $status, 'reason' => $reasons[0] ?? null, 'reasons' => $reasons,
++			'accountId' => $accountId, 'importId' => (int)$row['import_id'], 'closingDate' => $closingDate,
++			'statementBalanceMinor' => $statementBalance, 'calculatedBalanceMinor' => $calculated, 'coverageFrom' => $openingDate,
++			'statementRowsThroughClose' => (int)$row['rows_in_scope'],
++			'eligibleStatementRows' => $eligibleRows, 'pendingStatementRows' => $pendingRows,
++			'cashEventsInRange' => $eventCount, 'unmatchedCashEvents' => $unmatchedEvents,
++		];
++	}
++
++	/**
++	 * Confirm explicit row -> existing event selections. This only records the
++	 * reconciliation relation; it never creates or edits the cash event.
++	 *
++	 * @param array<int,int> $selections statementRowId => treasuryEventId
++	 * @param array<int,string> $expectedRowHashes statementRowId => rowPreviewHash from previewReconciliation
++	 * @return array{reconciledCount:int,replayed:bool,rowPreviewHashes:array<int,string>}
++	 */
++	public function confirmReconciliation(int $workspaceId, string $userId, int $importId, array $selections, array $expectedRowHashes): array
++	{
++		$this->assertWriteAccess($workspaceId, $userId);
++		if ($selections === [] || count($selections) > self::MAX_CONFIRM_ROWS || count($expectedRowHashes) !== count($selections)) {
++			throw new \InvalidArgumentException('Choose one to 100 statement rows and include each reviewed row hash.');
++		}
++		$normalized = [];
++		$hashes = [];
++		foreach ($selections as $rowId => $eventId) {
++			$rowId = filter_var($rowId, FILTER_VALIDATE_INT);
++			$eventId = filter_var($eventId, FILTER_VALIDATE_INT);
++			if ($rowId === false || $rowId < 1 || $eventId === false || $eventId < 1) {
++				throw new \InvalidArgumentException('Statement row and cash event IDs must be positive integers.');
++			}
++			$normalized[(int)$rowId] = (int)$eventId;
++		}
++		ksort($normalized);
++		foreach ($expectedRowHashes as $rowId => $hash) {
++			$rowId = filter_var($rowId, FILTER_VALIDATE_INT);
++			if ($rowId === false || $rowId < 1 || !is_string($hash) || preg_match('/^[a-f0-9]{64}$/D', $hash) !== 1) {
++				throw new \InvalidArgumentException('Each selected statement row requires a valid preview hash.');
++			}
++			$hashes[(int)$rowId] = $hash;
++		}
++		ksort($hashes);
++		if (array_keys($normalized) !== array_keys($hashes)) {
++			throw new \InvalidArgumentException('Selected rows and preview hashes must match exactly.');
++		}
++		$this->db->beginTransaction();
++		try {
++			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			$this->assertWriteAccess($workspaceId, $userId);
++			$import = $this->loadImport($workspaceId, $importId);
++			$this->loadAccount($workspaceId, $userId, (int)$import['account_id']);
++			$existingRows = $this->loadSelectedRows($workspaceId, $importId, array_keys($normalized));
++			if (count($existingRows) !== count($normalized)) {
++				throw new \InvalidArgumentException('A selected statement row is unavailable.');
++			}
++			$rowsById = [];
++			foreach ($existingRows as $existingRow) {
++				$rowsById[(int)$existingRow['id']] = $existingRow;
++			}
++			$allReplay = true;
++			foreach ($normalized as $rowId => $eventId) {
++				$existingRow = $rowsById[$rowId] ?? null;
++				if ($existingRow === null || (int)($existingRow['reconciled_event_id'] ?? 0) !== $eventId
++					|| !is_string($existingRow['preview_hash']) || !hash_equals($hashes[$rowId], (string)$existingRow['preview_hash'])) {
++					$allReplay = false;
++					break;
++				}
++				$this->treasury->readEventForWorkspace($workspaceId, $eventId, $userId);
++			}
++			if ($allReplay) {
++				$this->db->commit();
++				return ['reconciledCount' => 0, 'replayed' => true, 'rowPreviewHashes' => $hashes];
++			}
++			$reconciled = 0;
++			$replayed = true;
++			$confirmedHashes = [];
++			foreach ($normalized as $rowId => $eventId) {
++				$nativeRow = $rowsById[$rowId] ?? null;
++				if ($nativeRow === null) {
++					throw new \InvalidArgumentException('A selected statement row cannot be reconciled.');
++				}
++				$row = $this->previewOneRow($workspaceId, $userId, $import, $nativeRow);
++			if (in_array($row['matchKind'], ['not_matchable', 'source_reference_conflict'], true)
++				|| !hash_equals($hashes[$rowId], $row['rowPreviewHash'])) {
++					throw new \InvalidArgumentException('Statement row or cash events changed; preview the selected rows again.');
++				}
++				$confirmedHashes[$rowId] = $row['rowPreviewHash'];
++				if (!in_array($eventId, $row['candidateEventIds'], true)) {
++					// Explicit selection is permitted only after exact amount/date/
++					// account-direction matching; arbitrary event linking is rejected.
++					if (!$this->eventMatchesRow($workspaceId, $userId, (int)$import['account_id'], (string)$import['currency_code'], $row, $eventId)) {
++						throw new \InvalidArgumentException('The selected cash event does not match this statement row.');
++					}
++				}
++				if ($row['reconciledEventId'] !== null) {
++					if ((int)$row['reconciledEventId'] !== $eventId) {
++						throw new \InvalidArgumentException('This statement row is already reconciled to a different cash event.');
++					}
++					continue;
++				}
++				$this->ensureEventUnused($importId, $eventId, $rowId);
++				if ($row['sourceTransactionRef'] !== null && $row['sourceTransactionRef'] !== '') {
++					$this->ensureReferenceTargetIsConsistent(
++						$workspaceId, (int)$import['account_id'], hash('sha256', (string)$row['sourceTransactionRef']), $eventId,
++					);
++				}
++				$this->updateRowReconciliation($workspaceId, $rowId, $eventId, $row['rowPreviewHash'], $userId);
++				$reconciled++;
++				$replayed = false;
++			}
++			if (!$replayed) {
++				$this->audit->record($userId, 'statement_reconciled', 'statement_import', (string)$importId, [
++					'rowCount' => $reconciled,
++				], $workspaceId);
++			}
++			$this->db->commit();
++		} catch (\Throwable $e) {
++			if ($this->db->inTransaction()) {
++				$this->db->rollBack();
++			}
++			throw $e;
++		}
++		return ['reconciledCount' => $reconciled, 'replayed' => $replayed, 'rowPreviewHashes' => $confirmedHashes ?? $hashes];
++	}
++
++	private const MAX_CONFIRM_ROWS = 100;
++
++	private function assertWriteAccess(int $workspaceId, string $userId): void
++	{
++		$this->treasury->assertStatementWritesAllowed($workspaceId, $userId);
++	}
++
++	private function loadAccount(int $workspaceId, string $userId, int $accountId): array
++	{
++		$account = $this->treasury->readAccountIdentityForWorkspace($workspaceId, $accountId, $userId);
++		if (!is_array($account)) {
++			throw new \InvalidArgumentException('Treasury account not found.');
++		}
++		return [
++			'id' => (int)$account['id'],
++			'workspace_id' => (int)$account['workspaceId'],
++			'currency_code' => (string)$account['currencyCode'],
++			'currency_decimals' => (int)$account['currencyDecimals'],
++			'scope' => (string)$account['scope'],
++			'owner_uid' => $account['ownerUid'] ?? null,
++			'opening_balance_minor' => (int)$account['openingBalanceMinor'],
++			'opening_effective_date' => (string)$account['openingEffectiveDate'],
++			'workspace_timezone' => (string)($account['workspaceTimezone'] ?? 'UTC'),
++		];
++	}
++
++	private function todayInWorkspace(array $account): string
++	{
++		try {
++			$timezoneName = (string)($account['workspace_timezone'] ?? '');
++			if ($timezoneName === '') {
++				throw new \InvalidArgumentException('Workspace timezone is unavailable.');
++			}
++			$timezone = new \DateTimeZone($timezoneName);
++		} catch (\Throwable $e) {
++			throw new \InvalidArgumentException('Workspace timezone is invalid.', 0, $e);
++		}
++		$time = $this->timeFactory?->getDateTime() ?? new \DateTime('now', new \DateTimeZone('UTC'));
++		return $time->setTimezone($timezone)->format('Y-m-d');
++	}
++
++	private function findImport(int $workspaceId, int $accountId, string $fileHash, string $mappingHash, string $closingHash): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_statement_imports')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('file_hash', $qb->createNamedParameter($fileHash)))
++			->andWhere($qb->expr()->eq('mapping_hash', $qb->createNamedParameter($mappingHash)))
++			->andWhere($qb->expr()->eq('closing_hash', $qb->createNamedParameter($closingHash)));
++		$row = $qb->executeQuery()->fetch();
++		return $row === false ? null : $row;
++	}
++
++	private function insertImport(int $workspaceId, int $accountId, array $preview, string $userId, string $previewHash, string $now): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('bc_statement_imports')->values([
++			'workspace_id' => $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT),
++			'account_id' => $qb->createNamedParameter($accountId, \PDO::PARAM_INT),
++			'file_hash' => $qb->createNamedParameter($preview['fileHash']),
++			'mapping_hash' => $qb->createNamedParameter($preview['mappingHash']),
++			'closing_hash' => $qb->createNamedParameter($preview['closingHash']),
++			'closing_date' => $qb->createNamedParameter($preview['closingDate'], $preview['closingDate'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++			'closing_balance_minor' => $qb->createNamedParameter($preview['closingBalanceMinor'], $preview['closingBalanceMinor'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_INT),
++			'preview_hash' => $qb->createNamedParameter($previewHash),
++			'currency_code' => $qb->createNamedParameter($preview['currencyCode']),
++			'currency_decimals' => $qb->createNamedParameter((int)$preview['currencyDecimals'], \PDO::PARAM_INT),
++			'total_rows' => $qb->createNamedParameter($preview['totalRows'], \PDO::PARAM_INT),
++			'valid_rows' => $qb->createNamedParameter($preview['validRows'], \PDO::PARAM_INT),
++			'invalid_rows' => $qb->createNamedParameter($preview['invalidRows'], \PDO::PARAM_INT),
++			'created_by' => $qb->createNamedParameter($userId),
++			'created_at' => $qb->createNamedParameter($now),
++			'updated_at' => $qb->createNamedParameter($now),
++		])->executeStatement();
++	}
++
++	private function insertRow(int $importId, int $workspaceId, int $accountId, array $row, ?string $refHash, ?int $duplicateOfRow, string $rowHash, string $now): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$nullable = fn ($value) => $qb->createNamedParameter($value, $value === null ? \PDO::PARAM_NULL : (is_int($value) ? \PDO::PARAM_INT : \PDO::PARAM_STR));
++		$qb->insert('bc_statement_rows')->values([
++			'import_id' => $qb->createNamedParameter($importId, \PDO::PARAM_INT),
++			'workspace_id' => $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT),
++			'account_id' => $qb->createNamedParameter($accountId, \PDO::PARAM_INT),
++			'row_number' => $qb->createNamedParameter((int)$row['rowNumber'], \PDO::PARAM_INT),
++			'booked_on' => $nullable($row['bookedOn']),
++			'signed_amount_minor' => $nullable($row['signedAmountMinor']),
++			'description' => $nullable($row['description'] === '' ? null : $row['description']),
++			'source_transaction_ref' => $nullable($row['sourceTransactionRef']),
++			'source_ref_hash' => $nullable($refHash),
++			'fingerprint' => $nullable($row['fingerprint']),
++			'parse_errors' => $nullable($row['errors'] === [] ? null : json_encode($row['errors'], JSON_THROW_ON_ERROR)),
++			'duplicate_of_row' => $nullable($duplicateOfRow),
++			'row_hash' => $qb->createNamedParameter($rowHash),
++			'created_at' => $qb->createNamedParameter($now),
++			'updated_at' => $qb->createNamedParameter($now),
++		])->executeStatement();
++	}
++
++	private function lastInsertId(): int
++	{
++		$id = (int)$this->db->lastInsertId('bc_statement_imports');
++		if ($id < 1) {
++			throw new \RuntimeException('Statement import could not be stored.');
++		}
++		return $id;
++	}
++
++	private function countImportDuplicates(int $importId): int
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->selectAlias($qb->createFunction('COUNT(*)'), 'n')->from('bc_statement_rows')
++			->where($qb->expr()->eq('import_id', $qb->createNamedParameter($importId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->isNotNull('duplicate_of_row'));
++		return (int)$qb->executeQuery()->fetchOne();
++	}
++
++	private function findSourceReference(int $workspaceId, int $accountId, string $refHash, ?int $excludeRowId = null): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id', 'reconciled_event_id')->from('bc_statement_rows')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('source_ref_hash', $qb->createNamedParameter($refHash)))
++			->andWhere($qb->expr()->isNotNull('reconciled_event_id'))
++			->orderBy('id', 'ASC')->setMaxResults(1);
++		if ($excludeRowId !== null) {
++			$qb->andWhere($qb->expr()->neq('id', $qb->createNamedParameter($excludeRowId, \PDO::PARAM_INT)));
++		}
++		$row = $qb->executeQuery()->fetch();
++		return $row === false ? null : $row;
++	}
++
++	private function loadImport(int $workspaceId, int $importId): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_statement_imports')
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($importId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)));
++		$row = $qb->executeQuery()->fetch();
++		if ($row === false) {
++			throw new \InvalidArgumentException('Statement import not found.');
++		}
++		return $row;
++	}
++
++	private function loadRowsPage(int $workspaceId, int $importId, int $afterId, int $limit): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_statement_rows')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('import_id', $qb->createNamedParameter($importId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, \PDO::PARAM_INT)))
++			->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$rows = [];
++		while (($row = $result->fetch()) !== false) {
++			$rows[] = $row;
++		}
++		$result->closeCursor();
++		return $rows;
++	}
++
++	private function loadSelectedRows(int $workspaceId, int $importId, array $rowIds): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_statement_rows')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('import_id', $qb->createNamedParameter($importId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->in('id', $qb->createNamedParameter($rowIds, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT_ARRAY)))
++			->orderBy('id', 'ASC');
++		$result = $qb->executeQuery();
++		$rows = [];
++		while (($row = $result->fetch()) !== false) {
++			$rows[] = $row;
++		}
++		$result->closeCursor();
++		return $rows;
++	}
++
++	private function importTotals(int $workspaceId, int $importId): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->selectAlias($qb->createFunction('COUNT(*)'), 'total')
++			->selectAlias($qb->createFunction('SUM(CASE WHEN parse_errors IS NULL AND duplicate_of_row IS NULL THEN 1 ELSE 0 END)'), 'valid')
++			->selectAlias($qb->createFunction('SUM(CASE WHEN parse_errors IS NOT NULL THEN 1 ELSE 0 END)'), 'invalid')
++			->selectAlias($qb->createFunction('SUM(CASE WHEN duplicate_of_row IS NOT NULL THEN 1 ELSE 0 END)'), 'duplicates')
++			->selectAlias($qb->createFunction('SUM(CASE WHEN reconciled_event_id IS NOT NULL THEN 1 ELSE 0 END)'), 'reconciled')
++			->selectAlias($qb->createFunction('SUM(CASE WHEN parse_errors IS NULL AND duplicate_of_row IS NULL AND reconciled_event_id IS NULL THEN 1 ELSE 0 END)'), 'pending')
++			->from('bc_statement_rows')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('import_id', $qb->createNamedParameter($importId, \PDO::PARAM_INT)));
++		$row = $qb->executeQuery()->fetch() ?: [];
++		$out = [];
++		foreach (['total', 'valid', 'invalid', 'duplicates', 'reconciled', 'pending'] as $field) {
++			$out[$field] = (int)($row[$field] ?? 0);
++		}
++		return $out;
++	}
++
++	private function previewOneRow(int $workspaceId, string $userId, array $import, array $row): array
++	{
++		$existing = $row['reconciled_event_id'] === null ? null : (int)$row['reconciled_event_id'];
++		if ($row['parse_errors'] !== null || $row['duplicate_of_row'] !== null) {
++			$presented = $this->presentRow($row, 'not_matchable', [], $existing);
++		} else {
++			$exact = $this->findKnownReferenceEvent(
++				$workspaceId, $userId, (int)$import['account_id'], (string)$import['currency_code'],
++				$row['source_transaction_ref'], (int)$row['id'], $row,
++			);
++			if (($exact['referenceConflict'] ?? false) === true) {
++				$candidates = [];
++				$candidateTruncated = false;
++				$matchKind = 'source_reference_conflict';
++			} elseif ($exact !== null) {
++				$candidates = [$exact];
++				$candidateTruncated = false;
++				$matchKind = 'known_source_reference';
++			} else {
++				$candidateResult = $this->findFingerprintCandidates($workspaceId, $userId, $import, $row);
++				$candidates = $candidateResult['items'];
++				$candidateTruncated = $candidateResult['truncated'];
++				if ($candidateTruncated) {
++					$matchKind = 'candidate_list_truncated';
++				} elseif (count($candidates) === 1) {
++					$matchKind = 'single_signature_candidate';
++				} elseif (count($candidates) > 1) {
++					$matchKind = 'ambiguous_signature_candidates';
++				} else {
++					$matchKind = 'no_candidate';
++				}
++			}
++			$presented = $this->presentRow($row, $matchKind, $candidates, $existing, $candidateTruncated);
++		}
++		$hashMaterial = $presented;
++		unset($hashMaterial['matchKind'], $hashMaterial['reconciledEventId'], $hashMaterial['rowPreviewHash']);
++		$presented['rowPreviewHash'] = hash('sha256', json_encode([
++			'importId' => (int)$import['id'], 'accountId' => (int)$import['account_id'], 'row' => $hashMaterial,
++		], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
++		return $presented;
++	}
++
++	private function findKnownReferenceEvent(int $workspaceId, string $userId, int $accountId, string $currencyCode, ?string $ref, int $currentRowId, array $row): ?array
++	{
++		if ($ref === null || trim($ref) === '') {
++			return null;
++		}
++		$prior = $this->findSourceReference($workspaceId, $accountId, hash('sha256', $ref), $currentRowId);
++		if ($prior === null || $prior['reconciled_event_id'] === null) {
++			return null;
++		}
++		$event = $this->loadEvent($workspaceId, $userId, (int)$prior['reconciled_event_id']);
++		if ($event === null) {
++			return null;
++		}
++		if (!$this->nativeEventMatches($event, $accountId, $currencyCode, (string)$row['booked_on'], (int)$row['signed_amount_minor'])) {
++			return ['referenceConflict' => true];
++		}
++		$presented = $this->presentEvent($event);
++		$presented['descriptionMatch'] = mb_strtolower(trim((string)$event['concept']), 'UTF-8')
++			=== mb_strtolower(trim((string)$row['description']), 'UTF-8');
++		return $presented;
++	}
++
++	private function findFingerprintCandidates(int $workspaceId, string $userId, array $import, array $row): array
++	{
++		if ($row['booked_on'] === null || $row['signed_amount_minor'] === null || $row['description'] === null) {
++			return ['items' => [], 'truncated' => false];
++		}
++		$amount = abs((int)$row['signed_amount_minor']);
++		$accountId = (int)$import['account_id'];
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_treasury_events')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('currency_code', $qb->createNamedParameter($import['currency_code'])))
++			->andWhere($qb->expr()->eq('event_date', $qb->createNamedParameter($row['booked_on'])))
++			->andWhere($qb->expr()->eq('amount_minor', $qb->createNamedParameter($amount, \PDO::PARAM_INT)))
++			->selectAlias($qb->createFunction('CASE WHEN LOWER(concept) = LOWER(' . $qb->createNamedParameter(trim((string)$row['description'])) . ') THEN 0 ELSE 1 END'), 'description_rank')
++			->orderBy('description_rank', 'ASC')->addOrderBy('id', 'ASC')->setMaxResults(self::MAX_CANDIDATES + 1);
++		if ((int)$row['signed_amount_minor'] > 0) {
++			$qb->andWhere($qb->expr()->eq('to_account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++				->andWhere($qb->expr()->orX(
++					$qb->expr()->isNull('from_account_id'),
++					$qb->expr()->neq('from_account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)),
++				));
++		} else {
++			$qb->andWhere($qb->expr()->eq('from_account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++				->andWhere($qb->expr()->orX(
++					$qb->expr()->isNull('to_account_id'),
++					$qb->expr()->neq('to_account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)),
++				));
++		}
++		$result = $qb->executeQuery();
++		$candidates = [];
++		while (($event = $result->fetch()) !== false) {
++			try {
++				$this->treasury->readEventForWorkspace($workspaceId, (int)$event['id'], $userId);
++			} catch (AccessDeniedException) {
++				continue;
++			}
++			$candidate = $this->presentEvent($event);
++			$candidate['descriptionMatch'] = mb_strtolower(trim((string)$event['concept']), 'UTF-8')
++				=== mb_strtolower(trim((string)$row['description']), 'UTF-8');
++			$candidates[] = $candidate;
++		}
++		$result->closeCursor();
++		$truncated = count($candidates) > self::MAX_CANDIDATES;
++		if ($truncated) {
++			$candidates = array_slice($candidates, 0, self::MAX_CANDIDATES);
++		}
++		usort($candidates, static fn (array $a, array $b): int => ((int)$b['descriptionMatch'] <=> (int)$a['descriptionMatch']) ?: ((int)$a['id'] <=> (int)$b['id']));
++		return ['items' => $candidates, 'truncated' => $truncated];
++	}
++
++	private const MAX_CANDIDATES = 20;
++
++	private function presentEvent(array $event): array
++	{
++		return [
++			'id' => (int)$event['id'],
++			'eventDate' => (string)$event['event_date'],
++			'amountMinor' => (int)$event['amount_minor'],
++			'currencyCode' => (string)$event['currency_code'],
++			'eventKind' => (string)$event['event_kind'],
++			'concept' => $event['concept'],
++		];
++	}
++
++	private function presentRow(array $row, string $matchKind, array $candidates, ?int $existing, bool $candidateTruncated = false): array
++	{
++		return [
++			'id' => (int)$row['id'],
++			'rowNumber' => (int)$row['row_number'],
++			'bookedOn' => $row['booked_on'],
++			'signedAmountMinor' => $row['signed_amount_minor'] === null ? null : (int)$row['signed_amount_minor'],
++			'description' => $row['description'],
++			'sourceTransactionRef' => $row['source_transaction_ref'],
++			'parseErrors' => $row['parse_errors'] === null ? [] : json_decode((string)$row['parse_errors'], true, 16, JSON_THROW_ON_ERROR),
++			'duplicateOfRow' => $row['duplicate_of_row'] === null ? null : (int)$row['duplicate_of_row'],
++			'matchKind' => $existing === null ? $matchKind : 'already_reconciled',
++			'reconciledEventId' => $existing,
++			'candidateTruncated' => $candidateTruncated,
++			'candidateCountLowerBound' => count($candidates) + ($candidateTruncated ? 1 : 0),
++			'candidateEventIds' => array_map(static fn (array $candidate): int => (int)$candidate['id'], $candidates),
++			'candidates' => $candidates,
++		];
++	}
++
++	private function eventMatchesRow(int $workspaceId, string $userId, int $accountId, string $currencyCode, array $row, int $eventId): bool
++	{
++		$event = $this->loadEvent($workspaceId, $userId, $eventId);
++		if ($event === null || !isset($row['bookedOn'], $row['signedAmountMinor'])
++			|| !$this->nativeEventMatches($event, $accountId, $currencyCode, (string)$row['bookedOn'], (int)$row['signedAmountMinor'])) {
++			return false;
++		}
++		return true;
++	}
++
++	private function nativeEventMatches(array $event, int $accountId, string $currencyCode, string $date, int $signedMinor): bool
++	{
++		if ((string)$event['currency_code'] !== $currencyCode || (string)$event['event_date'] !== $date
++			|| abs($signedMinor) !== (int)$event['amount_minor']) {
++			return false;
++		}
++		$credit = (int)$event['to_account_id'] === $accountId;
++		$debit = (int)$event['from_account_id'] === $accountId;
++		return ($signedMinor > 0 && $credit && !$debit) || ($signedMinor < 0 && $debit && !$credit);
++	}
++
++	private function loadEvent(int $workspaceId, string $userId, int $eventId): ?array
++	{
++		$loaded = $this->treasury->readEventForWorkspace($workspaceId, $eventId, $userId);
++		$event = $loaded['event'] ?? null;
++		if (!is_array($event)) {
++			return null;
++		}
++		return [
++			'id' => (int)$event['id'], 'event_date' => (string)$event['eventDate'],
++			'amount_minor' => (int)$event['amountMinor'], 'currency_code' => (string)$event['currencyCode'],
++			'event_kind' => (string)$event['eventKind'], 'concept' => $event['concept'] ?? null,
++			'from_account_id' => $event['fromAccountId'] ?? null, 'to_account_id' => $event['toAccountId'] ?? null,
++		];
++	}
++
++	private function ensureEventUnused(int $importId, int $eventId, int $rowId): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id')->from('bc_statement_rows')
++			->where($qb->expr()->eq('import_id', $qb->createNamedParameter($importId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('reconciled_event_id', $qb->createNamedParameter($eventId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->neq('id', $qb->createNamedParameter($rowId, \PDO::PARAM_INT)))
++			->setMaxResults(1);
++		if ($qb->executeQuery()->fetch() !== false) {
++			throw new \InvalidArgumentException('Cash event is already reconciled to another statement row.');
++		}
++	}
++
++	private function ensureReferenceTargetIsConsistent(int $workspaceId, int $accountId, string $refHash, int $eventId): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('reconciled_event_id')->from('bc_statement_rows')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('account_id', $qb->createNamedParameter($accountId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('source_ref_hash', $qb->createNamedParameter($refHash)))
++			->andWhere($qb->expr()->isNotNull('reconciled_event_id'))
++			->andWhere($qb->expr()->neq('reconciled_event_id', $qb->createNamedParameter($eventId, \PDO::PARAM_INT)))
++			->setMaxResults(1);
++		if ($qb->executeQuery()->fetch() !== false) {
++			throw new \InvalidArgumentException('This source transaction reference already identifies a different cash event.');
++		}
++	}
++
++	private function updateRowReconciliation(int $workspaceId, int $rowId, int $eventId, string $previewHash, string $userId): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('bc_statement_rows')->set('reconciled_event_id', $qb->createNamedParameter($eventId, \PDO::PARAM_INT))
++			->set('reconciled_by', $qb->createNamedParameter($userId))
++			->set('reconciled_at', $qb->createNamedParameter($this->now()))
++			->set('preview_hash', $qb->createNamedParameter($previewHash))
++			->set('updated_at', $qb->createNamedParameter($this->now()))
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($rowId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->isNull('reconciled_event_id'));
++		if ($qb->executeStatement() !== 1) {
++			throw new \InvalidArgumentException('Statement row changed; preview the reconciliation again.');
++		}
++	}
++
++	private function now(): string
++	{
++		$time = $this->timeFactory?->getDateTime() ?? new \DateTime('now', new \DateTimeZone('UTC'));
++		return $time->format('Y-m-d H:i:s');
++	}
++}
+--- /dev/null
++++ b/lib/Controller/StatementApiController.php
+@@ -0,0 +1,115 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\StatementImportService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++final class StatementApiController extends Controller {
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private readonly AccessControlService $access,
++		private readonly StatementImportService $statements,
++		private readonly IL10N $l10n,
++	) { parent::__construct($appName, $request); }
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function listImports(int $workspaceId, int $accountId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->statements->listImportsForAccount(
++			$workspaceId, $uid, $accountId, $this->integer('afterId', 0), $this->integer('limit', 25),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function previewImport(int $workspaceId, int $accountId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->statements->previewImport(
++			$workspaceId, $uid, $accountId, $this->text('csv'), $this->object('mapping'), $this->optionalObject('closingBalance'),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function confirmImport(int $workspaceId, int $accountId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->statements->importCsv(
++			$workspaceId, $uid, $accountId, $this->text('csv'), $this->object('mapping'),
++			$this->text('previewHash'), $this->optionalObject('closingBalance'),
++		), 201);
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function readRows(int $workspaceId, int $importId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->statements->previewReconciliation(
++			$workspaceId, $uid, $importId, $this->integer('afterId', 0), $this->integer('limit', 50),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function reconcile(int $workspaceId, int $importId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->statements->confirmReconciliation(
++			$workspaceId, $uid, $importId, $this->object('selections'), $this->object('rowPreviewHashes'),
++		));
++	}
++
++	private function respond(callable $action, int $status = 200): JSONResponse {
++		try {
++			return new JSONResponse($action($this->access->currentUserId()), $status);
++		} catch (NotAuthenticatedException) {
++			return new JSONResponse(['message' => $this->l10n->t('Log in to continue.')], 401);
++		} catch (AccessDeniedException) {
++			return new JSONResponse(['message' => $this->l10n->t('This treasury operation is not available to you.')], 403);
++		} catch (ConflictException $failure) {
++			return new JSONResponse(['message' => $this->l10n->t($failure->getMessage()), 'error' => $failure->getErrorCode()], 409);
++		} catch (\InvalidArgumentException $failure) {
++			return new JSONResponse(['message' => $this->l10n->t($failure->getMessage()), 'error' => 'invalid_input'], 400);
++		}
++	}
++
++	private function integer(string $key, int $fallback): int {
++		$raw = $this->request->getParam($key, $fallback);
++		$parsed = is_int($raw) || is_string($raw) ? filter_var($raw, FILTER_VALIDATE_INT) : false;
++		if ($parsed === false || $parsed < 0) {
++			throw new \InvalidArgumentException('Invalid statement page.');
++		}
++		return $parsed;
++	}
++
++	private function text(string $key): string {
++		$value = $this->request->getParam($key);
++		if (!is_string($value) || $value === '') {
++			throw new \InvalidArgumentException('Enter the required statement details.');
++		}
++		return $value;
++	}
++
++	private function object(string $key): array {
++		return $this->optionalObject($key) ?? throw new \InvalidArgumentException('Enter the required statement details.');
++	}
++
++	private function optionalObject(string $key): ?array {
++		$value = $this->request->getParam($key);
++		if ($value === null) {
++			return null;
++		}
++		if (!is_array($value) || $value === [] || array_is_list($value)) {
++			throw new \InvalidArgumentException('Statement details must be an object.');
++		}
++		return $value;
++	}
++}
+--- /dev/null
++++ b/templates/treasury-statements.php
+@@ -0,0 +1,62 @@
++<?php
++/** @var \OCP\IL10N $l */
++?>
++<section class="bc-card bc-section" aria-labelledby="bc-treasury-statement-title" data-bc-treasury-statements>
++	<h2 id="bc-treasury-statement-title"><?php p($l->t('Bank statements')); ?></h2>
++	<p data-statement-account-hint class="bc-callout bc-callout--info" role="status"><?php p($l->t('Select a cash account to review its statements.')); ?></p>
++	<div data-statement-content hidden>
++		<label class="bc-field">
++			<span class="bc-field__label"><?php p($l->t('Statement import')); ?></span>
++			<select class="bc-input" data-statement-imports></select>
++		</label>
++		<button class="button" type="button" data-statement-imports-more hidden><?php p($l->t('Load more statements')); ?></button>
++		<?php if ($canManage): ?>
++		<details>
++			<summary><?php p($l->t('Import statement CSV')); ?></summary>
++			<form class="bc-form-grid" data-statement-import-form>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Statement file')); ?></span><input class="bc-input" name="statement" type="file" accept=".csv,text/csv,text/plain" required></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Date column')); ?></span><input class="bc-input" name="dateColumn" maxlength="200" required></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Amount column')); ?></span><input class="bc-input" name="amountColumn" maxlength="200" required></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Description column')); ?></span><input class="bc-input" name="descriptionColumn" maxlength="200" required></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Reference column')); ?></span><input class="bc-input" name="referenceColumn" maxlength="200"></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Date format')); ?></span><select class="bc-input" name="dateFormat">
++					<option value="Y-m-d">2026-03-26</option><option value="d/m/Y">26/03/2026</option>
++					<option value="m/d/Y">03/26/2026</option><option value="d.m.Y">26.03.2026</option>
++					<option value="Y/m/d">2026/03/26</option><option value="d-m-Y">26-03-2026</option>
++				</select></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Field delimiter')); ?></span><select class="bc-input" name="delimiter">
++					<option value=",">,</option><option value=";">;</option><option value="tab"><?php p($l->t('Tab')); ?></option>
++				</select></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Decimal separator')); ?></span><select class="bc-input" name="decimalSeparator"><option value=".">.</option><option value=",">,</option></select></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Digit grouping separator')); ?></span><select class="bc-input" name="groupSeparator">
++					<option value=""><?php p($l->t('None')); ?></option><option value=".">.</option><option value=",">,</option><option value=" "><?php p($l->t('Space')); ?></option>
++				</select></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Statement closing date')); ?></span><input class="bc-input" name="closingDate" maxlength="20" aria-describedby="bc-statement-closing-hint"><small id="bc-statement-closing-hint"><?php p($l->t('Use the selected statement date format.')); ?></small></label>
++				<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Statement closing balance')); ?></span><input class="bc-input" name="closingBalance" inputmode="decimal" maxlength="40"></label>
++				<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Preview statement')); ?></button></div>
++				<div data-statement-import-preview aria-live="polite" hidden></div>
++				<button type="button" class="button primary" data-statement-import-confirm hidden><?php p($l->t('Confirm statement import')); ?></button>
++			</form>
++		</details>
++		<?php endif; ?>
++		<div data-statement-rows hidden>
++			<p data-statement-summary aria-live="polite"></p>
++			<div class="bc-table-scroll" tabindex="0" role="region" aria-label="<?php p($l->t('Statement rows')); ?>">
++				<table class="bc-table"><thead><tr>
++					<th scope="col"><?php p($l->t('Date')); ?></th><th scope="col"><?php p($l->t('Description')); ?></th>
++					<th scope="col"><?php p($l->t('Amount')); ?></th><th scope="col"><?php p($l->t('Match')); ?></th>
++				</tr></thead><tbody data-statement-table></tbody></table>
++			</div>
++			<div class="bc-form-actions">
++				<button type="button" class="button" data-statement-first hidden><?php p($l->t('First page')); ?></button>
++				<button type="button" class="button" data-statement-more hidden><?php p($l->t('Next page')); ?></button>
++				<?php if ($canManage): ?><button type="button" class="button" data-statement-match-preview disabled><?php p($l->t('Review reconciliation')); ?></button><?php endif; ?>
++			</div>
++			<?php if ($canManage): ?>
++				<p data-statement-match-description aria-live="polite" hidden></p>
++				<button type="button" class="button primary" data-statement-match-confirm hidden><?php p($l->t('Confirm reconciliation')); ?></button>
++			<?php endif; ?>
++		</div>
++		<p class="bc-callout bc-callout--info" data-statement-status role="status" hidden></p>
++	</div>
++</section>
+--- /dev/null
++++ b/js/treasury-statements.js
+@@ -0,0 +1,258 @@
++(function () {
++	'use strict';
++
++	const treasury = document.querySelector('[data-bc-treasury]');
++	const root = document.querySelector('[data-bc-treasury-statements]');
++	if (!treasury || !root) return;
++	const t = (message) => typeof window.t === 'function' ? window.t('budgetcheck', message) : message;
++	const field = (name) => root.querySelector(`[data-statement-${name}]`);
++	const accountSelect = treasury.querySelector('[data-treasury-account-select]');
++	const imports = field('imports');
++	const form = field('import-form');
++	const canManage = Boolean(form);
++	let accountId = 0;
++	let account;
++	let importCursor = null;
++	let rowPage;
++	let importPlan;
++	let matchPlan;
++	let generation = 0;
++
++	async function call(path, body, afterId = 0) {
++		const url = new URL(treasury.dataset.apiBase.replace(/\/$/, '') + path, location.href);
++		if (afterId) url.searchParams.set('afterId', String(afterId));
++		const init = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
++		if (body !== undefined) {
++			init.method = 'POST';
++			init.headers['Content-Type'] = 'application/json';
++			init.headers.requesttoken = window.OC?.requestToken || '';
++			init.body = JSON.stringify(body);
++		}
++		const response = await fetch(url, init);
++		const data = await response.json().catch(() => null);
++		if (!response.ok || !data) throw new Error(data?.message || `${t('The treasury request failed.')} (${response.status})`);
++		return data;
++	}
++
++	function notify(text, error = false) {
++		const status = field('status');
++		status.hidden = !text;
++		status.textContent = text;
++		status.classList.toggle('bc-callout--error', error);
++		status.classList.toggle('bc-callout--info', !error);
++	}
++
++	function formatAmount(amount) {
++		if (amount == null) return '—';
++		const options = { style: 'currency', currency: account.currencyCode, minimumFractionDigits: account.currencyDecimals };
++		return new Intl.NumberFormat(document.documentElement.lang || undefined, options).format(amount / 10 ** account.currencyDecimals);
++	}
++
++	function statementPath(id = accountId) { return `/${id}/statements`; }
++	function rowPath(id = Number(imports.value)) { return `/../statements/${id}/rows`; }
++
++	async function loadImports(afterId = 0, selected = Number(imports.value)) {
++		const version = generation;
++		const page = await call(statementPath(), undefined, afterId);
++		if (version !== generation) return;
++		if (!afterId) imports.replaceChildren(new Option(t('Select a statement'), ''));
++		for (const item of page.items) imports.add(new Option(`#${item.id} • ${item.closingDate || item.createdAt} • ${item.totalRows}`, String(item.id)));
++		if (selected && ![...imports.options].some(option => option.value === String(selected))) {
++			imports.add(new Option(`#${selected}`, String(selected)));
++		}
++		imports.value = selected ? String(selected) : '';
++		importCursor = page.nextAfterId;
++		field('imports-more').hidden = importCursor == null;
++	}
++
++	function clearMatch() {
++		matchPlan = null;
++		if (canManage) {
++			field('match-confirm').hidden = true;
++			field('match-description').hidden = true;
++		}
++	}
++
++	const statuses = {
++		not_matchable: 'Review input', known_source_reference: 'Known statement reference',
++		single_fingerprint_candidate: 'One suggested match', ambiguous_fingerprint_candidates: 'Several possible matches',
++		no_candidate: 'No match found', already_reconciled: 'Reconciled',
++	};
++
++	function renderRow(data) {
++		const row = document.createElement('tr');
++		row.dataset.statementRowId = data.id;
++		for (const value of [data.bookedOn ?? '—', data.description ?? '—', formatAmount(data.signedAmountMinor)]) {
++			row.insertCell().textContent = value;
++		}
++		const match = row.insertCell();
++		const label = t(statuses[data.matchKind] ?? 'Review input');
++		if (data.reconciledEventId) {
++			match.textContent = `${label} #${data.reconciledEventId}`;
++		} else if (canManage && data.candidates?.length) {
++			const select = document.createElement('select');
++			select.className = 'bc-input';
++			select.dataset.statementMatchRow = data.id;
++			select.setAttribute('aria-label', `${t('Cash event for row')} ${data.rowNumber}`);
++			select.append(new Option(label, ''));
++			for (const candidate of data.candidates) select.add(new Option(`#${candidate.id} • ${candidate.concept ?? '—'}`, String(candidate.id)));
++			match.append(select);
++		} else {
++			match.textContent = label;
++		}
++		return row;
++	}
++
++	async function loadRows(afterId = 0) {
++		const version = generation;
++		const id = Number(imports.value);
++		clearMatch();
++		if (!id) { field('rows').hidden = true; return; }
++		const page = await call(rowPath(id), undefined, afterId);
++		if (version !== generation || Number(imports.value) !== id) return;
++		rowPage = page;
++		field('table').replaceChildren(...page.rows.map(renderRow));
++		field('summary').textContent = [
++			`${t('Rows')} ${page.totals.total}`,
++			`${t('Reconciled')} ${page.totals.reconciled}`,
++			`${t('Pending rows')} ${page.totals.pending}`,
++		].join(' • ');
++		if (canManage) field('match-preview').disabled = !field('table').querySelector('[data-statement-match-row]');
++		field('first').hidden = !afterId;
++		field('more').hidden = page.nextAfterId == null;
++		field('rows').hidden = false;
++	}
++
++	function clearImport() {
++		importPlan = null;
++		field('import-preview').hidden = true;
++		field('import-confirm').hidden = true;
++	}
++
++	async function withButton(button, action) {
++		if (button.disabled) return;
++		button.disabled = true;
++		try {
++			await action();
++		} catch (error) {
++			notify(error.message, true);
++		} finally {
++			button.disabled = false;
++		}
++	}
++
++	async function chooseAccount() {
++		const version = ++generation;
++		accountId = Number(accountSelect.value);
++		const selected = accountId;
++		field('content').hidden = true;
++		field('rows').hidden = true;
++		field('account-hint').hidden = Boolean(accountId);
++		if (canManage) clearImport();
++		clearMatch();
++		if (!selected) return;
++		try {
++			const result = await call(`/${selected}`);
++			if (version !== generation) return;
++			account = result.account;
++			await loadImports(0, 0);
++			if (version === generation) field('content').hidden = false;
++			notify('');
++		} catch (error) {
++			field('content').hidden = false;
++			notify(error.message, true);
++		}
++	}
++
++	if (canManage) {
++		let formRevision = 0;
++		const submit = form.querySelector('[type=submit]');
++		form.addEventListener('input', () => { ++formRevision; clearImport(); });
++		form.addEventListener('submit', event => {
++			event.preventDefault();
++			withButton(submit, async () => {
++				const version = generation;
++				const revision = formRevision;
++				const file = form.elements.statement.files[0];
++				if (!file || file.size > 5000000) throw new Error(t('Choose a CSV file up to 5 MB.'));
++				const values = new FormData(form);
++				const mapping = Object.fromEntries(['dateColumn', 'amountColumn', 'descriptionColumn', 'dateFormat',
++					'decimalSeparator', 'groupSeparator', 'delimiter'].map(key => [key, values.get(key)]));
++				if (mapping.delimiter === 'tab') mapping.delimiter = '\t';
++				if (values.get('referenceColumn')) mapping.referenceColumn = values.get('referenceColumn');
++				const input = { csv: await file.text(), mapping };
++				if (values.get('closingDate') || values.get('closingBalance')) {
++					input.closingBalance = { date: values.get('closingDate'), amount: values.get('closingBalance') };
++				}
++				const path = statementPath();
++				const preview = await call(path + '/preview', input);
++				if (version !== generation || revision !== formRevision) return;
++				importPlan = { input, preview, path };
++				const summary = document.createElement('p');
++				summary.textContent = [
++					`${t('Rows')} ${preview.totalRows}`, `${t('Valid')} ${preview.validRows}`,
++					`${t('Review input')} ${preview.invalidRows}`, `${t('Duplicates')} ${preview.duplicateReferences}`,
++				].join(' • ');
++				const sample = document.createElement('ol');
++				for (const row of preview.rows) {
++					const item = document.createElement('li');
++					item.textContent = [row.bookedOn ?? '—', row.description ?? '—', formatAmount(row.signedAmountMinor),
++						...row.errors.map(error => t(error))].join(' • ');
++					sample.append(item);
++				}
++				field('import-preview').replaceChildren(summary, sample);
++				field('import-preview').hidden = field('import-confirm').hidden = false;
++				notify('');
++			});
++		});
++		field('import-confirm').addEventListener('click', () => withButton(field('import-confirm'), async () => {
++			if (!importPlan) return;
++			const { path, input, preview } = importPlan;
++			const version = generation;
++			const saved = await call(path, { ...input, previewHash: preview.previewHash });
++			if (version !== generation) return;
++			form.reset();
++			clearImport();
++			await loadImports(0, saved.importId);
++			await loadRows();
++			notify(t('Saved.'));
++		}));
++		field('table').addEventListener('change', clearMatch);
++		field('match-preview').addEventListener('click', () => {
++			const selections = {};
++			const rowPreviewHashes = {};
++			const approved = [];
++			for (const input of field('table').querySelectorAll('[data-statement-match-row]')) {
++				if (!input.value) continue;
++				const row = rowPage.rows.find(item => item.id === Number(input.dataset.statementMatchRow));
++				selections[row.id] = Number(input.value);
++				rowPreviewHashes[row.id] = row.rowPreviewHash;
++				approved.push(`#${row.rowNumber} → #${input.value}`);
++			}
++			if (!approved.length) { notify(t('Select at least one match.'), true); return; }
++			matchPlan = { selections, rowPreviewHashes };
++			field('match-description').textContent = approved.join(' • ');
++			field('match-description').hidden = field('match-confirm').hidden = false;
++			notify('');
++		});
++		field('match-confirm').addEventListener('click', () => withButton(field('match-confirm'), async () => {
++			if (!matchPlan) return;
++			const id = Number(imports.value);
++			const version = generation;
++			await call(`/../statements/${id}/reconcile`, matchPlan);
++			if (version !== generation || Number(imports.value) !== id) return;
++			await loadRows(rowPage.afterId);
++			notify(t('Reconciliation saved.'));
++			treasury.dispatchEvent(new CustomEvent('budgetcheck:treasury-refresh'));
++		}));
++	}
++
++	accountSelect.addEventListener('change', chooseAccount);
++	treasury.addEventListener('budgetcheck:treasury-account-selected', () => {
++		if (accountId !== Number(accountSelect.value)) chooseAccount();
++	});
++	imports.addEventListener('change', () => loadRows().catch(error => notify(error.message, true)));
++	field('imports-more').addEventListener('click', () => withButton(field('imports-more'), () => loadImports(importCursor)));
++	field('first').addEventListener('click', () => withButton(field('first'), () => loadRows()));
++	field('more').addEventListener('click', () => withButton(field('more'), () => loadRows(rowPage.nextAfterId)));
++})();

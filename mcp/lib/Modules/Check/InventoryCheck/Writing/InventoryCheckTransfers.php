@@ -40,7 +40,9 @@ final class InventoryCheckTransfers {
         if ($this->rules->currentScale() !== $scale) {
             throw new \InvalidArgumentException('InventoryCheck quantity units changed. Review the transfer again.');
         }
-        $lotCode = $this->rules->normalizeLotCode($arguments['lotCode'] ?? null, (string)($item['trackMode'] ?? 'none'));
+        $trackMode = (string)($item['trackMode'] ?? 'none');
+        $this->native->requireTrackedSource($trackMode);
+        $lotCode = $this->rules->normalizeLotCode($arguments['lotCode'] ?? null, $trackMode);
         $reason = $this->rules->normalizeReason($arguments['reason'] ?? null);
         $from = $this->native->locations()->get($uid, $source);
         $to = $this->native->locations()->get($uid, $destination);
@@ -49,7 +51,7 @@ final class InventoryCheckTransfers {
             'fromLocationId' => $source, 'fromLocationName' => (string)($from['name'] ?? ''),
             'toLocationId' => $destination, 'toLocationName' => (string)($to['name'] ?? ''),
             'quantityStorage' => $qty, 'quantity' => $this->rules->toDisplay($qty),
-            'quantityScale' => $scale, 'reason' => $reason, 'lotCode' => $lotCode,
+            'quantityScale' => $scale, 'reason' => $reason, 'lotCode' => $lotCode, 'trackMode' => $trackMode,
         ]];
     }
 

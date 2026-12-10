@@ -1,0 +1,1244 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index 68cd051..793ddf9 100644
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -317,7 +317,7 @@ Almanya Federal Araştırma, Teknoloji ve Uzay Bakanlığı (BMFTR) TicketCheck'
+ 	<screenshot small-thumbnail="https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-ticketcheck/main/screenshots/appstore/05.png">https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-ticketcheck/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot small-thumbnail="https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-ticketcheck/main/screenshots/appstore/06.png">https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-ticketcheck/main/screenshots/appstore/06.png</screenshot>
+ 
+-	<version>2.7.0</version>
++	<version>2.7.0.1</version>
+ 	<licence>agpl</licence>
+ 	<author>Lara Raffel</author>
+ 	<author>Alexander Mäule</author>
+diff --git a/appinfo/version b/appinfo/version
+index ec1cf33..ada62a2 100644
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-2.6.3
++2.7.0.1
+diff --git a/lib/AppInfo/Application.php b/lib/AppInfo/Application.php
+index 996d602..8d7465c 100644
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -395,6 +395,19 @@ class Application extends App implements IBootstrap
+                 $c->get(\OCP\IGroupManager::class),
+             );
+         });
++        // FC-DFC-REPORT — server-side DefectCheck intake; no HTTP route.
++        $context->registerService(\OCA\Ticketcheck\Public\DefectReportWriteFacade::class, function ($c) {
++            return new \OCA\Ticketcheck\Public\DefectReportWriteFacade(
++                $c->get(\OCA\Ticketcheck\Service\TicketService::class),
++                $c->get(\OCA\Ticketcheck\Service\GuestIdentityService::class),
++                $c->get(\OCA\Ticketcheck\Service\GuestInviteService::class),
++                $c->get(\OCA\Ticketcheck\Service\PortalActorResolver::class),
++                $c->get(\OCA\Ticketcheck\Service\IdempotencyService::class),
++                $c->get(\OCA\Ticketcheck\Service\HtmlSanitizerService::class),
++                $c->get(\Psr\Log\LoggerInterface::class),
++                $c->get(\OCA\Ticketcheck\Service\TicketCategoryService::class),
++            );
++        });
+         // FC-WCHK-EXPORT — one-way escalation export for whistlecheck;
+         // explicit registration keeps Server::get(FQCN) deterministic.
+         $context->registerService(\OCA\Ticketcheck\Public\EscalationTicketWriteFacade::class, function ($c) {
+diff --git a/lib/Public/DefectReportWriteFacade.php b/lib/Public/DefectReportWriteFacade.php
+new file mode 100644
+index 0000000..d1eec70
+--- /dev/null
++++ b/lib/Public/DefectReportWriteFacade.php
+@@ -0,0 +1,394 @@
++<?php
++
++declare(strict_types=1);
++
++/**
++ * Facade contract `FC-DFC-REPORT` — structured defect-report intake INTO
++ * TicketCheck from anonymous external reporters.
++ *
++ * Called server-side only (e.g. by DefectCheck) after the caller has already
++ * run its own abuse boundary (rate-limit, honeypot, upload validation).
++ * Unlike the escalation facade there is no acting NC user: reporters are
++ * anonymous. This facade instead takes a guest-actor descriptor:
++ *
++ *   - reporterEmail present → a portal guest identity is resolved/created and
++ *     bound as the ticket's actor (`portal:<id>`) — the requester-ticket path
++ *     the guest portal already uses;
++ *   - reporterEmail null → an actorless provenance ticket (created_by
++ *     'defect-report', placeholder .invalid customer address);
++ *   - staged files are caller-resolved temp descriptors ingested through the
++ *     same actor-free path as inbound-mail attachments;
++ *   - idempotent per idempotencyKey; never throws — every outcome is a
++ *     {@see FacadeResult}.
++ *
++ * linkReporter() powers the post-submit "want to track this?" flow: it binds
++ * a guest identity to an existing (possibly anonymous) ticket and triggers
++ * the standard portal invite mail.
++ *
++ * @copyright Copyright (c) 2026, Lara Raffel, Alexander Mäule and Hauke Klünder
++ * @license AGPL-3.0-or-later
++ */
++
++namespace OCA\Ticketcheck\Public;
++
++use OCA\Ticketcheck\Exception\CompanionConflictException;
++use OCA\Ticketcheck\Exception\CompanionValidationException;
++use OCA\Ticketcheck\Service\GuestIdentityService;
++use OCA\Ticketcheck\Service\GuestInviteService;
++use OCA\Ticketcheck\Service\HtmlSanitizerService;
++use OCA\Ticketcheck\Service\IdempotencyService;
++use OCA\Ticketcheck\Service\PortalActorResolver;
++use OCA\Ticketcheck\Service\TicketCategoryService;
++use OCA\Ticketcheck\Service\TicketService;
++use Psr\Log\LoggerInterface;
++
++final class DefectReportWriteFacade
++{
++	public const FACADE_VERSION = 1;
++
++	private const MAX_TITLE_LEN = 200;
++	private const MAX_DESCRIPTION_LEN = 20000;
++	private const MAX_NAME_LEN = 190;
++	private const MAX_PHONE_LEN = 64;
++	private const MAX_SLUG_LEN = 64;
++	private const MAX_ATTACHMENTS = 10;
++	private const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
++	private const IDEM_SCOPE = 'dfc_report';
++	private const LINK_IDEM_SCOPE = 'dfc_link';
++	private const ACTOR = 'defect-report';
++
++	public function __construct(
++		private readonly TicketService $ticketService,
++		private readonly GuestIdentityService $identities,
++		private readonly GuestInviteService $invites,
++		private readonly PortalActorResolver $actorResolver,
++		private readonly IdempotencyService $idempotency,
++		private readonly HtmlSanitizerService $sanitizer,
++		private readonly LoggerInterface $logger,
++		private readonly ?TicketCategoryService $ticketCategories = null,
++	) {
++	}
++
++	public function createTicket(DefectReportWriteRequest $req): FacadeResult
++	{
++		$validation = $this->validateRequest($req);
++		if ($validation !== null) {
++			return $validation;
++		}
++
++		// Defense in depth (NN-09): never trust the caller already sanitized.
++		$description = self::htmlToText($this->sanitizer->sanitize($req->descriptionHtml));
++		if ($description === '') {
++			return FacadeResult::failure('validation_failed', 'Description must not be empty', ['fields' => ['descriptionHtml']]);
++		}
++
++		$identity = null;
++		if ($req->reporterEmail !== null) {
++			try {
++				$identity = $this->identities->findOrCreate(
++					strtolower($req->reporterEmail),
++					$req->reporterDisplayName ?? $req->reporterEmail,
++					self::ACTOR,
++					$req->reporterLocale,
++				);
++			} catch (\Throwable $e) {
++				$this->logger->error('DefectReportWriteFacade identity resolution failed: ' . get_class($e));
++				return FacadeResult::failure('internal_error', 'Ticket creation failed');
++			}
++			if ($identity->getStatus() !== GuestIdentityService::STATUS_ACTIVE) {
++				return FacadeResult::failure('permission_denied', 'Reporter identity is not active');
++			}
++		}
++
++		try {
++			$payload = $this->runIdempotent(self::IDEM_SCOPE, $req->idempotencyKey, function () use ($req, $description, $identity): array {
++				$customerName = $req->reporterDisplayName
++					?? ($identity !== null ? (string)$identity->getDisplayName() : '');
++
++				if ($identity !== null) {
++					// Guest-actor path: the same requester-ticket write the
++					// portal runs — created_by 'portal:<id>', created_by_guest.
++					// This anonymous intake never sends external mail. Reporter
++					// tracking is a separate explicit linkReporter() operation.
++					$ticket = $this->actorResolver->withGuestActor(
++						$identity,
++						fn () => $this->ticketService->createTicket([
++							'title' => $req->title,
++							'description' => $description,
++							'category' => $req->categoryKey,
++							'priority' => 'normal',
++							'project_id' => $req->projectId,
++							'customer_email' => $req->reporterEmail,
++							'customer_name' => $customerName !== '' ? $customerName : $req->reporterEmail,
++							'created_by_guest' => true,
++						], false)
++					);
++				} else {
++					$ticket = $this->ticketService->createTicketFromDefectReport([
++						'title' => $req->title,
++						'description' => $description,
++						'category' => $req->categoryKey,
++						'priority' => 'normal',
++						'project_id' => $req->projectId,
++						'customer_name' => $customerName,
++						'reference_code' => $req->internalReportRef,
++					], false);
++				}
++
++				try {
++					$this->ingestStagedFiles((int)$ticket->getId(), $req->stagedFiles);
++				} catch (\Throwable $e) {
++					// Compensate like the portal create path: never leave an
++					// orphan ticket when the attach batch fails.
++					try {
++						$this->ticketService->deleteTicket((int)$ticket->getId());
++					} catch (\Throwable $cleanup) {
++						$this->logger->error('DefectReportWriteFacade attach failed; ticket compensation delete failed: ' . get_class($cleanup));
++					}
++					throw $e;
++				}
++
++				if ($req->internalReportRef !== null) {
++					try {
++						$this->ticketService->addInternalSystemNote(
++							(int)$ticket->getId(),
++							'Defect report ' . $req->internalReportRef . ' received via external form'
++							. ($req->formSlug !== '' ? ' "' . $req->formSlug . '"' : '') . '.',
++							'DefectCheck',
++							self::ACTOR
++						);
++					} catch (\Throwable $e) {
++						// The ticket is real; a missing provenance note must
++						// not turn success into a retry that mints a duplicate.
++						$this->logger->warning('DefectReportWriteFacade provenance note failed: ' . get_class($e));
++					}
++				}
++
++				return [
++					'ticketId' => $ticket->getId(),
++					'ticketNumber' => $ticket->getTicketNumber(),
++				];
++			});
++		} catch (CompanionValidationException $e) {
++			return FacadeResult::failure('validation_failed', 'Invalid idempotency key', ['fields' => ['idempotencyKey']]);
++		} catch (\Throwable $e) {
++			// Class + location only — exception text can carry bound input.
++			$this->logger->error('DefectReportWriteFacade failed: ' . get_class($e) . ' @ ' . $e->getFile() . ':' . $e->getLine());
++			return FacadeResult::failure('internal_error', 'Ticket creation failed');
++		}
++
++		if (!isset($payload['ticketId'], $payload['ticketNumber'])) {
++			$this->logger->error('DefectReportWriteFacade: malformed idempotency payload');
++			return FacadeResult::failure('internal_error', 'Ticket creation failed');
++		}
++
++
++		return FacadeResult::success([
++			'ticketId' => (int)$payload['ticketId'],
++			'ticketNumber' => (string)$payload['ticketNumber'],
++			'guestIdentityId' => $identity !== null ? (int)$identity->getId() : null,
++		]);
++	}
++
++	/**
++	 * Post-submit "want to track this?" link (US-002): resolve/create the
++	 * guest identity, bind it to an existing ticket, trigger the standard
++	 * portal invite mail. Idempotent per (ticketId, email) via the caller's
++	 * idempotency key — repeated calls converge on the cached result and
++	 * never resend the invite.
++	 */
++	public function linkReporter(string $idempotencyKey, int $ticketId, string $email, ?string $displayName): FacadeResult
++	{
++		$idempotencyKey = trim($idempotencyKey);
++		if ($idempotencyKey === '') {
++			return FacadeResult::failure('validation_failed', 'Idempotency key is required', ['fields' => ['idempotencyKey']]);
++		}
++		$email = strtolower(trim($email));
++		if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
++			return FacadeResult::failure('validation_failed', 'Invalid email address', ['fields' => ['email']]);
++		}
++		if ($ticketId <= 0) {
++			return FacadeResult::failure('not_found', 'Ticket not found');
++		}
++		if ($displayName !== null && mb_strlen($displayName) > self::MAX_NAME_LEN) {
++			return FacadeResult::failure('validation_failed', 'Display name too long', ['fields' => ['displayName']]);
++		}
++
++		try {
++			$ticket = $this->ticketService->getActiveTicket($ticketId);
++		} catch (\Throwable) {
++			return FacadeResult::failure('not_found', 'Ticket not found');
++		}
++		$ticketId = (int)$ticket->getId();
++
++		$existing = strtolower(trim((string)$ticket->getCustomerEmail()));
++		$isPlaceholder = $existing === '' || str_ends_with($existing, '.invalid');
++		if (!$isPlaceholder && $existing !== $email) {
++			// A different real contact already claimed this ticket — never
++			// reassign another reporter's tracking silently.
++			return FacadeResult::failure('conflict', 'Ticket already linked to a different contact');
++		}
++
++		try {
++			$payload = $this->runIdempotent(self::LINK_IDEM_SCOPE, $idempotencyKey, function () use ($ticketId, $email, $displayName, $existing, $isPlaceholder): array {
++				[$identity, $reused] = $this->identities->findOrCreateWithReuse(
++					$email,
++					$displayName ?? $email,
++					self::ACTOR
++				);
++				if ($identity->getStatus() !== GuestIdentityService::STATUS_ACTIVE) {
++					return ['identityId' => 0, 'linked' => false, 'inviteSent' => false, 'inactive' => true];
++				}
++
++				$alreadyLinked = !$isPlaceholder && $existing === $email;
++				if (!$alreadyLinked) {
++					$this->ticketService->updateTicket($ticketId, [
++						'customer_email' => $email,
++						'customer_name' => trim((string)($displayName ?? '')) !== ''
++							? $displayName
++							: (string)$identity->getDisplayName(),
++					]);
++				}
++
++				// The invite is the tracking link itself — send it even when
++				// the ticket already carried this email (contact-at-submit),
++				// otherwise the opt-in would be a dead end. Idempotency on the
++				// caller key makes repeats converge without resending.
++				$inviteSent = $this->invites->sendInvite((int)$identity->getId());
++
++				return [
++					'identityId' => (int)$identity->getId(),
++					'linked' => true,
++					'inviteSent' => $inviteSent,
++					'alreadyLinked' => $alreadyLinked,
++					'identityReused' => $reused,
++				];
++			});
++		} catch (CompanionValidationException $e) {
++			return FacadeResult::failure('validation_failed', 'Invalid idempotency key', ['fields' => ['idempotencyKey']]);
++		} catch (\Throwable $e) {
++			$this->logger->error('DefectReportWriteFacade linkReporter failed: ' . get_class($e) . ' @ ' . $e->getFile() . ':' . $e->getLine());
++			return FacadeResult::failure('internal_error', 'Reporter linking failed');
++		}
++
++		if (($payload['inactive'] ?? false) === true) {
++			return FacadeResult::failure('permission_denied', 'Reporter identity is not active');
++		}
++		if (!isset($payload['identityId'])) {
++			$this->logger->error('DefectReportWriteFacade linkReporter: malformed payload');
++			return FacadeResult::failure('internal_error', 'Reporter linking failed');
++		}
++
++		return FacadeResult::success([
++			'guestIdentityId' => (int)$payload['identityId'],
++			'linked' => (bool)($payload['linked'] ?? false),
++			'inviteSent' => (bool)($payload['inviteSent'] ?? false),
++			'alreadyLinked' => (bool)($payload['alreadyLinked'] ?? false),
++		]);
++	}
++
++	private function validateRequest(DefectReportWriteRequest $req): ?FacadeResult
++	{
++		if ($req->formSlug === '' || mb_strlen($req->formSlug) > self::MAX_SLUG_LEN) {
++			return FacadeResult::failure('validation_failed', 'formSlug is required', ['fields' => ['formSlug']]);
++		}
++		if ($req->title === '' || mb_strlen($req->title) > self::MAX_TITLE_LEN) {
++			return FacadeResult::failure('validation_failed', 'Title must be 1–200 characters', ['fields' => ['title']]);
++		}
++		if (trim($req->descriptionHtml) === '' || mb_strlen($req->descriptionHtml) > self::MAX_DESCRIPTION_LEN) {
++			return FacadeResult::failure('validation_failed', 'Description must be 1–20000 characters', ['fields' => ['descriptionHtml']]);
++		}
++		$categoryOk = $this->ticketCategories !== null
++			? $this->ticketCategories->isEnabledKey($req->categoryKey)
++			: in_array($req->categoryKey, \OCA\Ticketcheck\Db\Ticket::getCategories(), true);
++		if (!$categoryOk) {
++			return FacadeResult::failure('validation_failed', 'Unknown category', ['fields' => ['categoryKey']]);
++		}
++		if ($req->reporterEmail !== null && !filter_var($req->reporterEmail, FILTER_VALIDATE_EMAIL)) {
++			return FacadeResult::failure('validation_failed', 'Invalid email address', ['fields' => ['reporterEmail']]);
++		}
++		if ($req->reporterDisplayName !== null && mb_strlen($req->reporterDisplayName) > self::MAX_NAME_LEN) {
++			return FacadeResult::failure('validation_failed', 'Display name too long', ['fields' => ['reporterDisplayName']]);
++		}
++		if ($req->reporterPhone !== null && mb_strlen($req->reporterPhone) > self::MAX_PHONE_LEN) {
++			return FacadeResult::failure('validation_failed', 'Phone too long', ['fields' => ['reporterPhone']]);
++		}
++		if (count($req->stagedFiles) > self::MAX_ATTACHMENTS) {
++			return FacadeResult::failure('validation_failed', 'Too many attachments', ['fields' => ['attachments']]);
++		}
++		foreach ($req->stagedFiles as $file) {
++			$tmp = (string)($file['tmpPath'] ?? '');
++			$name = trim((string)($file['originalName'] ?? ''));
++			$size = (int)($file['size'] ?? 0);
++			if ($tmp === '' || $name === '' || $size <= 0 || $size > self::MAX_ATTACHMENT_BYTES) {
++				return FacadeResult::failure('validation_failed', 'Invalid attachment descriptor', ['fields' => ['attachments']]);
++			}
++			if (!is_file($tmp) || filesize($tmp) !== $size) {
++				return FacadeResult::failure('validation_failed', 'Staged file missing or size mismatch', ['fields' => ['attachments']]);
++			}
++		}
++		return null;
++	}
++
++	/**
++	 * @param list<array{tmpPath:string,originalName:string,size:int,mimeType:string}> $files
++	 */
++	private function ingestStagedFiles(int $ticketId, array $files): void
++	{
++		foreach ($files as $file) {
++			$this->ticketService->addAttachmentFromEmail(
++				$ticketId,
++				(string)$file['tmpPath'],
++				(string)$file['originalName'],
++				(int)$file['size'],
++				(string)$file['mimeType'],
++				null,
++				self::ACTOR
++			);
++		}
++	}
++
++	/** Convert sanitized form HTML to the plain-text ticket storage convention. */
++	private static function htmlToText(string $html): string
++	{
++		$html = preg_replace('/<!--.*?-->/s', '', $html) ?? $html;
++		$html = preg_replace('#<(script|style|head|title|template|noscript|svg)\b[^>]*>.*?</\1>#is', '', $html) ?? $html;
++		$html = preg_replace('/<br\b[^>]*>/i', "\n", $html) ?? $html;
++		$html = preg_replace('/<hr\b[^>]*>/i', "\n", $html) ?? $html;
++		$html = preg_replace('/<(p|blockquote|tr)\b[^>]*>/i', "\n", $html) ?? $html;
++		$html = preg_replace('/<li\b[^>]*>/i', "\n- ", $html) ?? $html;
++		$html = preg_replace('#</(p|div|table|tr|ul|ol|h[1-6]|blockquote|pre|section|article|header|footer|form|fieldset|dl|dt|dd|address|main|aside|nav|figure|figcaption)>#i', "\n", $html) ?? $html;
++		$html = preg_replace('#</(td|th)>#i', "\t", $html) ?? $html;
++		$text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
++		$text = str_replace("\xC2\xA0", ' ', $text);
++		$text = str_replace(["\r\n", "\r"], "\n", $text);
++		$text = preg_replace('/[^\S\n]+\n/', "\n", $text) ?? $text;
++		$text = preg_replace('/\n[^\S\n]+/', "\n", $text) ?? $text;
++		$text = preg_replace('/\n{3,}/', "\n\n", $text) ?? $text;
++		return trim($text);
++	}
++
++
++	/**
++	 * Converge concurrent first-attempts on the winner's stored row — same
++	 * doctrine as the escalation facade (CompanionConflictException retry
++	 * loop, five attempts ≈ 375 ms, far above a ticket insert).
++	 *
++	 * @param callable():array<string,mixed> $operation
++	 * @return array<string,mixed>
++	 */
++	private function runIdempotent(string $scope, ?string $key, callable $operation): array
++	{
++		$attempts = 0;
++		while (true) {
++			try {
++				return $this->idempotency->run(self::ACTOR, $scope, $key, $operation);
++			} catch (CompanionConflictException $e) {
++				if (++$attempts >= 5) {
++					throw $e;
++				}
++				usleep(75_000);
++			}
++		}
++	}
++}
+diff --git a/lib/Public/DefectReportWriteRequest.php b/lib/Public/DefectReportWriteRequest.php
+new file mode 100644
+index 0000000..d30668d
+--- /dev/null
++++ b/lib/Public/DefectReportWriteRequest.php
+@@ -0,0 +1,92 @@
++<?php
++
++declare(strict_types=1);
++
++/**
++ * Request DTO for {@see DefectReportWriteFacade} (FC-DFC-REPORT).
++ *
++ * Server-side contract for sibling apps that accept structured defect
++ * reports from anonymous external reporters (defectcheck today). The caller
++ * passes a guest-actor descriptor — optional reporter contact plus the
++ * caller's own report identity — never an NC uid: anonymous intake has no
++ * actor, so the confused-deputy guard of the escalation facade does not
++ * apply here.
++ *
++ * stagedFiles carries caller-resolved temp file descriptors (absolute path
++ * + original name + size + mime). The facade deliberately knows nothing
++ * about the caller's staging id scheme — TicketCheck can never depend on a
++ * sibling's internals; the caller resolves its own temp ids before calling.
++ *
++ * @copyright Copyright (c) 2026, Lara Raffel, Alexander Mäule and Hauke Klünder
++ * @license AGPL-3.0-or-later
++ */
++
++namespace OCA\Ticketcheck\Public;
++
++/**
++ * @psalm-immutable
++ */
++final class DefectReportWriteRequest
++{
++	/**
++	 * @param list<array{tmpPath:string,originalName:string,size:int,mimeType:string}> $stagedFiles
++	 */
++	public function __construct(
++		public readonly string $formSlug,
++		public readonly string $idempotencyKey,
++		public readonly string $title,
++		public readonly string $descriptionHtml,
++		public readonly string $categoryKey = 'general',
++		public readonly ?int $projectId = null,
++		public readonly ?string $reporterDisplayName = null,
++		public readonly ?string $reporterEmail = null,
++		public readonly ?string $reporterPhone = null,
++		public readonly array $stagedFiles = [],
++		public readonly ?string $internalReportRef = null,
++		public readonly ?string $reporterLocale = null,
++	) {
++	}
++
++	/**
++	 * @param array<string, mixed> $input
++	 */
++	public static function fromArray(array $input): self
++	{
++		$files = [];
++		foreach ((array)($input['stagedFiles'] ?? $input['attachmentTempIds'] ?? []) as $file) {
++			if (!is_array($file)) {
++				continue;
++			}
++			$files[] = [
++				'tmpPath' => (string)($file['tmpPath'] ?? ''),
++				'originalName' => (string)($file['originalName'] ?? ''),
++				'size' => (int)($file['size'] ?? 0),
++				'mimeType' => (string)($file['mimeType'] ?? ''),
++			];
++		}
++		$projectId = $input['projectId'] ?? null;
++		return new self(
++			formSlug: trim((string)($input['formSlug'] ?? '')),
++			idempotencyKey: trim((string)($input['idempotencyKey'] ?? '')),
++			title: trim((string)($input['title'] ?? '')),
++			descriptionHtml: (string)($input['descriptionHtml'] ?? ''),
++			categoryKey: trim((string)($input['categoryKey'] ?? 'general')),
++			projectId: is_numeric($projectId) && (int)$projectId > 0 ? (int)$projectId : null,
++			reporterDisplayName: self::nullableString($input['reporterDisplayName'] ?? null),
++			reporterEmail: self::nullableString($input['reporterEmail'] ?? null),
++			reporterPhone: self::nullableString($input['reporterPhone'] ?? null),
++			stagedFiles: $files,
++			internalReportRef: self::nullableString($input['internalReportRef'] ?? null),
++			reporterLocale: self::nullableString($input['reporterLocale'] ?? null),
++		);
++	}
++
++	private static function nullableString(mixed $value): ?string
++	{
++		if ($value === null) {
++			return null;
++		}
++		$trimmed = trim((string)$value);
++		return $trimmed === '' ? null : $trimmed;
++	}
++}
+diff --git a/lib/Service/PortalActorResolver.php b/lib/Service/PortalActorResolver.php
+index 225bc31..6b24840 100644
+--- a/lib/Service/PortalActorResolver.php
++++ b/lib/Service/PortalActorResolver.php
+@@ -266,4 +266,44 @@ class PortalActorResolver
+         $alias = $this->aliases->findByUid($uid);
+         return $alias !== null ? self::actorForIdentity((int)$alias->getIdentityId()) : $uid;
+     }
++
++    /**
++     * Programmatic guest-actor binding for session-less callers (FC-DFC-REPORT,
++     * background flows). resolve() is cookie/session-based — a request without
++     * a portal cookie resolves to 'anonymous'. This seam binds a verified,
++     * persisted identity as the actor for exactly one operation and restores
++     * the previous resolution state in a finally block, the same shape as the
++     * escalation facade's setUser()/setUser(null) impersonation.
++     *
++     * NOT for HTTP paths — portal requests resolve via the session cookie.
++     * The bound identity must be active; a disabled/erased identity can never
++     * mint tickets through a facade.
++     *
++     * @template T
++     * @param callable():T $operation
++     * @return T
++     */
++    public function withGuestActor(GuestIdentity $identity, callable $operation): mixed
++    {
++        $id = $identity->getId();
++        if ($id === null || (int)$id <= 0) {
++            throw new \InvalidArgumentException('identity_not_persisted');
++        }
++        if ($identity->getStatus() !== 'active') {
++            throw new \InvalidArgumentException('identity_not_active');
++        }
++        $previous = $this->resolved;
++        $this->resolved = [
++            'kind' => 'identity',
++            'actor' => self::actorForIdentity((int)$id),
++            'identity' => $identity,
++            'session' => null,
++            'uid' => null,
++        ];
++        try {
++            return $operation();
++        } finally {
++            $this->resolved = $previous;
++        }
++    }
+ }
+diff --git a/lib/Service/TicketService.php b/lib/Service/TicketService.php
+index 9c0edbe..6e80a7f 100644
+--- a/lib/Service/TicketService.php
++++ b/lib/Service/TicketService.php
+@@ -339,6 +339,153 @@ class TicketService
+         throw new \Exception('Failed to create ticket');
+     }
+ 
++    /**
++     * Create a ticket for an anonymous external defect report (FC-DFC-REPORT —
++     * no session, no guest identity). Mirrors the inbound-mail writer:
++     * created_by carries the machine provenance label 'defect-report' and the
++     * placeholder customer e-mail on the RFC 2606 .invalid TLD keeps the row
++     * valid and audit-traceable (escalation-facade placeholder doctrine).
++     *
++     * The optional flag preserves existing writer behavior; anonymous
++     * sibling intake passes false and never dispatches external mail.
++     *
++     * @param array{title: string, description: string, customer_email?: string,
++     *   customer_name?: string, customer_id?: int|null, project_id?: int|null,
++     *   category?: string, priority?: string, reference_code?: string} $data
++     * @throws \Exception
++     */
++    public function createTicketFromDefectReport(array $data, bool $notifyCustomer = true): Ticket
++    {
++        $ticket = $this->ticketCategories !== null
++            ? $this->ticketCategories->withCategoryWriteGuard(
++                fn (): Ticket => $this->doCreateTicketFromDefectReport($data)
++            )
++            : $this->doCreateTicketFromDefectReport($data);
++        $customerEmail = strtolower((string) $ticket->getCustomerEmail());
++        if ($notifyCustomer && $customerEmail !== '' && !str_ends_with($customerEmail, '.invalid')) {
++            $this->notifier?->ticketCreated($ticket, null);
++        }
++        return $ticket;
++    }
++
++    /**
++     * @param array{title: string, description: string, customer_email?: string,
++     *   customer_name?: string, customer_id?: int|null, project_id?: int|null,
++     *   category?: string, priority?: string, reference_code?: string} $data
++     */
++    private function doCreateTicketFromDefectReport(array $data): Ticket
++    {
++        $ticket = new Ticket();
++        $ticket->setTicketNumber($this->generateUniqueTicketNumber());
++        $ticket->setTitle($data['title'] ?? '');
++        $ticket->setDescription($data['description'] ?? '');
++        $ticket->setCustomerId($data['customer_id'] ?? null);
++        $email = trim((string) ($data['customer_email'] ?? ''));
++        if ($email === '') {
++            $ref = strtolower(preg_replace('/[^A-Za-z0-9]/', '', (string) ($data['reference_code'] ?? '')) ?? '');
++            $email = 'anonymous' . ($ref !== '' ? '+' . $ref : '') . '@defect-report.invalid';
++        }
++        $ticket->setCustomerEmail($email);
++        $customerName = trim((string) ($data['customer_name'] ?? ''));
++        $ticket->setCustomerName($customerName !== '' ? $customerName : 'Anonymous reporter');
++        $ticket->setProjectId($data['project_id'] ?? null);
++        $ticket->setCategory($this->resolveWriteCategoryOrDefault($data['category'] ?? null));
++        $ticket->setPriority(in_array($data['priority'] ?? null, Ticket::getPriorities(), true)
++            ? (string) $data['priority']
++            : Ticket::PRIORITY_NORMAL);
++        $ticket->setStatus(Ticket::STATUS_NEW);
++        $ticket->setAssignedTo(null);
++        $ticket->setCreatedAt(new \DateTime());
++        $ticket->setUpdatedAt(Ticket::nextUpdatedAt($ticket->getUpdatedAt()));
++        $ticket->setCreatedBy('defect-report');
++        $ticket->setCreatedByGuest(true);
++
++        $this->calculateSLADates($ticket);
++
++        $errors = $ticket->validate();
++        if (!empty($errors)) {
++            throw new \Exception('Validation failed: ' . implode(', ', $errors));
++        }
++
++        $maxInsertAttempts = 5;
++        for ($insertAttempt = 1; $insertAttempt <= $maxInsertAttempts; $insertAttempt++) {
++            try {
++                return $this->ticketMapper->insert($ticket);
++            } catch (\OCP\DB\Exception $e) {
++                $isUniqueViolation = $e->getReason() === \OCP\DB\Exception::REASON_UNIQUE_CONSTRAINT_VIOLATION;
++                if (!$isUniqueViolation || $insertAttempt === $maxInsertAttempts) {
++                    $this->logger->error('Failed to create ticket from defect report: ' . $e->getMessage(), ['exception' => $e]);
++                    throw new \Exception('Failed to create ticket', 0, $e);
++                }
++                $ticket->setTicketNumber($this->generateUniqueTicketNumber());
++            }
++        }
++
++        throw new \Exception('Failed to create ticket');
++    }
++
++    /**
++     * Internal system note for machine-origin flows (FC-DFC-REPORT provenance).
++     * No session required, never notifies customers (internal notes are
++     * agent-only). Follows merge chains like the inbound-comment writer so a
++     * note can never land on a merged-away ticket.
++     *
++     * @throws \Exception
++     */
++    public function addInternalSystemNote(
++        int $ticketId,
++        string $content,
++        string $authorName,
++        string $actor = 'defect-report'
++    ): Comment {
++        try {
++            return $this->workflowLock->withTicketLocks(
++                [$ticketId],
++                function () use ($ticketId, $content, $authorName, $actor): Comment {
++                    try {
++                        $ticket = $this->ticketMapper->find($ticketId);
++                    } catch (\Exception $e) {
++                        throw new \Exception('Ticket not found');
++                    }
++                    $this->assertTicketNotMerged($ticket);
++
++                    $comment = new Comment();
++                    $comment->setTicketId($ticketId);
++                    $comment->setUserId($actor);
++                    $comment->setAuthorName(trim($authorName) !== '' ? trim($authorName) : $actor);
++                    $comment->setAuthorEmail(null);
++                    $comment->setContent($content);
++                    $comment->setIsInternal(true);
++                    $comment->setCreatedAt(new \DateTime());
++
++                    $errors = $comment->validate();
++                    if (!empty($errors)) {
++                        throw new \Exception('Validation failed: ' . implode(', ', $errors));
++                    }
++
++                    $savedComment = $this->commentMapper->insert($comment);
++                    if (!$this->ticketMapper->touchUpdatedAtIfUnmerged($ticketId)) {
++                        try {
++                            $this->commentMapper->deleteIfOnTicket((int) $savedComment->getId(), $ticketId);
++                        } catch (\Throwable $cleanup) {
++                            $this->logger->error('Failed to clean orphan system note after merge race', [
++                                'ticket_id' => $ticketId,
++                                'comment_id' => $savedComment->getId(),
++                                'exception' => $cleanup,
++                            ]);
++                        }
++                        throw new \Exception('Cannot modify a ticket that has been merged into another ticket');
++                    }
++                    /** @var Comment $savedComment */
++                    return $savedComment;
++                },
++                'TicketCheck system note'
++            );
++        } catch (\InvalidArgumentException $e) {
++            throw new \Exception($e->getMessage(), 0, $e);
++        }
++    }
++
+     /**
+      * Update a ticket
+      *
+@@ -1290,9 +1437,10 @@ class TicketService
+     }
+ 
+     /**
+-     * Persist an inbound-mail attachment (server-side temp file, no session).
+-     * Same lock + merge-safety + orphan cleanup as addAttachmentFromUploadedFile;
+-     * uploaded_by is the literal 'inbound-email' provenance marker.
++     * Persist a server-side staged attachment (inbound mail, defect-report
++     * facade — no session). Same lock + merge-safety + orphan cleanup as
++     * addAttachmentFromUploadedFile; uploaded_by carries the caller's
++     * provenance marker (default 'inbound-email').
+      */
+     public function addAttachmentFromEmail(
+         int $ticketId,
+@@ -1300,12 +1448,13 @@ class TicketService
+         string $originalName,
+         int $fileSize,
+         string $mimeType,
+-        ?int $commentId = null
++        ?int $commentId = null,
++        string $uploadedBy = 'inbound-email'
+     ): Attachment {
+         try {
+             return $this->workflowLock->withTicketLocks(
+                 [$ticketId],
+-                function () use ($ticketId, $tmpPath, $originalName, $fileSize, $mimeType, $commentId): Attachment {
++                function () use ($ticketId, $tmpPath, $originalName, $fileSize, $mimeType, $commentId, $uploadedBy): Attachment {
+                     try {
+                         $ticket = $this->ticketMapper->find($ticketId);
+                     } catch (\Exception $e) {
+@@ -1335,7 +1484,7 @@ class TicketService
+                             $fileSize,
+                             $mimeType,
+                             $boundCommentId,
+-                            'inbound-email'
++                            $uploadedBy
+                         );
+                     } catch (\Throwable $e) {
+                         $this->attachmentUploadService->deletePersistedFile($ticketId, $storedName);
+diff --git a/tests/Unit/Public/DefectReportWriteFacadeTest.php b/tests/Unit/Public/DefectReportWriteFacadeTest.php
+new file mode 100644
+index 0000000..9e7b16a
+--- /dev/null
++++ b/tests/Unit/Public/DefectReportWriteFacadeTest.php
+@@ -0,0 +1,450 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\Ticketcheck\Tests\Unit\Public;
++
++use OCA\Ticketcheck\Db\GuestIdentity;
++use OCA\Ticketcheck\Db\Ticket;
++use OCA\Ticketcheck\Exception\CompanionConflictException;
++use OCA\Ticketcheck\Public\DefectReportWriteFacade;
++use OCA\Ticketcheck\Public\DefectReportWriteRequest;
++use OCA\Ticketcheck\Service\GuestIdentityService;
++use OCA\Ticketcheck\Service\GuestInviteService;
++use OCA\Ticketcheck\Service\HtmlSanitizerService;
++use OCA\Ticketcheck\Service\IdempotencyService;
++use OCA\Ticketcheck\Service\PortalActorResolver;
++use OCA\Ticketcheck\Service\TicketCategoryService;
++use OCA\Ticketcheck\Service\TicketService;
++use PHPUnit\Framework\MockObject\MockObject;
++use PHPUnit\Framework\TestCase;
++use Psr\Log\LoggerInterface;
++
++/**
++ * FC-DFC-REPORT — anonymous defect-report intake facade. Every denial path
++ * must return a stable FacadeResult code and must never reach TicketService;
++ * success paths must prove the guest-actor / actorless split, attachment
++ * ingest ordering, and the idempotency contract.
++ */
++class DefectReportWriteFacadeTest extends TestCase
++{
++	private TicketService&MockObject $tickets;
++	private GuestIdentityService&MockObject $identities;
++	private GuestInviteService&MockObject $invites;
++	private PortalActorResolver&MockObject $actors;
++	private IdempotencyService&MockObject $idem;
++	private HtmlSanitizerService&MockObject $sanitizer;
++	private TicketCategoryService&MockObject $categories;
++	private DefectReportWriteFacade $facade;
++
++	protected function setUp(): void
++	{
++		$this->tickets = $this->createMock(TicketService::class);
++		$this->identities = $this->createMock(GuestIdentityService::class);
++		$this->invites = $this->createMock(GuestInviteService::class);
++		$this->actors = $this->createMock(PortalActorResolver::class);
++		$this->idem = $this->createMock(IdempotencyService::class);
++		$this->sanitizer = $this->createMock(HtmlSanitizerService::class);
++		$this->categories = $this->createMock(TicketCategoryService::class);
++		$this->facade = new DefectReportWriteFacade(
++			$this->tickets,
++			$this->identities,
++			$this->invites,
++			$this->actors,
++			$this->idem,
++			$this->sanitizer,
++			$this->createMock(LoggerInterface::class),
++			$this->categories,
++		);
++	}
++
++	private function idemPassthrough(): void
++	{
++		$this->idem->method('run')->willReturnCallback(
++			static fn (string $u, string $s, ?string $k, callable $op): array => $op()
++		);
++	}
++
++	private function sanitizeIdentity(): void
++	{
++		$this->sanitizer->method('sanitize')->willReturnCallback(
++			static fn (string $html): string => $html
++		);
++	}
++
++	private function ticket(int $id = 7, string $num = 'TC-1007'): Ticket
++	{
++		$t = new Ticket();
++		$t->setId($id);
++		$t->setTicketNumber($num);
++		return $t;
++	}
++
++	private function identity(int $id = 9, string $status = 'active'): GuestIdentity
++	{
++		$i = new GuestIdentity();
++		$i->setId($id);
++		$i->setStatus($status);
++		$i->setEmail('reporter@example.org');
++		$i->setDisplayName('Reporter');
++		return $i;
++	}
++
++	private function categoriesOk(): void
++	{
++		$this->categories->method('isEnabledKey')
++			->willReturnCallback(static fn (string $k): bool => $k === 'general' || $k === 'facility');
++	}
++
++	private function guestActorBinds(): void
++	{
++		$this->actors->method('withGuestActor')->willReturnCallback(
++			static fn ($identity, callable $op): mixed => $op()
++		);
++	}
++
++	private function req(array $overrides = []): DefectReportWriteRequest
++	{
++		return DefectReportWriteRequest::fromArray(array_merge([
++			'formSlug' => 'rathaus-maengel',
++			'idempotencyKey' => 'idem-key-123',
++			'title' => 'Schlagloch Hauptstraße',
++			'descriptionHtml' => '<p>Tiefes Loch vor Haus Nr. 12</p>',
++			'categoryKey' => 'general',
++		], $overrides));
++	}
++
++	public function testAnonymousReportUsesActorlessPath(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->idemPassthrough();
++		$this->identities->expects($this->never())->method('findOrCreate');
++		$this->actors->expects($this->never())->method('withGuestActor');
++		$this->tickets->expects($this->once())
++			->method('createTicketFromDefectReport')
++			->with($this->callback(static fn (array $d): bool =>
++				$d['title'] === 'Schlagloch Hauptstraße'
++				&& $d['reference_code'] === 'DFC-AB12CD34'), false)
++			->willReturn($this->ticket());
++		$this->tickets->expects($this->never())->method('createTicket');
++
++		$r = $this->facade->createTicket($this->req(['internalReportRef' => 'DFC-AB12CD34']));
++
++		$this->assertTrue($r->ok);
++		$this->assertSame(7, $r->data['ticketId']);
++		$this->assertNull($r->data['guestIdentityId']);
++	}
++
++	public function testEmailReportBindsGuestActorWithoutExternalNotification(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->idemPassthrough();
++		$identity = $this->identity();
++		$this->identities->expects($this->once())
++			->method('findOrCreate')
++			->with('reporter@example.org', 'Reporter', 'defect-report', 'de')
++			->willReturn($identity);
++		$this->guestActorBinds();
++		$this->tickets->expects($this->once())
++			->method('createTicket')
++			->with($this->callback(static fn (array $d): bool =>
++				$d['customer_email'] === 'reporter@example.org'
++				&& $d['created_by_guest'] === true
++				&& $d['category'] === 'facility'), false)
++			->willReturn($this->ticket());
++		$this->tickets->method('getActiveTicket')->willReturn($this->ticket());
++
++		$r = $this->facade->createTicket($this->req([
++			'reporterEmail' => 'reporter@example.org',
++			'reporterDisplayName' => 'Reporter',
++			'reporterLocale' => 'de',
++			'categoryKey' => 'facility',
++		]));
++
++		$this->assertTrue($r->ok);
++		$this->assertSame(9, $r->data['guestIdentityId']);
++	}
++
++	public function testDisabledCategoryRejected(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->tickets->expects($this->never())->method('createTicket');
++		$this->tickets->expects($this->never())->method('createTicketFromDefectReport');
++
++		$r = $this->facade->createTicket($this->req(['categoryKey' => 'nonsense']));
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('validation_failed', $r->code);
++		$this->assertContains('categoryKey', $r->data['fields']);
++	}
++
++	public function testValidationFailuresCarryFieldNames(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->tickets->expects($this->never())->method('createTicketFromDefectReport');
++		$this->tickets->expects($this->never())->method('createTicket');
++
++		$cases = [
++			[['title' => ''], 'title'],
++			[['title' => str_repeat('x', 201)], 'title'],
++			[['descriptionHtml' => ''], 'descriptionHtml'],
++			[['descriptionHtml' => str_repeat('x', 20001)], 'descriptionHtml'],
++			[['reporterEmail' => 'not-an-email'], 'reporterEmail'],
++			[['formSlug' => ''], 'formSlug'],
++		];
++		foreach ($cases as [$over, $field]) {
++			$r = $this->facade->createTicket($this->req($over));
++			$this->assertFalse($r->ok, (string)json_encode($over));
++			$this->assertSame('validation_failed', $r->code);
++			$this->assertContains($field, $r->data['fields']);
++		}
++	}
++
++	public function testDescriptionSanitizedBeforeWrite(): void
++	{
++		$this->categoriesOk();
++		$this->idemPassthrough();
++		$this->sanitizer->expects($this->once())
++			->method('sanitize')
++			->with('<p><img src=x onerror=alert(1)>x</p>')
++			->willReturn('<p>x</p>');
++		$this->tickets->method('createTicketFromDefectReport')
++			->with($this->callback(static fn (array $d): bool => $d['description'] === 'x'), false)
++			->willReturn($this->ticket());
++
++		$r = $this->facade->createTicket($this->req(['descriptionHtml' => '<p><img src=x onerror=alert(1)>x</p>']));
++
++		$this->assertTrue($r->ok);
++	}
++
++	public function testSanitizedEmptyDescriptionRejected(): void
++	{
++		$this->categoriesOk();
++		$this->sanitizer->method('sanitize')->willReturn('');
++		$this->tickets->expects($this->never())->method('createTicketFromDefectReport');
++
++		$r = $this->facade->createTicket($this->req(['descriptionHtml' => '<script>alert(1)</script>']));
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('validation_failed', $r->code);
++	}
++
++	public function testStagedFilesIngestedAsDefectReportProvenance(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->idemPassthrough();
++		$tmp = tempnam(sys_get_temp_dir(), 'dfc_test_');
++		file_put_contents($tmp, 'fake-image-bytes');
++		$this->tickets->method('createTicketFromDefectReport')->willReturn($this->ticket());
++		$this->tickets->expects($this->once())
++			->method('addAttachmentFromEmail')
++			->with(7, $tmp, 'photo.jpg', strlen('fake-image-bytes'), 'image/jpeg', null, 'defect-report');
++		$this->tickets->method('addInternalSystemNote');
++
++		$r = $this->facade->createTicket($this->req([
++			'stagedFiles' => [[
++				'tmpPath' => $tmp,
++				'originalName' => 'photo.jpg',
++				'size' => strlen('fake-image-bytes'),
++				'mimeType' => 'image/jpeg',
++			]],
++		]));
++
++		$this->assertTrue($r->ok);
++		@unlink($tmp);
++	}
++
++	public function testMissingStagedFileRejectedBeforeCreate(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->tickets->expects($this->never())->method('createTicketFromDefectReport');
++
++		$r = $this->facade->createTicket($this->req([
++			'stagedFiles' => [[
++				'tmpPath' => '/nonexistent/path/x.jpg',
++				'originalName' => 'x.jpg',
++				'size' => 10,
++				'mimeType' => 'image/jpeg',
++			]],
++		]));
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('validation_failed', $r->code);
++	}
++
++	public function testAttachmentFailureCompensatesTicket(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->idemPassthrough();
++		$tmp = tempnam(sys_get_temp_dir(), 'dfc_test_');
++		file_put_contents($tmp, 'fake');
++		$this->tickets->method('createTicketFromDefectReport')->willReturn($this->ticket());
++		$this->tickets->method('addAttachmentFromEmail')
++			->willThrowException(new \Exception('Failed to save file'));
++		$this->tickets->expects($this->once())
++			->method('deleteTicket')
++			->with(7);
++
++		$r = $this->facade->createTicket($this->req([
++			'stagedFiles' => [[
++				'tmpPath' => $tmp,
++				'originalName' => 'x.jpg',
++				'size' => 4,
++				'mimeType' => 'image/jpeg',
++			]],
++		]));
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('internal_error', $r->code);
++		@unlink($tmp);
++	}
++
++	public function testProvenanceNoteFailureSoftFails(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->idemPassthrough();
++		$this->tickets->method('createTicketFromDefectReport')->willReturn($this->ticket());
++		$this->tickets->method('addInternalSystemNote')
++			->willThrowException(new \Exception('locked'));
++
++		$r = $this->facade->createTicket($this->req(['internalReportRef' => 'DFC-X']));
++
++		$this->assertTrue($r->ok);
++		$this->assertSame(7, $r->data['ticketId']);
++	}
++
++	public function testInactiveIdentityDenied(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->identities->method('findOrCreate')->willReturn($this->identity(9, 'disabled'));
++		$this->tickets->expects($this->never())->method('createTicket');
++
++		$r = $this->facade->createTicket($this->req(['reporterEmail' => 'reporter@example.org']));
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('permission_denied', $r->code);
++	}
++
++	public function testConcurrentIdempotencyConflictConvergesOnWinner(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$calls = 0;
++		$this->idem->method('run')->willReturnCallback(
++			static function () use (&$calls): array {
++				if (++$calls < 3) {
++					throw new CompanionConflictException('idempotency_busy');
++				}
++				return ['ticketId' => 42, 'ticketNumber' => 'TC-1042'];
++			}
++		);
++		$this->tickets->expects($this->never())->method('createTicketFromDefectReport');
++
++		$r = $this->facade->createTicket($this->req());
++
++		$this->assertTrue($r->ok);
++		$this->assertSame('TC-1042', $r->data['ticketNumber']);
++	}
++
++	public function testTicketServiceFailureMapsToInternalError(): void
++	{
++		$this->sanitizeIdentity();
++		$this->categoriesOk();
++		$this->idemPassthrough();
++		$this->tickets->method('createTicketFromDefectReport')
++			->willThrowException(new \Exception('Validation failed'));
++
++		$r = $this->facade->createTicket($this->req());
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('internal_error', $r->code);
++	}
++
++	// ---- linkReporter ----
++
++	public function testLinkReporterLinksIdentityAndInvites(): void
++	{
++		$this->idemPassthrough();
++		$ticket = $this->ticket(7);
++		$ticket->setCustomerEmail('anonymous+dfc123@defect-report.invalid');
++		$this->tickets->method('getActiveTicket')->willReturn($ticket);
++		$this->identities->method('findOrCreateWithReuse')
++			->with('reporter@example.org', 'Reporter', 'defect-report')
++			->willReturn([$this->identity(), false]);
++		$this->tickets->expects($this->once())
++			->method('updateTicket')
++			->with(7, $this->callback(static fn (array $d): bool =>
++				$d['customer_email'] === 'reporter@example.org'
++				&& $d['customer_name'] === 'Reporter'));
++		$this->invites->expects($this->once())->method('sendInvite')->with(9)->willReturn(true);
++
++		$r = $this->facade->linkReporter('link-key-1', 7, 'reporter@example.org', 'Reporter');
++
++		$this->assertTrue($r->ok);
++		$this->assertSame(9, $r->data['guestIdentityId']);
++		$this->assertTrue($r->data['linked']);
++		$this->assertTrue($r->data['inviteSent']);
++		$this->assertFalse($r->data['alreadyLinked']);
++	}
++
++	public function testLinkReporterAlreadyLinkedStillInvites(): void
++	{
++		$this->idemPassthrough();
++		$ticket = $this->ticket(7);
++		$ticket->setCustomerEmail('reporter@example.org');
++		$this->tickets->method('getActiveTicket')->willReturn($ticket);
++		$this->identities->method('findOrCreateWithReuse')->willReturn([$this->identity(), true]);
++		$this->tickets->expects($this->never())->method('updateTicket');
++		$this->invites->expects($this->once())->method('sendInvite')->willReturn(true);
++
++		$r = $this->facade->linkReporter('link-key-1', 7, 'reporter@example.org', null);
++
++		$this->assertTrue($r->ok);
++		$this->assertTrue($r->data['alreadyLinked']);
++		$this->assertTrue($r->data['inviteSent']);
++	}
++
++	public function testLinkReporterRejectsDifferentClaimedEmail(): void
++	{
++		$ticket = $this->ticket(7);
++		$ticket->setCustomerEmail('other@example.org');
++		$this->tickets->method('getActiveTicket')->willReturn($ticket);
++		$this->tickets->expects($this->never())->method('updateTicket');
++		$this->invites->expects($this->never())->method('sendInvite');
++
++		$r = $this->facade->linkReporter('link-key-1', 7, 'reporter@example.org', null);
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('conflict', $r->code);
++	}
++
++	public function testLinkReporterInvalidEmailRejected(): void
++	{
++		$this->tickets->expects($this->never())->method('getActiveTicket');
++
++		$r = $this->facade->linkReporter('link-key-1', 7, 'nope', null);
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('validation_failed', $r->code);
++	}
++
++	public function testLinkReporterUnknownTicketNotFound(): void
++	{
++		$this->tickets->method('getActiveTicket')
++			->willThrowException(new \Exception('Ticket not found'));
++
++		$r = $this->facade->linkReporter('link-key-1', 99, 'reporter@example.org', null);
++
++		$this->assertFalse($r->ok);
++		$this->assertSame('not_found', $r->code);
++	}
++}

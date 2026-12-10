@@ -1,0 +1,816 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -90,6 +90,11 @@
+ 		// Read-only durable recurring outcome history.
+ 		['name' => 'recurring_occurrence_history#list', 'url' => '/api/workspaces/{workspaceId}/recurring-rules/{ruleId}/occurrences', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'ruleId' => '\\d+']],
+ 
++		// Future-effective recurring amount revisions.
++		['name' => 'recurring_amount_revision#list', 'url' => '/api/workspaces/{workspaceId}/recurring-rules/{ruleId}/amount-revisions', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'ruleId' => '\\d+']],
++		['name' => 'recurring_amount_revision#preview', 'url' => '/api/workspaces/{workspaceId}/recurring-rules/{ruleId}/amount-revisions/preview', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'ruleId' => '\\d+']],
++		['name' => 'recurring_amount_revision#create', 'url' => '/api/workspaces/{workspaceId}/recurring-rules/{ruleId}/amount-revisions', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'ruleId' => '\\d+']],
++
+ 		// Recurring rules
+ 		['name' => 'api#listRecurringRules',     'url' => '/api/recurring-rules',                  'verb' => 'GET'],
+ 		['name' => 'api#createRecurringRule',    'url' => '/api/recurring-rules',                  'verb' => 'POST'],
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -37,6 +37,7 @@
+ use OCA\BudgetCheck\Service\RateLimitService;
+ use OCA\BudgetCheck\Service\RecurringRuleService;
+ use OCA\BudgetCheck\Service\RecurringOccurrenceHistory;
++use OCA\BudgetCheck\Service\RecurringAmountRevisionService;
+ use OCA\BudgetCheck\Service\SavingsTargetService;
+ use OCA\BudgetCheck\Service\SnapshotService;
+ use OCA\BudgetCheck\Service\SummaryService;
+@@ -360,6 +361,10 @@
+ 			return new RecurringOccurrenceHistory($c->query(\OCP\IDBConnection::class), $c->query(AccessControlService::class), $c->query(AuditLogService::class));
+ 		});
+ 
++		$context->registerService(RecurringAmountRevisionService::class, function ($c): RecurringAmountRevisionService {
++			return new RecurringAmountRevisionService($c->query(\OCP\IDBConnection::class));
++		});
++
+ 		$context->registerService(RecurringRuleService::class, function ($c): RecurringRuleService {
+ 			return new RecurringRuleService(
+ 				$c->query(\OCP\IDBConnection::class),
+@@ -368,6 +373,8 @@
+ 				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
+ 				$c->query(AuditLogService::class),
+ 				$c->query(RecurringOccurrenceHistory::class),
++				$c->query(RecurringAmountRevisionService::class),
++				$c->query(WorkspaceService::class),
+ 			);
+ 		});
+ 
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -29,6 +29,7 @@
+ 		'bc_internal_debt_reversals',
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
++		'bc_recurring_amount_revisions',
+ 		'bc_recurring_occurrences',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -28,6 +28,7 @@
+ 	public const CHILD_TABLES = [
+ 		'bc_transactions',
+ 		'bc_recurring_occurrences',
++		'bc_recurring_amount_revisions',
+ 		'bc_recurring_rules',
+ 		'bc_budgets',
+ 		'bc_budget_defaults',
+--- a/lib/Service/RecurringRuleService.php
++++ b/lib/Service/RecurringRuleService.php
+@@ -63,6 +63,8 @@
+ 		private ITimeFactory $timeFactory,
+ 		private AuditLogService $audit,
+ 		private RecurringOccurrenceHistory $occurrenceHistory,
++		private RecurringAmountRevisionService $amountRevisions,
++		private WorkspaceService $workspaces,
+ 	) {
+ 	}
+ 
+@@ -71,6 +73,11 @@
+ 		return $this->occurrenceHistory->occurrenceHistoryForWorkspace($workspaceId, $ruleId, $userId, $from, $to, $limit, $afterId);
+ 	}
+ 
++	public function supportsAmountRevisions(): bool
++	{
++		return $this->amountRevisions->supportsAmountRevisions();
++	}
++
+ 	public function supportsOccurrenceHistory(): bool
+ 	{
+ 		return $this->occurrenceHistory->supportsOccurrenceHistory();
+@@ -376,6 +383,124 @@
+ 		return true;
+ 	}
+ 
++	/** Read the explicit amount timeline for a rule in a member workspace. */
++	public function amountRevisionsForWorkspace(int $workspaceId, int $ruleId, string $userId): array
++	{
++		$this->access->ensureMembership($workspaceId, $userId);
++		$row = $this->loadRow($ruleId);
++		if ($row === null || (int)$row['workspace_id'] !== $workspaceId) { throw new AccessDeniedException(); }
++		if (!$this->amountRevisions->supportsAmountRevisions()) { throw new \RuntimeException('Recurring amount revision schema is pending.'); }
++		return ['workspaceId' => $workspaceId, 'ruleId' => $ruleId, 'items' => $this->amountRevisions->listForRule($workspaceId, $ruleId)];
++	}
++
++	/** Build a reviewable, hash-bound proposal without writing a revision. */
++	public function previewAmountRevision(int $ruleId, string $userId, string $effectiveDate, int $amountMinor, array $workspace): array
++	{
++		$row = $this->loadRow($ruleId);
++		if ($row === null || (int)$row['workspace_id'] !== (int)$workspace['id']) { throw new AccessDeniedException(); }
++		$this->access->ensureMinimumRole((int)$workspace['id'], $userId, AccessControlService::ROLE_MANAGER);
++		return $this->buildAmountRevisionPreview($row, $userId, $effectiveDate, $amountMinor, $workspace);
++	}
++
++	/** Persist a reviewed revision after rechecking its complete snapshot under the rule lock. */
++	public function scheduleAmountRevision(int $ruleId, string $userId, string $effectiveDate, int $amountMinor, string $expectedPreviewHash, array $workspace): array
++	{
++		$workspaceId = (int)$workspace['id'];
++		$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
++		$this->db->beginTransaction();
++		try {
++			$row = $this->loadRowForUpdate($ruleId);
++			if ($row === null || (int)$row['workspace_id'] !== $workspaceId) { throw new AccessDeniedException(); }
++			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
++			$workspace = $this->workspaces->getForUser($workspaceId, $userId);
++			if ((int)$workspace['id'] !== $workspaceId) { throw new AccessDeniedException(); }
++			$preview = $this->buildAmountRevisionPreview($row, $userId, $effectiveDate, $amountMinor, $workspace);
++			$effectiveDate = (string)$preview['effectiveDate'];
++			if (!hash_equals((string)$preview['previewHash'], $expectedPreviewHash)) {
++				throw new \InvalidArgumentException('Recurring rule or amount timeline changed. Preview the amount revision again.');
++			}
++			if ($this->amountRevisions->hasEffectiveDate($workspaceId, $ruleId, $effectiveDate)) {
++				throw new \InvalidArgumentException('An amount revision already exists for this effective date.');
++			}
++			$revisionId = $this->amountRevisions->create($workspaceId, $ruleId, $effectiveDate, $amountMinor, $userId);
++			$this->audit->record($userId, 'recurring_amount_revision_created', 'recurring_rule', (string)$ruleId, [
++				'revisionId' => $revisionId,
++				'effectiveDate' => $effectiveDate,
++				'amountMinor' => $amountMinor,
++				'currencyCodeAtReview' => (string)$workspace['currencyCode'],
++				'currencyDecimalsAtReview' => (int)$workspace['currencyDecimals'],
++			], $workspaceId);
++			$this->db->commit();
++		} catch (\Throwable $error) {
++			if ($this->db->inTransaction()) { $this->db->rollBack(); }
++			throw $error;
++		}
++		return [
++			'workspaceId' => $workspaceId,
++			'ruleId' => $ruleId,
++			'revision' => ['id' => $revisionId, 'effectiveDate' => $effectiveDate, 'amountMinor' => $amountMinor],
++			'postingImpact' => 'Future generation only; existing planned and booked transaction amounts are unchanged.',
++		];
++	}
++
++	private function buildAmountRevisionPreview(array $row, string $userId, string $effectiveDate, int $amountMinor, array $workspace): array
++	{
++		if (!$this->amountRevisions->supportsAmountRevisions()) { throw new \RuntimeException('Recurring amount revision schema is pending.'); }
++		$date = $this->parseIsoDate($effectiveDate, 'effectiveDate')->format('Y-m-d');
++		$ruleId = (int)$row['id'];
++		$workspaceId = (int)$row['workspace_id'];
++		if ($amountMinor < MoneyService::MIN_AMOUNT_MINOR || $amountMinor > MoneyService::MAX_AMOUNT_MINOR) { throw new \InvalidArgumentException('amountMinor must be within the supported native range.'); }
++		if ($date < (string)$row['next_due_date']) { throw new \InvalidArgumentException('effectiveDate must be on or after the next due date.'); }
++		if ($row['end_date'] !== null && $date > (string)$row['end_date']) { throw new \InvalidArgumentException('effectiveDate must not be after the rule end date.'); }
++		if ($this->amountRevisions->hasEffectiveDate($workspaceId, $ruleId, $date)) { throw new \InvalidArgumentException('An amount revision already exists for this effective date.'); }
++		$currentRevisions = $this->amountRevisions->listForRule($workspaceId, $ruleId);
++		$proposedRevisions = $currentRevisions;
++		$proposedRevisions[] = ['id' => 0, 'effectiveDate' => $date, 'amountMinor' => $amountMinor, 'createdBy' => $userId, 'createdAt' => ''];
++		usort($proposedRevisions, static fn (array $a, array $b): int => strcmp($a['effectiveDate'], $b['effectiveDate']) ?: ((int)$a['id'] <=> (int)$b['id']));
++		$projection = $this->preview($ruleId, $userId, null, $workspace);
++		$schedule = self::scheduleForRow($row);
++		$occurrences = [];
++		foreach ($projection['occurrences'] as $occurrence) {
++			$occurrenceDate = (string)$occurrence['date'];
++			$before = $this->effectiveOccurrenceAmountMinor($row, $schedule, $occurrenceDate, $currentRevisions);
++			$after = $this->effectiveOccurrenceAmountMinor($row, $schedule, $occurrenceDate, $proposedRevisions);
++			$hasScheduleOverride = $schedule !== null && self::hasScheduleAmountOverride($schedule, $occurrenceDate);
++			$occurrences[] = ['date' => $occurrenceDate, 'beforeAmountMinor' => $before, 'afterAmountMinor' => $after, 'affected' => $before !== $after, 'scheduleOverride' => $hasScheduleOverride];
++		}
++		$snapshot = [
++			'workspaceId' => $workspaceId,
++			'ruleId' => $ruleId,
++			'effectiveDate' => $date,
++			'amountMinor' => $amountMinor,
++			'currencyCode' => (string)$workspace['currencyCode'],
++			'currencyDecimals' => (int)$workspace['currencyDecimals'],
++			'nextDueDate' => (string)$row['next_due_date'],
++			'updatedAt' => (string)$row['updated_at'],
++			'baseAmountMinor' => (int)$row['amount_minor'],
++			'frequency' => (string)$row['frequency'],
++			'intervalCount' => (int)$row['interval_count'],
++			'startDate' => (string)$row['start_date'],
++			'endDate' => $row['end_date'] === null ? null : (string)$row['end_date'],
++			'scheduleJson' => $row['schedule_json'] === null ? null : (string)$row['schedule_json'],
++			'revisions' => $currentRevisions,
++			'occurrences' => $occurrences,
++		];
++		$hash = hash('sha256', json_encode($snapshot, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++		return [
++			'workspaceId' => $workspaceId,
++			'ruleId' => $ruleId,
++			'effectiveDate' => $date,
++			'amountMinor' => $amountMinor,
++			'currencyCodeAtReview' => (string)$workspace['currencyCode'],
++			'currencyDecimalsAtReview' => (int)$workspace['currencyDecimals'],
++			'existingRevisions' => $currentRevisions,
++			'occurrences' => $occurrences,
++			'previewHash' => $hash,
++			'postingImpact' => 'Future generation only; existing planned and booked transaction amounts are unchanged.',
++		];
++	}
++
+ 	/**
+ 	 * Project upcoming dues for the rule, capped at MAX_PREVIEW occurrences.
+ 	 *
+@@ -402,6 +527,7 @@
+ 			$end = $ruleEnd;
+ 		}
+ 		$schedule = self::scheduleForRow($row);
++		$amountRevisions = $this->amountRevisions->listForRule((int)$row['workspace_id'], $ruleId);
+ 		$occurrences = [];
+ 		$next = new \DateTimeImmutable((string)$row['next_due_date']);
+ 		if ($schedule !== null) {
+@@ -417,7 +543,7 @@
+ 			$occurrences[] = [
+ 				'date' => $date,
+ 				'amount' => $this->money->envelope(
+-					self::occurrenceAmountMinor($schedule, $date, (int)$row['amount_minor']),
++					$this->effectiveOccurrenceAmountMinor($row, $schedule, $date, $amountRevisions),
+ 					$workspace['currencyCode'],
+ 				),
+ 			];
+@@ -532,6 +658,7 @@
+ 			if (!array_key_exists('asPlanned', $options)) {
+ 				$asPlanned = $this->postingModeForRow($row) === self::POSTING_PLAN;
+ 			}
++			$amountRevisions = $this->amountRevisions->listForRule((int)$workspace['id'], $ruleId);
+ 
+ 			while ($finalNext <= $loopEnd) {
+ 				if ($generatedCount >= self::MAX_GENERATE_BATCH) {
+@@ -540,7 +667,7 @@
+ 				$bookingDate = $finalNext->format('Y-m-d');
+ 				$ym = substr($bookingDate, 0, 7);
+ 				if ($tx->isMonthClosed((int)$workspace['id'], $ym)) {
+-					$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'skipped_closed', null, self::occurrenceAmountMinor($schedule, $bookingDate, (int)$row['amount_minor']), $userId, 'native', (string)$workspace['currencyCode'], (int)$workspace['currencyDecimals'], $asPlanned ? 'plan' : 'book');
++					$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'skipped_closed', null, $this->effectiveOccurrenceAmountMinor($row, $schedule, $bookingDate, $amountRevisions), $userId, 'native', (string)$workspace['currencyCode'], (int)$workspace['currencyDecimals'], $asPlanned ? 'plan' : 'book');
+ 					$skippedClosedCount++;
+ 					$skippedCount++;
+ 					$finalNext = $this->advanceForRow($row, $schedule, $finalNext);
+@@ -587,13 +714,13 @@
+ 					'categoryId' => (int)$row['category_id'],
+ 					'direction' => (string)$row['direction'],
+ 					'bookingDate' => $bookingDate,
+-					'amountMinor' => self::occurrenceAmountMinor($schedule, $bookingDate, (int)$row['amount_minor']),
++					'amountMinor' => $this->effectiveOccurrenceAmountMinor($row, $schedule, $bookingDate, $amountRevisions),
+ 					'title' => (string)$row['title'],
+ 					'isSpecial' => false,
+ 					'isPlanned' => $asPlanned,
+ 					'recurringRuleId' => $ruleId,
+ 				], $workspace, $category);
+-				$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'generated', (int)$created['id'], self::occurrenceAmountMinor($schedule, $bookingDate, (int)$row['amount_minor']), $userId, 'native', (string)$workspace['currencyCode'], (int)$workspace['currencyDecimals'], $asPlanned ? 'plan' : 'book');
++				$this->occurrenceHistory->record((int)$workspace['id'], $ruleId, $bookingDate, 'generated', (int)$created['id'], $this->effectiveOccurrenceAmountMinor($row, $schedule, $bookingDate, $amountRevisions), $userId, 'native', (string)$workspace['currencyCode'], (int)$workspace['currencyDecimals'], $asPlanned ? 'plan' : 'book');
+ 				$createdIds[] = (int)$created['id'];
+ 				$firstCreated ??= $created;
+ 				$generatedCount++;
+@@ -1027,6 +1154,23 @@
+ 	 *
+ 	 * @param list<array{date:string, amountMinor:int|null}>|null $schedule
+ 	 */
++	private function effectiveOccurrenceAmountMinor(array $row, ?array $schedule, string $date, array $revisions): int
++	{
++		$default = (int)$row['amount_minor'];
++		foreach ($revisions as $revision) {
++			if ((string)$revision['effectiveDate'] <= $date) { $default = (int)$revision['amountMinor']; } else { break; }
++		}
++		return self::occurrenceAmountMinor($schedule, $date, $default);
++	}
++
++	private static function hasScheduleAmountOverride(array $schedule, string $date): bool
++	{
++		foreach ($schedule as $entry) {
++			if ($entry['date'] === $date) { return $entry['amountMinor'] !== null; }
++		}
++		return false;
++	}
++
+ 	public static function occurrenceAmountMinor(?array $schedule, string $isoDate, int $defaultMinor): int
+ 	{
+ 		if ($schedule === null) {
+--- a/lib/Service/WorkspaceService.php
++++ b/lib/Service/WorkspaceService.php
+@@ -105,7 +105,7 @@
+ 	 */
+ 	public function currencyChangeAllowed(int $workspaceId): bool
+ 	{
+-		return $this->countTransactions($workspaceId) === 0;
++		return $this->countTransactions($workspaceId) === 0 && $this->countRecurringAmountRevisions($workspaceId) === 0;
+ 	}
+ 
+ 	public function getForUser(int $workspaceId, string $userId): array
+@@ -273,11 +273,9 @@
+ 		if (array_key_exists('currencyCode', $payload)) {
+ 			$currency = $this->normaliseCurrency((string)$payload['currencyCode']);
+ 			if ($currency !== $workspace['currencyCode']) {
+-				// Currency changes can change rounding semantics. We allow it
+-				// only if there are no transactions yet — anything else would
+-				// silently revalue the historical ledger.
+-				if ($this->countTransactions($workspaceId) > 0) {
+-					throw new \InvalidArgumentException('Currency cannot be changed once transactions exist.');
++				// Currency changes can reinterpret both ledger amounts and scheduled recurring defaults.
++				if (!$this->currencyChangeAllowed($workspaceId)) {
++					throw new \InvalidArgumentException('Currency cannot be changed once transactions or recurring amount revisions exist.');
+ 				}
+ 				$updates['currency_code'] = $currency;
+ 				$logChanges['currencyCode'] = $currency;
+@@ -476,6 +474,17 @@
+ 		$this->db->beginTransaction();
+ 		try {
+ 			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			// Currency eligibility must be rechecked under the same workspace lock
++			// used by recurring revision writes.
++			if (array_key_exists('currency_code', $updates)) {
++				$fresh = $this->loadById($workspaceId);
++				if ($fresh === null) { throw new AccessDeniedException(); }
++				if ((string)$fresh['currencyCode'] === (string)$updates['currency_code']) {
++					unset($updates['currency_code'], $logChanges['currencyCode']);
++				} elseif (!$this->currencyChangeAllowed($workspaceId)) {
++					throw new \InvalidArgumentException('Currency cannot be changed once transactions or recurring amount revisions exist.');
++				}
++			}
+ 			// Re-check privacy transition under lock when toggling confidentiality.
+ 			if (isset($updates['privacy_mode'])) {
+ 				$fresh = $this->loadById($workspaceId);
+@@ -1172,6 +1181,19 @@
+ 		}
+ 	}
+ 
++	private function countRecurringAmountRevisions(int $workspaceId): int
++	{
++		if (!$this->db->tableExists('bc_recurring_amount_revisions')) { return 0; }
++		$qb = $this->db->getQueryBuilder();
++		$qb->select($qb->func()->count('*', 'count'))
++			->from('bc_recurring_amount_revisions')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		return (int)($row['count'] ?? 0);
++	}
++
+ 	private function countTransactions(int $workspaceId): int
+ 	{
+ 		$qb = $this->db->getQueryBuilder();
+--- /dev/null
++++ b/lib/Service/RecurringAmountRevisionService.php
+@@ -0,0 +1,81 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCP\IDBConnection;
++
++/** Stores future-effective minor-unit defaults for recurring rules. */
++class RecurringAmountRevisionService
++{
++    public const TABLE = 'bc_recurring_amount_revisions';
++
++    public function __construct(private IDBConnection $db) {}
++
++    public function supportsAmountRevisions(): bool
++    {
++        return $this->db->tableExists(self::TABLE);
++    }
++
++    /** @return list<array{id:int,effectiveDate:string,amountMinor:int,createdBy:string,createdAt:string}> */
++    public function listForRule(int $workspaceId, int $ruleId): array
++    {
++        if (!$this->supportsAmountRevisions()) { return []; }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('id', 'effective_date', 'amount_minor', 'created_by', 'created_at')
++            ->from(self::TABLE)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('recurring_rule_id', $qb->createNamedParameter($ruleId, \PDO::PARAM_INT)))
++            ->orderBy('effective_date', 'ASC')->addOrderBy('id', 'ASC');
++        $result = $qb->executeQuery();
++        $rows = [];
++        try {
++            while (($row = $result->fetch()) !== false) {
++                $rows[] = [
++                    'id' => (int)$row['id'],
++                    'effectiveDate' => (string)$row['effective_date'],
++                    'amountMinor' => (int)$row['amount_minor'],
++                    'createdBy' => (string)$row['created_by'],
++                    'createdAt' => (string)$row['created_at'],
++                ];
++            }
++        } finally { $result->closeCursor(); }
++        return $rows;
++    }
++
++    public function hasEffectiveDate(int $workspaceId, int $ruleId, string $effectiveDate): bool
++    {
++        if (!$this->supportsAmountRevisions()) { return false; }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('id')->from(self::TABLE)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('recurring_rule_id', $qb->createNamedParameter($ruleId, \PDO::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('effective_date', $qb->createNamedParameter($effectiveDate)))
++            ->setMaxResults(1);
++        $result = $qb->executeQuery();
++        try { return $result->fetch() !== false; } finally { $result->closeCursor(); }
++    }
++
++    public function create(int $workspaceId, int $ruleId, string $effectiveDate, int $amountMinor, string $userId): int
++    {
++        if (!$this->supportsAmountRevisions()) {
++            throw new \RuntimeException('Recurring amount revision schema is pending.');
++        }
++        $now = gmdate('Y-m-d H:i:s');
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert(self::TABLE)->values([
++            'workspace_id' => $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT),
++            'recurring_rule_id' => $qb->createNamedParameter($ruleId, \PDO::PARAM_INT),
++            'effective_date' => $qb->createNamedParameter($effectiveDate),
++            'amount_minor' => $qb->createNamedParameter($amountMinor, \PDO::PARAM_INT),
++            'created_by' => $qb->createNamedParameter($userId),
++            'created_at' => $qb->createNamedParameter($now),
++        ])->executeStatement();
++        return (int)$this->db->lastInsertId(self::TABLE);
++    }
++}
+--- /dev/null
++++ b/lib/Migration/Version1031Date20261209110000.php
+@@ -0,0 +1,37 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Additive timeline of future-effective recurring rule amount defaults. */
++class Version1031Date20261209110000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_recurring_amount_revisions')) {
++            $table = $schema->createTable('bc_recurring_amount_revisions');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('recurring_rule_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('effective_date', 'date', ['notnull' => true]);
++            $table->addColumn('amount_minor', 'bigint', ['notnull' => true]);
++            $table->addColumn('created_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', 'datetime', ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_rec_amtrev_pk');
++            $table->addUniqueIndex(['workspace_id', 'recurring_rule_id', 'effective_date'], 'bc_rec_amtrev_date_uidx');
++            $table->addIndex(['workspace_id', 'recurring_rule_id', 'effective_date', 'id'], 'bc_rec_amtrev_rule_dt_idx');
++        }
++        return $schema;
++    }
++}
+--- /dev/null
++++ b/lib/Controller/RecurringAmountRevisionController.php
+@@ -0,0 +1,86 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\RecurringRuleService;
++use OCA\BudgetCheck\Service\WorkspaceService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++/** Authenticated workspace-scoped endpoints for explicit future amount revisions. */
++class RecurringAmountRevisionController extends Controller
++{
++    public function __construct(
++        string $appName,
++        IRequest $request,
++        private RecurringRuleService $rules,
++        private WorkspaceService $workspaces,
++        private AccessControlService $access,
++        private IL10N $l10n,
++    ) { parent::__construct($appName, $request); }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function list(int $workspaceId, int $ruleId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->rules->amountRevisionsForWorkspace($workspaceId, $ruleId, $uid));
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function preview(int $workspaceId, int $ruleId): JSONResponse
++    {
++        return $this->respond(function (string $uid) use ($workspaceId, $ruleId): array {
++            $workspace = $this->workspaces->getForUser($workspaceId, $uid);
++            return $this->rules->previewAmountRevision($ruleId, $uid, $this->text('effectiveDate'), $this->integer('amountMinor'), $workspace);
++        });
++    }
++
++    #[NoAdminRequired]
++    public function create(int $workspaceId, int $ruleId): JSONResponse
++    {
++        return $this->respond(function (string $uid) use ($workspaceId, $ruleId): array {
++            $workspace = $this->workspaces->getForUser($workspaceId, $uid);
++            return $this->rules->scheduleAmountRevision($ruleId, $uid, $this->text('effectiveDate'), $this->integer('amountMinor'), $this->text('previewHash'), $workspace);
++        }, 201);
++    }
++
++    private function respond(callable $action, int $status = 200): JSONResponse
++    {
++        try { return new JSONResponse($action($this->access->currentUserId()), $status); }
++        catch (NotAuthenticatedException) { return new JSONResponse(['error' => 'not_authenticated', 'message' => $this->l10n->t('Log in to continue.')], 401); }
++        catch (AccessDeniedException) { return new JSONResponse(['error' => 'access_denied', 'message' => $this->l10n->t('This amount revision is not available to you.')], 403); }
++        catch (\InvalidArgumentException $error) { return new JSONResponse(['error' => 'invalid_input', 'message' => $this->l10n->t($error->getMessage())], 400); }
++    }
++
++    private function integer(string $key): int
++    {
++        $value = $this->request->getParam($key);
++        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\\d+$/', $value))) {
++            throw new \InvalidArgumentException('amountMinor must be an integer.');
++        }
++        $parsed = filter_var($value, FILTER_VALIDATE_INT);
++        if ($parsed === false) { throw new \InvalidArgumentException('amountMinor must be an integer.'); }
++        return $parsed;
++    }
++
++    private function text(string $key): string
++    {
++        $value = $this->request->getParam($key);
++        if (!is_string($value) || trim($value) === '') { throw new \InvalidArgumentException('Enter the required amount revision details.'); }
++        return trim($value);
++    }
++}
+--- a/js/settings.js
++++ b/js/settings.js
+@@ -1631,6 +1631,78 @@
+ 		}
+ 	}
+ 
++	function openAmountRevisions(rule, panel) {
++		const path = '/apps/budgetcheck/api/workspaces/' + Ws.workspace.id
++			+ '/recurring-rules/' + rule.id + '/amount-revisions';
++		const heading = panel.querySelector('[data-bc-amount-heading]');
++		const status = panel.querySelector('[data-bc-amount-status]');
++		const list = panel.querySelector('[data-bc-amount-list]');
++		const form = panel.querySelector('[data-bc-amount-form]');
++		const changes = panel.querySelector('[data-bc-amount-changes]');
++		const confirm = panel.querySelector('[data-bc-amount-confirm]');
++		const format = minor => Money.formatEnvelope({
++			minor, currency: Ws.workspace.currencyCode, decimals: Ws.workspace.currencyDecimals,
++		}, Ws.htmlLang);
++		const previous = panel.dataset.rule;
++		panel.dataset.rule = String(rule.id);
++		const selected = () => panel.dataset.rule === String(rule.id);
++		panel.hidden = false;
++		heading.textContent = t('budgetcheck', 'Amount revisions') + ' · ' + rule.title;
++		if (previous !== panel.dataset.rule) heading.focus();
++		list.replaceChildren();
++		changes.replaceChildren();
++		status.textContent = t('budgetcheck', 'Loading…');
++		Api.get(path).then(data => {
++			if (!selected()) return;
++			list.replaceChildren(...data.items.map(item => C.createElement('li', {
++				text: Dates.formatDisplayDate(item.effectiveDate, Ws.htmlLang) + ' · ' + format(item.amountMinor),
++			})));
++			status.textContent = data.items.length === 0 ? t('budgetcheck', 'No scheduled amount changes.') : '';
++		}).catch(error => {
++			if (selected()) status.textContent = error.message;
++		});
++		if (!form) return;
++		form.reset();
++		form.elements.effectiveDate.value = rule.nextDueDate;
++		form.elements.effectiveDate.min = rule.nextDueDate;
++		confirm.hidden = true;
++		confirm.onclick = null;
++		form.oninput = () => {
++			confirm.hidden = true;
++			confirm.onclick = null;
++			changes.replaceChildren();
++		};
++		form.onsubmit = async event => {
++			event.preventDefault();
++			try {
++				const effectiveDate = form.elements.effectiveDate.value;
++				const amount = form.elements.amount.value;
++				const amountMinor = Money.parseHuman(amount, Ws.workspace.currencyDecimals);
++				const preview = await Api.get(path + '/preview', { effectiveDate, amountMinor });
++				if (!selected() || effectiveDate !== form.elements.effectiveDate.value || amount !== form.elements.amount.value) return;
++				changes.replaceChildren(...preview.occurrences.filter(item => item.affected).map(item => C.createElement('li', {
++					text: Dates.formatDisplayDate(item.date, Ws.htmlLang) + ' · '
++						+ format(item.beforeAmountMinor) + ' → ' + format(item.afterAmountMinor),
++				})));
++				status.textContent = t('budgetcheck', 'Review the new amount before confirming.');
++				confirm.onclick = async () => {
++					confirm.disabled = true;
++					try {
++						await Api.post(path, { effectiveDate, amountMinor, previewHash: preview.previewHash });
++						if (selected()) openAmountRevisions(rule, panel);
++					} catch (error) {
++						if (selected()) status.textContent = error.message;
++					} finally {
++						confirm.disabled = false;
++					}
++				};
++				confirm.hidden = false;
++			} catch (error) {
++				if (selected()) status.textContent = error.message;
++			}
++		};
++	}
++
+ 	function renderRecurringRow(rule) {
+ 		const tr = C.createElement('tr');
+ 		const ruleLabel = rule.title || ('#' + rule.id);
+@@ -1724,6 +1796,17 @@
+ 			});
+ 			del.addEventListener('click', () => deleteRecurring(rule));
+ 			actionsGroup.appendChild(del);
++		}
++		const revisionsPanel = document.querySelector('[data-bc-amount-revisions]');
++		if (revisionsPanel) {
++			const revisions = C.createElement('button', {
++				type: 'button',
++				class: 'button',
++				text: t('budgetcheck', 'Amount revisions'),
++				attrs: { 'aria-label': t('budgetcheck', 'Amount revisions') + ' · ' + ruleLabel },
++			});
++			revisions.addEventListener('click', () => openAmountRevisions(rule, revisionsPanel));
++			actionsGroup.appendChild(revisions);
+ 		}
+ 		const historyPanel = document.querySelector('[data-bc-occurrence-history]');
+ 		if (historyPanel) {
+--- a/l10n/de.js
++++ b/l10n/de.js
+@@ -1,4 +1,11 @@
+ OC.L10N.register(
++		"Amount revisions": "Betragsänderungen",
++		"Effective date": "Gültig ab",
++		"New amount": "Neuer Betrag",
++		"Preview changes": "Änderungen in der Vorschau",
++		"Schedule amount change": "Betragsänderung planen",
++		"No scheduled amount changes.": "Es sind keine Betragsänderungen geplant.",
++		"Review the new amount before confirming.": "Prüfe den neuen Betrag vor der Bestätigung.",
+ 		"Occurrence history": "Wiederholungsverlauf",
+ 		"Generated": "Erzeugt",
+ 		"Booked from plan": "Aus Planung gebucht",
+--- a/l10n/de.json
++++ b/l10n/de.json
+@@ -1,5 +1,12 @@
+ {
+ 	"translations": {
++		"Amount revisions": "Betragsänderungen",
++		"Effective date": "Gültig ab",
++		"New amount": "Neuer Betrag",
++		"Preview changes": "Änderungen in der Vorschau",
++		"Schedule amount change": "Betragsänderung planen",
++		"No scheduled amount changes.": "Es sind keine Betragsänderungen geplant.",
++		"Review the new amount before confirming.": "Prüfe den neuen Betrag vor der Bestätigung.",
+ 		"Occurrence history": "Wiederholungsverlauf",
+ 		"Generated": "Erzeugt",
+ 		"Booked from plan": "Aus Planung gebucht",
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,4 +1,11 @@
+ OC.L10N.register(
++		"Amount revisions": "Cambios de importe",
++		"Effective date": "Fecha de vigencia",
++		"New amount": "Nuevo importe",
++		"Preview changes": "Previsualizar cambios",
++		"Schedule amount change": "Programar cambio de importe",
++		"No scheduled amount changes.": "No hay cambios de importe programados.",
++		"Review the new amount before confirming.": "Revisa el nuevo importe antes de confirmar.",
+ 		"Occurrence history": "Historial de recurrencias",
+ 		"Generated": "Generado",
+ 		"Booked from plan": "Contabilizado desde la previsión",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,12 @@
+ {
+ 	"translations": {
++		"Amount revisions": "Cambios de importe",
++		"Effective date": "Fecha de vigencia",
++		"New amount": "Nuevo importe",
++		"Preview changes": "Previsualizar cambios",
++		"Schedule amount change": "Programar cambio de importe",
++		"No scheduled amount changes.": "No hay cambios de importe programados.",
++		"Review the new amount before confirming.": "Revisa el nuevo importe antes de confirmar.",
+ 		"Occurrence history": "Historial de recurrencias",
+ 		"Generated": "Generado",
+ 		"Booked from plan": "Contabilizado desde la previsión",
+--- a/l10n/pt_BR.js
++++ b/l10n/pt_BR.js
+@@ -1,4 +1,11 @@
+ OC.L10N.register(
++		"Amount revisions": "Alterações de valor",
++		"Effective date": "Data de vigência",
++		"New amount": "Novo valor",
++		"Preview changes": "Visualizar alterações",
++		"Schedule amount change": "Programar alteração de valor",
++		"No scheduled amount changes.": "Não há alterações de valor programadas.",
++		"Review the new amount before confirming.": "Revise o novo valor antes de confirmar.",
+ 		"Occurrence history": "Histórico de recorrências",
+ 		"Generated": "Gerada",
+ 		"Booked from plan": "Contabilizada a partir da previsão",
+--- a/l10n/pt_BR.json
++++ b/l10n/pt_BR.json
+@@ -1,5 +1,12 @@
+ {
+ 	"translations": {
++		"Amount revisions": "Alterações de valor",
++		"Effective date": "Data de vigência",
++		"New amount": "Novo valor",
++		"Preview changes": "Visualizar alterações",
++		"Schedule amount change": "Programar alteração de valor",
++		"No scheduled amount changes.": "Não há alterações de valor programadas.",
++		"Review the new amount before confirming.": "Revise o novo valor antes de confirmar.",
+ 		"Occurrence history": "Histórico de recorrências",
+ 		"Generated": "Gerada",
+ 		"Booked from plan": "Contabilizada a partir da previsão",
+--- a/templates/parts/settings/recurring.php
++++ b/templates/parts/settings/recurring.php
+@@ -87,6 +87,26 @@
+ 	</div>
+ 
+ </section>
++<section class="bc-card bc-section" aria-labelledby="bc-amount-revisions-title" data-bc-amount-revisions hidden>
++	<h2 id="bc-amount-revisions-title" data-bc-amount-heading tabindex="-1"><?php p($l->t('Amount revisions')); ?></h2>
++	<ul data-bc-amount-list></ul>
++	<p role="status" data-bc-amount-status></p>
++	<?php if ($canManage): ?>
++		<form class="bc-form-grid" data-bc-amount-form>
++			<label class="bc-field">
++				<span class="bc-field__label"><?php p($l->t('Effective date')); ?></span>
++				<input name="effectiveDate" type="date" class="bc-input" required>
++			</label>
++			<label class="bc-field">
++				<span class="bc-field__label"><?php p($l->t('New amount')); ?></span>
++				<input name="amount" type="text" inputmode="decimal" class="bc-input" required>
++			</label>
++			<div class="bc-form-actions"><button type="submit" class="button"><?php p($l->t('Preview changes')); ?></button></div>
++		</form>
++		<ul data-bc-amount-changes></ul>
++		<button type="button" class="button primary" data-bc-amount-confirm hidden><?php p($l->t('Schedule amount change')); ?></button>
++	<?php endif; ?>
++</section>
+ <section class="bc-card bc-section" aria-labelledby="bc-occurrence-history-title" data-bc-occurrence-history hidden>
+ 	<h2 id="bc-occurrence-history-title" data-bc-occurrence-heading tabindex="-1"><?php p($l->t('Occurrence history')); ?></h2>
+ 	<p><?php p($l->t('Earlier skipped dates and the original amounts of legacy transactions may be unknown.')); ?></p>
+--- a/lib/Service/RecurringRuleService.php
++++ b/lib/Service/RecurringRuleService.php
+@@ -71,6 +71,11 @@
+ 	public function occurrenceHistoryForWorkspace(int $workspaceId, int $ruleId, string $userId, ?string $from = null, ?string $to = null, int $limit = 50, ?int $afterId = null): array
+ 	{
+ 		return $this->occurrenceHistory->occurrenceHistoryForWorkspace($workspaceId, $ruleId, $userId, $from, $to, $limit, $afterId);
++	}
++
++	public function locksWorkspaceBeforeRule(): bool
++	{
++		return true;
+ 	}
+ 
+ 	public function supportsAmountRevisions(): bool
+@@ -409,9 +414,10 @@
+ 		$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
+ 		$this->db->beginTransaction();
+ 		try {
++			// Match workspace deletion, category updates and recurrence generation.
++			WorkspaceRowLock::acquire($this->db, $workspaceId);
+ 			$row = $this->loadRowForUpdate($ruleId);
+ 			if ($row === null || (int)$row['workspace_id'] !== $workspaceId) { throw new AccessDeniedException(); }
+-			WorkspaceRowLock::acquire($this->db, $workspaceId);
+ 			$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
+ 			$workspace = $this->workspaces->getForUser($workspaceId, $userId);
+ 			if ((int)$workspace['id'] !== $workspaceId) { throw new AccessDeniedException(); }
+@@ -621,6 +627,11 @@
+ 
+ 		$this->db->beginTransaction();
+ 		try {
++			// Workspace operations may lock child rules. Keep this order for every ledger writer.
++			$workspaceId = (int)$workspace['id'];
++			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			$this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_CONTRIBUTOR);
++			$workspace = $this->workspaces->getForUser($workspaceId, $userId);
+ 			$row = $this->loadRowForUpdate($ruleId);
+ 			if ($row === null || (int)$row['workspace_id'] !== (int)$workspace['id']) {
+ 				throw new AccessDeniedException();

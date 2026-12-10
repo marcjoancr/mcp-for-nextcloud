@@ -23,17 +23,69 @@ final class ContractCheckReader {
         $this->access->requireAccess($uid);
         $limit = max(1, min(100, (int)($arguments['limit'] ?? 20)));
         $offset = max(0, min(10000, (int)($arguments['offset'] ?? 0)));
+        $window = self::deadlineWindow($arguments);
         $filters = array_intersect_key($arguments, array_flip(['type', 'partnerId']));
         $items = $this->native->contracts()->listForUser(
             $uid, $arguments['search'] ?? null, $arguments['status'] ?? null, $filters, $limit + 1, $offset,
         );
         $rows = $this->native->deadlines()->serializeMany(array_slice($items, 0, $limit), $uid);
-        return [
-            'items' => array_map(ContractCheckResult::contract(...), $rows),
-            'limit' => $limit,
-            'offset' => $offset,
-            'nextOffset' => count($items) > $limit && $offset + $limit <= 10000 ? $offset + $limit : null,
+        $hasFurtherRows = count($items) > $limit;
+        $nextOffset = $hasFurtherRows && $offset + $limit <= 10000 ? $offset + $limit : null;
+        $paging = ['limit' => $limit, 'offset' => $offset, 'nextOffset' => $nextOffset];
+        if ($window === null) {
+            return ['items' => array_map(ContractCheckResult::contract(...), $rows)] + $paging;
+        }
+        $matches = [];
+        $unknown = 0;
+        foreach ($rows as $record) {
+            if ($window['kind'] === 'renewal' && ($record['termKind'] ?? null) !== 'auto_renew') {
+                continue;
+            }
+            $date = match ($window['kind']) {
+                'notice' => $record['deadline']['cancelBy'] ?? null,
+                'renewal' => $record['deadline']['effectiveAt'] ?? null,
+                'termEnd' => $record['endDate'] ?? null,
+            };
+            if ($date === null) {
+                ++$unknown;
+                continue;
+            }
+            if ($date >= $window['from'] && $date <= $window['to']) {
+                $matches[] = ContractCheckResult::contract($record) + ['matchedDeadlineDate' => $date];
+            }
+        }
+        return ['items' => $matches] + $paging + [
+            'deadlineWindow' => $window,
+            'asOfUtc' => gmdate(DATE_ATOM),
+            'coverage' => [
+                'sourceRowsExamined' => count($rows),
+                'unknownInSourcePage' => $unknown,
+                'moreSourceRows' => $hasFurtherRows,
+                'scanLimitReached' => $hasFurtherRows && $nextOffset === null,
+                'pagination' => 'offset on the native visible contract list; continue even if a page has zero matches',
+            ],
         ];
+    }
+
+    /** @return ?array{kind:string,from:string,to:string} */
+    private static function deadlineWindow(array $arguments): ?array {
+        if (!isset($arguments['deadlineKind'], $arguments['deadlineFrom'], $arguments['deadlineTo'])) {
+            if (isset($arguments['deadlineKind']) || isset($arguments['deadlineFrom']) || isset($arguments['deadlineTo'])) {
+                throw new \InvalidArgumentException('Choose a deadline kind and both interval dates.');
+            }
+            return null;
+        }
+        $from = $arguments['deadlineFrom'];
+        $to = $arguments['deadlineTo'];
+        if (!self::validCivilDate($from) || !self::validCivilDate($to) || $from > $to) {
+            throw new \InvalidArgumentException('Choose a valid inclusive civil date interval.');
+        }
+        return ['kind' => $arguments['deadlineKind'], 'from' => $from, 'to' => $to];
+    }
+
+    private static function validCivilDate(string $value): bool {
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('UTC'));
+        return $date !== false && $date->format('Y-m-d') === $value && (int)$date->format('Y') > 0;
     }
 
     public function read(int $id, string $uid): array {

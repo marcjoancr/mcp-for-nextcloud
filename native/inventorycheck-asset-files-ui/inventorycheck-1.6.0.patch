@@ -1,0 +1,355 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -50,6 +50,11 @@
+ 		['name' => 'asset#updateStatus', 'url' => '/api/assets/{assetKey}/status', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
+ 		['name' => 'asset#previewLoan', 'url' => '/api/assets/{assetKey}/loans/preview', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
+ 		['name' => 'asset#confirmLoan', 'url' => '/api/assets/{assetKey}/loans', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#files', 'url' => '/api/assets/{assetKey}/files', 'verb' => 'GET', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#previewFileLink', 'url' => '/api/assets/{assetKey}/files/preview', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#confirmFileLink', 'url' => '/api/assets/{assetKey}/files', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#previewFileDetach', 'url' => '/api/assets/{assetKey}/files/detach/preview', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#detachFile', 'url' => '/api/assets/{assetKey}/files/detach', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
+ 		['name' => 'person#search', 'url' => '/api/persons/search', 'verb' => 'GET'],
+ 		['name' => 'person#create', 'url' => '/api/persons', 'verb' => 'POST'],
+ 		['name' => 'person#show', 'url' => '/api/persons/{id}', 'verb' => 'GET', 'requirements' => ['id' => '\\d+']],
+--- a/js/app.js
++++ b/js/app.js
+@@ -9094,6 +9094,14 @@
+ 					section.appendChild(historySection);
+ 				}).catch(function () {});
+ 				detailHost.appendChild(section);
++				window.dispatchEvent(new CustomEvent('inventorycheck:asset-rendered', { detail: {
++					asset: asset,
++					section: section,
++					urls: ctx.urls,
++					api: api,
++					keyUrl: keyUrl,
++					reload: function () { loadAssets(assetKey); },
++				} }));
+ 			}).catch(function (err) {
+ 				setBusy(detailHost, false);
+ 				detailHost.appendChild(loadErrorPanel(err.message, function () { loadAsset(assetKey); }));
+--- /dev/null
++++ b/js/asset-files.js
+@@ -0,0 +1,157 @@
++(function () {
++	'use strict';
++	var t = function (message) { return typeof window.t === 'function' ? window.t('inventorycheck', message) : message; };
++
++	function node(tag, attrs, children) {
++		var item = document.createElement(tag);
++		Object.keys(attrs || {}).forEach(function (key) {
++			if (key === 'text') item.textContent = attrs[key];
++			else if (key === 'className') item.className = attrs[key];
++			else if (attrs[key] !== null && attrs[key] !== undefined) item.setAttribute(key, String(attrs[key]));
++		});
++		(children || []).forEach(function (child) { item.appendChild(typeof child === 'string' ? document.createTextNode(child) : child); });
++		return item;
++	}
++
++	function template(url, key) {
++		return String(url || '').replace('__ASSET_KEY__', encodeURIComponent(key));
++	}
++
++	function onAsset(event) {
++		var detail = event.detail || {};
++		var asset = detail.asset || {};
++		var section = detail.section;
++		if (!section || !asset.assetKey || !detail.urls || !detail.api) return;
++
++		var panel = node('section', { className: 'iv-section' });
++		panel.appendChild(node('h3', { text: t('Acquisition invoice and warranty files') }));
++		panel.appendChild(node('p', { className: 'iv-muted', text: t('Enter the original file’s Files ID to link it to this asset.') }));
++		var status = node('p', { className: 'iv-muted', role: 'status' });
++		var list = node('div');
++		panel.appendChild(status);
++		panel.appendChild(list);
++
++		var form = node('form', { className: 'iv-form' });
++		form.appendChild(node('h4', { text: t('Link a file') }));
++		var fileId = node('input', { className: 'iv-input', name: 'fileId', type: 'number', min: '1', step: '1', required: 'required', inputmode: 'numeric' });
++		var role = node('select', { className: 'iv-input', name: 'role' });
++		[['acquisition_invoice', t('Acquisition invoice')], ['warranty', t('Warranty')]].forEach(function (entry) {
++			var option = node('option', { value: entry[0], text: entry[1] });
++			role.appendChild(option);
++		});
++		form.appendChild(node('label', { className: 'iv-field' }, [node('span', { text: t('Files ID') }), fileId]));
++		form.appendChild(node('label', { className: 'iv-field' }, [node('span', { text: t('Reference role') }), role]));
++		var review = node('button', { type: 'submit', className: 'iv-btn iv-btn--primary', text: t('Review file link') });
++		form.appendChild(review);
++		var confirm = null;
++		var reviewed = null;
++		var reviewRevision = 0;
++		var error = node('p', { className: 'iv-error', role: 'alert' });
++		form.appendChild(error);
++		panel.appendChild(form);
++
++		var more = node('button', { type: 'button', className: 'iv-btn', text: t('Load more file references') });
++		more.hidden = true;
++		panel.appendChild(more);
++		var cursor = null;
++
++		function refresh(afterId) {
++			more.disabled = true;
++			status.textContent = t('Loading current Files references…');
++			if (!afterId) list.replaceChildren();
++			detail.api('GET', template(detail.urls.api.assetFiles, asset.assetKey) + '?limit=25' + (afterId ? '&afterId=' + encodeURIComponent(afterId) : '')).then(function (data) {
++				cursor = data.nextAfterId;
++				more.hidden = !cursor;
++				status.textContent = '';
++				(data.items || []).filter(function (row) { return row.state === 'linked'; }).forEach(function (row) {
++					var stale = row.freshness === 'stale';
++					var rowBox = node('article', { className: 'iv-section' });
++					rowBox.appendChild(node('strong', { text: (row.role === 'warranty' ? t('Warranty') : t('Acquisition invoice')) + ': ' + (row.currentFileName || row.fileName || 'File') }));
++					rowBox.appendChild(node('p', { className: stale ? 'iv-error' : 'iv-muted', text: stale ? t('Stale reference: the current Files ETag differs from the reviewed snapshot.') : t('Current Files ETag matches the reviewed snapshot.') }));
++					rowBox.appendChild(node('p', { className: 'iv-muted', text: 'Reference ID ' + row.id + ' · Files ID ' + row.fileId + ' · reviewed name: ' + (row.fileName || 'unknown') + (row.currentFileName && row.currentFileName !== row.fileName ? ' · current name: ' + row.currentFileName : '') + ' · ' + (row.currentMimeType || row.mimeType || 'Unknown file type') }));
++					var detachForm = node('form', { className: 'iv-form' });
++					var reason = node('input', { className: 'iv-input', name: 'reason', type: 'text', maxlength: '500', required: 'required', 'aria-label': t('Reason for detaching this reference'), placeholder: t('Reason for detaching this reference') });
++					detachForm.appendChild(reason);
++					var detachButton = node('button', { type: 'submit', className: 'iv-btn', text: t('Review detach') });
++					detachForm.appendChild(detachButton);
++					var detachError = node('p', { className: 'iv-error', role: 'alert' });
++					detachForm.appendChild(detachError);
++					detachForm.addEventListener('submit', function (e) {
++						e.preventDefault();
++						detachError.textContent = '';
++						var intent = { linkId: row.id, expectedRevision: asset.revision, reason: reason.value };
++						detail.api('POST', template(detail.urls.api.assetFileDetachPreview, asset.assetKey), intent).then(function (preview) {
++							detachForm.querySelectorAll('[data-detach-confirm]').forEach(function (old) { old.remove(); });
++							if (intent.reason !== reason.value) return;
++							var prompt = node('p', { className: 'iv-muted', 'data-detach-confirm': '1', text: t('Confirm detaching this reference? The original Files item will remain unchanged.') });
++							var yes = node('button', { type: 'button', className: 'iv-btn iv-btn--primary', text: t('Confirm detach') });
++							yes.setAttribute('data-detach-confirm', '1');
++							yes.addEventListener('click', function () {
++								if (intent.reason !== reason.value) {
++									detachForm.querySelectorAll('[data-detach-confirm]').forEach(function (old) { old.remove(); });
++									return;
++								}
++								yes.disabled = true;
++								detail.api('POST', template(detail.urls.api.assetFileDetach, asset.assetKey), Object.assign({}, intent, { previewHash: preview.previewHash })).then(function () {
++									detail.reload();
++								}).catch(function (err) { detachError.textContent = err.message || t('Could not detach the reference.'); yes.disabled = false; });
++							});
++							detachForm.appendChild(prompt);
++							detachForm.appendChild(yes);
++						}).catch(function (err) { detachError.textContent = err.message || t('Could not review the detach.'); });
++					});
++					rowBox.appendChild(detachForm);
++					list.appendChild(rowBox);
++				});
++				if (!list.children.length && !cursor) list.appendChild(node('p', { className: 'iv-muted', text: t('No readable file references are linked to this asset.') }));
++			}).catch(function (err) {
++				status.textContent = err.message || t('Files references could not be loaded. Check Files access and try again.');
++			}).finally(function () { more.disabled = false; });
++		}
++
++		more.addEventListener('click', function () { if (cursor) refresh(cursor); });
++		form.addEventListener('input', function () {
++			++reviewRevision;
++			reviewed = null;
++			if (confirm) confirm.remove();
++			confirm = null;
++		});
++		form.addEventListener('submit', function (e) {
++			e.preventDefault();
++			error.textContent = '';
++			if (!fileId.value || Number(fileId.value) < 1 || !Number.isSafeInteger(Number(fileId.value))) {
++				error.textContent = t('Enter a positive exact Files file ID.');
++				return;
++			}
++			reviewed = null;
++			if (confirm) confirm.remove();
++			confirm = null;
++			var revision = ++reviewRevision;
++			detail.api('POST', template(detail.urls.api.assetFileLinkPreview, asset.assetKey), {
++				expectedRevision: asset.revision, fileId: Number(fileId.value), role: role.value,
++			}).then(function (preview) {
++				if (revision !== reviewRevision) return;
++				reviewed = preview;
++				status.textContent = 'Review: ' + preview.role + ' · ' + preview.fileName + ' · ' + (preview.mimeType || 'unknown file type') + '. The original remains in Files.';
++				confirm = node('button', { type: 'button', className: 'iv-btn iv-btn--primary', text: t('Confirm file link') });
++				confirm.addEventListener('click', function () {
++					if (!reviewed) return;
++					confirm.disabled = true;
++					detail.api('POST', template(detail.urls.api.assetFileLinkConfirm, asset.assetKey), {
++						expectedRevision: asset.revision, fileId: reviewed.fileId, role: reviewed.role, previewHash: reviewed.previewHash,
++					}).then(function () { detail.reload(); }).catch(function (err) {
++						error.textContent = err.message || t('The reviewed file link is no longer current.');
++						confirm.disabled = false;
++					});
++				});
++				form.appendChild(confirm);
++			}).catch(function (err) { error.textContent = err.message || t('Could not review the file link.'); });
++		});
++
++		panel.dataset.assetFileReferences = '';
++		section.appendChild(panel);
++		refresh();
++	}
++
++	window.addEventListener('inventorycheck:asset-rendered', onAsset);
++}());
+--- a/lib/Controller/AssetController.php
++++ b/lib/Controller/AssetController.php
+@@ -131,6 +131,73 @@
+ 		return $this->assetLoan($assetKey, false);
+ 	}
+ 
++	#[NoAdminRequired]
++	public function files(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		$afterId = $this->request->getParam('afterId');
++		return new JSONResponse($this->assets->listFileLinks(
++			$uid,
++			$assetKey,
++			$afterId === null || $afterId === '' ? null : (int)$afterId,
++			(int)$this->request->getParam('limit', 50),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function previewFileLink(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse($this->assets->previewFileLink(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('expectedRevision', 0),
++			(int)$this->request->getParam('fileId', 0),
++			(string)$this->request->getParam('role', ''),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function confirmFileLink(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse($this->assets->confirmFileLink(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('expectedRevision', 0),
++			(int)$this->request->getParam('fileId', 0),
++			(string)$this->request->getParam('role', ''),
++			(string)$this->request->getParam('previewHash', ''),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function previewFileDetach(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse($this->assets->previewFileDetach(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('linkId', 0),
++			(int)$this->request->getParam('expectedRevision', 0),
++			(string)$this->request->getParam('reason', ''),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function detachFile(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse($this->assets->detachFile(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('linkId', 0),
++			(int)$this->request->getParam('expectedRevision', 0),
++			(string)$this->request->getParam('reason', ''),
++			(string)$this->request->getParam('previewHash', ''),
++		));
++	}
++
+ 	private function assetLoan(string $assetKey, bool $preview): JSONResponse
+ 	{
+ 		$uid = $this->access->currentUserId();
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -259,6 +259,9 @@
+ 		?string $settingsSection = null,
+ 	): TemplateResponse {
+ 		Util::addScript(Application::APP_ID, 'app');
++		if ($pageId === 'assets' && $this->assets->supportsAssetFiles()) {
++			Util::addScript(Application::APP_ID, 'asset-files');
++		}
+ 		Util::addScript(Application::APP_ID, 'common/app-feedback');
+ 		Util::addScript(Application::APP_ID, 'common/money-input');
+ 		Util::addScript(Application::APP_ID, 'common/product-lookup');
+@@ -383,6 +386,11 @@
+ 				'assetStatus' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateStatus', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
+ 				'assetLoanPreview' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.previewLoan', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
+ 				'assetLoanConfirm' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.confirmLoan', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetFiles' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.files', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetFileLinkPreview' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.previewFileLink', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetFileLinkConfirm' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.confirmFileLink', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetFileDetachPreview' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.previewFileDetach', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetFileDetach' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.detachFile', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
+ 				'persons' => $this->urlGenerator->linkToRoute('inventorycheck.person.create'),
+ 				'personById' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.person.show'),
+ 				'personLoans' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.person.loans'),
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,6 +1,30 @@
+ OC.L10N.register(
+ 	"inventorycheck",
+ 	{
++    "Acquisition invoice and warranty files": "Facturas de adquisición y garantías",
++    "Enter the original file’s Files ID to link it to this asset.": "Introduce el ID del archivo original de Archivos para vincularlo a este activo.",
++    "Link a file": "Vincular un archivo",
++    "Files ID": "ID de Archivos",
++    "Reference role": "Tipo de documento",
++    "Acquisition invoice": "Factura de adquisición",
++    "Warranty": "Garantía",
++    "Review file link": "Revisar el vínculo",
++    "Confirm file link": "Confirmar el vínculo",
++    "Stale reference: the current Files ETag differs from the reviewed snapshot.": "El archivo ha cambiado desde la revisión.",
++    "Current Files ETag matches the reviewed snapshot.": "El archivo coincide con la versión revisada.",
++    "Review detach": "Revisar la desvinculación",
++    "Confirm detach": "Confirmar la desvinculación",
++    "Reason for detaching this reference": "Motivo de la desvinculación",
++    "Confirm detaching this reference? The original Files item will remain unchanged.": "Confirma la desvinculación. El original se conserva en Archivos.",
++    "Loading current Files references…": "Cargando vínculos de Archivos…",
++    "Load more file references": "Cargar más documentos",
++    "No readable file references are linked to this asset.": "No hay documentos visibles vinculados a este activo.",
++    "Enter a positive exact Files file ID.": "Introduce un ID de archivo válido.",
++    "Could not detach the reference.": "No se pudo desvincular el archivo.",
++    "Could not review the detach.": "No se pudo revisar la desvinculación.",
++    "Files references could not be loaded. Check Files access and try again.": "No se pudieron cargar los vínculos. Comprueba el acceso a Archivos.",
++    "The reviewed file link is no longer current.": "El vínculo revisado ha cambiado.",
++    "Could not review the file link.": "No se pudo revisar el vínculo.",
+ 	"\"From\" must be on or before \"To\"." : "\"De\" debe estar en o antes de \"A\".",
+ 	"%1$d of %2$d device slots in use." : "%1$d de %2$d espacios para dispositivos en uso.",
+ 	"%1$d of %2$d seats assigned" : "%1$d de %2$d plazas asignadas",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,4 +1,28 @@
+ {
++    "Acquisition invoice and warranty files": "Facturas de adquisición y garantías",
++    "Enter the original file’s Files ID to link it to this asset.": "Introduce el ID del archivo original de Archivos para vincularlo a este activo.",
++    "Link a file": "Vincular un archivo",
++    "Files ID": "ID de Archivos",
++    "Reference role": "Tipo de documento",
++    "Acquisition invoice": "Factura de adquisición",
++    "Warranty": "Garantía",
++    "Review file link": "Revisar el vínculo",
++    "Confirm file link": "Confirmar el vínculo",
++    "Stale reference: the current Files ETag differs from the reviewed snapshot.": "El archivo ha cambiado desde la revisión.",
++    "Current Files ETag matches the reviewed snapshot.": "El archivo coincide con la versión revisada.",
++    "Review detach": "Revisar la desvinculación",
++    "Confirm detach": "Confirmar la desvinculación",
++    "Reason for detaching this reference": "Motivo de la desvinculación",
++    "Confirm detaching this reference? The original Files item will remain unchanged.": "Confirma la desvinculación. El original se conserva en Archivos.",
++    "Loading current Files references…": "Cargando vínculos de Archivos…",
++    "Load more file references": "Cargar más documentos",
++    "No readable file references are linked to this asset.": "No hay documentos visibles vinculados a este activo.",
++    "Enter a positive exact Files file ID.": "Introduce un ID de archivo válido.",
++    "Could not detach the reference.": "No se pudo desvincular el archivo.",
++    "Could not review the detach.": "No se pudo revisar la desvinculación.",
++    "Files references could not be loaded. Check Files access and try again.": "No se pudieron cargar los vínculos. Comprueba el acceso a Archivos.",
++    "The reviewed file link is no longer current.": "El vínculo revisado ha cambiado.",
++    "Could not review the file link.": "No se pudo revisar el vínculo.",
+ 	"pluralForm": "nplurals=2; plural=(n != 1);",
+ 	"translations": {
+ 		"\"From\" must be on or before \"To\".": "\"De\" debe estar en o antes de \"A\".",

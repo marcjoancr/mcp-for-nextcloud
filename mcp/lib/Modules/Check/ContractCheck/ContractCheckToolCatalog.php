@@ -15,13 +15,58 @@ use OCA\Mcp\Modules\Check\ContractCheck\Tools\ReadContract;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\CreateContractDraft;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\PrepareContractReviewTask;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\CreateReviewTask;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ManageRenewalTask;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\PlanContractReminder;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ReadBudgetDocumentLink;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\LinkBudgetDocument;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\DetachBudgetDocumentLink;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\UpdateContract;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\LinkContractDocument;
 use OCA\Mcp\Modules\Check\ContractCheck\Tools\ListContractDocuments;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ActivateContract;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\TerminateContract;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ArchiveContract;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ReopenContract;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\UnlinkContractDocument;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ReadContractCosts;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\AddContractCost;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\UpdateContractCost;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ListContractParties;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\ReadContractParty;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\CreateContractParty;
+use OCA\Mcp\Modules\Check\ContractCheck\Tools\UpdateContractParty;
 
 final class ContractCheckToolCatalog {
     /** @return list<class-string<Tool>> */
-    public static function classes(): array { return [ListContracts::class, ReadContract::class, ListContractDocuments::class, CreateContractDraft::class, PrepareContractReviewTask::class, CreateReviewTask::class, UpdateContract::class, LinkContractDocument::class]; }
+    public static function classes(): array {
+        return [
+            ListContracts::class,
+            ReadContract::class,
+            ListContractDocuments::class,
+            CreateContractDraft::class,
+            PrepareContractReviewTask::class,
+            CreateReviewTask::class,
+            ManageRenewalTask::class,
+            PlanContractReminder::class,
+            ReadBudgetDocumentLink::class,
+            LinkBudgetDocument::class,
+            DetachBudgetDocumentLink::class,
+            UpdateContract::class,
+            LinkContractDocument::class,
+            ActivateContract::class,
+            TerminateContract::class,
+            ArchiveContract::class,
+            ReopenContract::class,
+            UnlinkContractDocument::class,
+            ReadContractCosts::class,
+            AddContractCost::class,
+            UpdateContractCost::class,
+            ListContractParties::class,
+            ReadContractParty::class,
+            CreateContractParty::class,
+            UpdateContractParty::class,
+        ];
+    }
     /** @return array<string,array<string,mixed>> */
     public static function definitions(): array {
         $result = [];

@@ -44,6 +44,54 @@ final class ContractCheckDocuments {
         return ['contractcheck_contract_id' => $doc['contractId'], 'contractcheck_file_id' => $doc['fileId']];
     }
 
+    public function unlinkSnapshot(array $arguments, string $uid, bool $lock): array {
+        $contract = $this->editableContract($arguments['contractId'], $uid);
+        $doc = $this->linkedDocument($arguments['contractId'], $arguments['documentId']);
+        $file = $this->files->requireReadable($uid, $doc['fileId']);
+        return [
+            'target' => ['contractId' => $arguments['contractId'], 'title' => (string)$contract->getTitle()],
+            'before' => $doc + ['name' => $file['name'] ?? ''],
+            'after' => ['linked' => false],
+        ];
+    }
+
+    public function unlink(array $state, string $uid): array {
+        $doc = $state['before'];
+        $this->native->documents()->unlink($doc['contractId'], $doc['id'], $uid);
+        return ['document' => array_intersect_key($doc, array_fill_keys(['id', 'contractId', 'fileId'], true)), 'linked' => false];
+    }
+
+    public function authorizeUnlink(array $arguments, string $uid, array $refs): void {
+        if (($refs['contractcheck_contract_id'] ?? $arguments['contractId']) !== $arguments['contractId']
+            || ($refs['contractcheck_document_id'] ?? $arguments['documentId']) !== $arguments['documentId']) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        $this->editableContract($arguments['contractId'], $uid);
+        $this->files->assertScopeReadable();
+        if (isset($refs['contractcheck_file_id'])) {
+            $this->files->requireReadable($uid, $refs['contractcheck_file_id']);
+        }
+    }
+
+    public function unlinkReferences(array $result): array {
+        return $this->references($result) + ['contractcheck_document_id' => $result['document']['id']];
+    }
+
+    private function linkedDocument(int $contractId, int $documentId): array {
+        try {
+            $row = $this->native->documentMapper()->find($documentId)->toArray();
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\ContractCheck\\Exception\\NotFoundException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
+        if ((int)$row['contractId'] !== $contractId) {
+            throw new ToolFailure(ToolFailure::NOT_FOUND);
+        }
+        return ['id' => (int)$row['id'], 'contractId' => $contractId, 'fileId' => (int)$row['fileId'], 'kind' => (string)$row['kind']];
+    }
+
     private function editableContract(int $id, string $uid): object {
         $this->access->requireManager($uid);
         try { $contract = $this->native->contracts()->getForUser($id, $uid); }

@@ -1,0 +1,1877 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.4</version>
++	<version>1.6.1.5</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -11,6 +11,7 @@
+ 		['name' => 'page#transactions', 'url' => '/transactions', 'verb' => 'GET'],
+ 		['name' => 'page#debts', 'url' => '/debts', 'verb' => 'GET'],
+ 		['name' => 'page#treasury', 'url' => '/treasury', 'verb' => 'GET'],
++		['name' => 'page#economicDocuments', 'url' => '/economic-documents', 'verb' => 'GET'],
+ 		['name' => 'page#import',       'url' => '/import',       'verb' => 'GET'],
+ 		['name' => 'page#budgets',      'url' => '/budgets',      'verb' => 'GET'],
+ 		['name' => 'page#monthly',      'url' => '/monthly',      'verb' => 'GET'],
+@@ -94,6 +95,16 @@
+ 		['name' => 'statement_api#readRows', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/{importId}/rows', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'importId' => '\\d+']],
+ 		['name' => 'statement_api#reconcile', 'url' => '/api/workspaces/{workspaceId}/treasury/statements/{importId}/reconcile', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'importId' => '\\d+']],
+ 
++		// Native received and issued economic documents, documentary payments and recorded expenses.
++		['name' => 'economic_document#listDocuments', 'url' => '/api/workspaces/{workspaceId}/documents', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'economic_document#previewDocument', 'url' => '/api/workspaces/{workspaceId}/documents/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'economic_document#createDocument', 'url' => '/api/workspaces/{workspaceId}/documents', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'economic_document#readDocument', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++		['name' => 'economic_document#previewPayment', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/payments/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++		['name' => 'economic_document#recordPayment', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/payments', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++		['name' => 'economic_document#previewAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++		['name' => 'economic_document#createAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++
+ 		// Transactions
+ 		['name' => 'api#listTransactions',   'url' => '/api/transactions',                 'verb' => 'GET'],
+ 		['name' => 'api#createTransaction',  'url' => '/api/transactions',                 'verb' => 'POST'],
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -34,6 +34,9 @@
+ use OCA\BudgetCheck\Service\StatementCsvParser;
+ use OCA\BudgetCheck\Service\StatementImportService;
+ use OCA\BudgetCheck\Service\ExpenseSplitService;
++use OCA\BudgetCheck\Service\EconomicDocumentFiles;
++use OCA\BudgetCheck\Service\EconomicDocumentService;
++use OCA\BudgetCheck\Service\PayeeService;
+ use OCA\BudgetCheck\Service\SummaryViewPreferencesService;
+ use OCA\BudgetCheck\Service\LocaleFormatService;
+ use OCA\BudgetCheck\Service\CurrencyCatalog;
+@@ -207,6 +210,22 @@
+ 			);
+ 		});
+ 
++		$context->registerService(EconomicDocumentFiles::class, static fn ($c): EconomicDocumentFiles => new EconomicDocumentFiles(
++			$c->query(\OCP\Files\IRootFolder::class),
++			$c->query(\OCP\IURLGenerator::class),
++		));
++		$context->registerService(EconomicDocumentService::class, static fn ($c): EconomicDocumentService => new EconomicDocumentService(
++			$c->query(\OCP\IDBConnection::class),
++			$c->query(AccessControlService::class),
++			$c->query(WorkspaceService::class),
++			$c->query(TransactionService::class),
++			$c->query(AuditLogService::class),
++			$c->query(\OCP\IUserManager::class),
++			$c->query(PayeeService::class),
++			$c->query(TreasuryService::class),
++			$c->query(EconomicDocumentFiles::class),
++		));
++
+ 		$context->registerService(StatementCsvParser::class, static fn () => new StatementCsvParser());
+ 		$context->registerService(StatementImportService::class, static function ($c): StatementImportService {
+ 			return new StatementImportService(
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -83,6 +83,20 @@
+ 
+ 	#[NoAdminRequired]
+ 	#[NoCSRFRequired]
++	public function economicDocuments(): TemplateResponse
++	{
++		$ctx = $this->resolveWorkspace();
++		$workspace = $ctx['workspace'];
++		if ($workspace !== null && $workspace['role'] === AccessControlService::ROLE_MANAGER
++			&& $workspace['isActive'] && !$workspace['isClosed']) {
++			$ctx['debtMembers'] = $this->internalDebts->selectableMembers((int)$workspace['id'], $this->access->currentUserId());
++		}
++		return $this->page('economic-documents', $this->l10n->t('Economic documents'),
++			$this->l10n->t('Review received and issued documents, partial payments and expense allocations.'), $ctx, 'economic-documents');
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
+ 	public function treasury(): TemplateResponse
+ 	{
+ 		$ctx = $this->resolveWorkspace();
+@@ -723,6 +737,7 @@
+ 			['id' => 'dashboard',    'label' => $this->l10n->t('Dashboard'),      'icon' => 'layout-grid',    'route' => 'budgetcheck.page.dashboard',    'show' => true,                                 'hint' => $this->l10n->t('Quick overview')],
+ 			['id' => 'debts',        'label' => $this->l10n->t('Internal debts'),  'icon' => 'users',         'route' => 'budgetcheck.page.debts',        'show' => $workspace !== null, 'hint' => $this->l10n->t('Member balances and settlements')],
+ 			['id' => 'treasury', 'label' => $this->l10n->t('Treasury'), 'icon' => 'wallet', 'route' => 'budgetcheck.page.treasury', 'show' => $workspace !== null, 'hint' => $this->l10n->t('Cash accounts and events')],
++			['id' => 'economic-documents', 'label' => $this->l10n->t('Economic documents'), 'icon' => 'list', 'route' => 'budgetcheck.page.economicDocuments', 'show' => $workspace !== null, 'hint' => $this->l10n->t('Received and issued documents and payments')],
+ 			['id' => 'transactions', 'label' => $this->l10n->t('Transactions'),   'icon' => 'list',           'route' => 'budgetcheck.page.transactions', 'show' => $workspace !== null,                  'hint' => $this->l10n->t('Income and expenses')],
+ 			['id' => 'import',       'label' => $this->l10n->t('Import'),         'icon' => 'upload',         'route' => 'budgetcheck.page.import',       'show' => $workspace !== null && $canContribute, 'hint' => $this->l10n->t('Guided CSV import with validation')],
+ 			['id' => 'budgets',      'label' => $this->l10n->t('Budgets'),        'icon' => 'wallet',         'route' => 'budgetcheck.page.budgets',      'show' => $workspace !== null,                  'hint' => $this->l10n->t('Category budgets and savings targets')],
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -23,6 +23,10 @@
+ 		'bc_budgets',
+ 		'bc_categories',
+ 		'bc_category_rules',
++		'bc_economic_doc_allocs',
++		'bc_economic_doc_lines',
++		'bc_economic_doc_payments',
++		'bc_economic_docs',
+ 		'bc_idempotency',
+ 		'bc_internal_debts',
+ 		'bc_internal_debt_settlements',
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -27,6 +27,10 @@
+ {
+ 	/** Child tables deleted by workspace_id (attachments handled separately). */
+ 	public const CHILD_TABLES = [
++		'bc_economic_doc_allocs',
++		'bc_economic_doc_payments',
++		'bc_economic_doc_lines',
++		'bc_economic_docs',
+ 		'bc_statement_rows',
+ 		'bc_statement_imports',
+ 		'bc_treasury_events',
+--- /dev/null
++++ b/lib/Migration/Version1034Date20261209130000.php
+@@ -0,0 +1,117 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Add native economic documents, lines, payment events and existing-expense references. */
++final class Version1034Date20261209130000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_economic_docs')) {
++            $table = $schema->createTable('bc_economic_docs');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('direction', Types::STRING, ['length' => 8, 'notnull' => true]);
++            $table->addColumn('reference', Types::STRING, ['length' => 120, 'notnull' => false]);
++            // External parties are immutable document facts; names are snapshotted
++            // so payee rename/merge does not rewrite the historical issuer/collector.
++            $table->addColumn('counterparty_payee_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('counterparty_name_snapshot', Types::STRING, ['length' => 180, 'notnull' => true]);
++            $table->addColumn('collector_payee_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('collector_name_snapshot', Types::STRING, ['length' => 180, 'notnull' => false]);
++            // Internal payer is separate from the external counterparty.
++            $table->addColumn('payer_uid', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('currency_code', Types::STRING, ['length' => 3, 'notnull' => true]);
++            $table->addColumn('currency_decimals', Types::SMALLINT, ['notnull' => true]);
++            $table->addColumn('issue_date', Types::DATE, ['notnull' => false]);
++            $table->addColumn('service_date', Types::DATE, ['notnull' => false]);
++            $table->addColumn('service_period_start', Types::DATE, ['notnull' => false]);
++            $table->addColumn('service_period_end', Types::DATE, ['notnull' => false]);
++            $table->addColumn('due_date', Types::DATE, ['notnull' => false]);
++            $table->addColumn('total_minor', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('source_file_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('request_key', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('intent_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('duplicate_of_document_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('duplicate_reason', Types::STRING, ['length' => 500, 'notnull' => false]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_econdoc_pk');
++            $table->addIndex(['workspace_id', 'id'], 'bc_econdoc_ws_id_idx');
++            $table->addIndex(['workspace_id', 'payer_uid', 'id'], 'bc_econdoc_payer_idx');
++            $table->addUniqueIndex(['workspace_id', 'request_key'], 'bc_econdoc_req_uq');
++            $table->addIndex(['workspace_id', 'counterparty_payee_id', 'reference', 'id'], 'bc_econdoc_dup_idx');
++        }
++        if (!$schema->hasTable('bc_economic_doc_lines')) {
++            $table = $schema->createTable('bc_economic_doc_lines');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('document_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('position', Types::INTEGER, ['notnull' => true]);
++            $table->addColumn('description', Types::STRING, ['length' => 200, 'notnull' => true]);
++            $table->addColumn('base_minor', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('tax_minor', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('total_minor', Types::BIGINT, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_econdoc_line_pk');
++            $table->addUniqueIndex(['document_id', 'position'], 'bc_econdoc_line_pos_uq');
++            $table->addIndex(['workspace_id', 'document_id', 'id'], 'bc_econdoc_line_doc_idx');
++        }
++        if (!$schema->hasTable('bc_economic_doc_payments')) {
++            $table = $schema->createTable('bc_economic_doc_payments');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('document_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('amount_minor', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('paid_on', Types::DATE, ['notnull' => false]);
++            $table->addColumn('paid_by_uid', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('request_key', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('intent_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('treasury_event_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('voided_at', Types::DATETIME, ['notnull' => false]);
++            $table->addColumn('voided_by', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('void_reason', Types::STRING, ['length' => 500, 'notnull' => false]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_econdoc_pay_pk');
++            $table->addUniqueIndex(['workspace_id', 'document_id', 'request_key'], 'bc_econdoc_pay_req_uq');
++            $table->addIndex(['workspace_id', 'document_id', 'id'], 'bc_econdoc_pay_doc_idx');
++            $table->addUniqueIndex(['workspace_id', 'treasury_event_id'], 'bc_econdoc_pay_treasury_uq');
++        }
++        if (!$schema->hasTable('bc_economic_doc_allocs')) {
++            $table = $schema->createTable('bc_economic_doc_allocs');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('document_line_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('expense_workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('transaction_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('split_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('split_allocation_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('amount_minor', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('request_key', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('intent_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_econdoc_alloc_pk');
++            $table->addUniqueIndex(['workspace_id', 'document_line_id', 'expense_workspace_id', 'split_allocation_id'], 'bc_econdoc_alloc_uq');
++            $table->addUniqueIndex(['workspace_id', 'request_key'], 'bc_econdoc_alloc_req_uq');
++            $table->addIndex(['workspace_id', 'document_line_id', 'id'], 'bc_econdoc_alloc_line_idx');
++            $table->addIndex(['expense_workspace_id', 'split_id', 'split_allocation_id'], 'bc_econdoc_alloc_split_idx');
++        }
++        return $schema;
++    }
++}
+--- /dev/null
++++ b/lib/Service/EconomicDocumentFiles.php
+@@ -0,0 +1,35 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCP\Files\File;
++use OCP\Files\ForbiddenException;
++use OCP\Files\IRootFolder;
++use OCP\Files\NotFoundException;
++use OCP\Files\NotPermittedException;
++use OCP\IURLGenerator;
++
++final class EconomicDocumentFiles {
++	public function __construct(private readonly IRootFolder $root, private readonly IURLGenerator $urls) {}
++
++	/** Metadata for the original file under the current viewer's native Files access. */
++	public function find(int $fileId, string $uid): ?array {
++		try {
++			foreach ($this->root->getUserFolder($uid)->getById($fileId) as $node) {
++				if ($node instanceof File && $node->getId() === $fileId && $node->isReadable()) {
++					return ['id' => $fileId, 'name' => $node->getName(),
++						'url' => $this->urls->linkToRouteAbsolute('files.View.showFile', ['fileid' => $fileId])];
++				}
++			}
++		} catch (NotFoundException|NotPermittedException|ForbiddenException) {
++			return null;
++		}
++		return null;
++	}
++}
+--- /dev/null
++++ b/lib/Service/EconomicDocumentService.php
+@@ -0,0 +1,980 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IUserManager;
++
++/**
++ * Native economic-document records. Payments are documentary events only and
++ * expense allocations point at existing transaction/split rows; neither path
++ * creates or changes a BudgetCheck ledger movement.
++ */
++final class EconomicDocumentService
++{
++    private const DOCS = 'bc_economic_docs';
++    private const LINES = 'bc_economic_doc_lines';
++    private const PAYMENTS = 'bc_economic_doc_payments';
++    private const ALLOCS = 'bc_economic_doc_allocs';
++    private const SPLITS = 'bc_tx_split_sets';
++    private const SPLIT_ALLOCS = 'bc_tx_split_allocs';
++    private const MAX_LINES = 100;
++    private const MAX_TEXT = 200;
++
++    public function __construct(
++        private readonly IDBConnection $db,
++        private readonly AccessControlService $access,
++        private readonly WorkspaceService $workspaces,
++        private readonly TransactionService $transactions,
++        private readonly AuditLogService $audit,
++        private readonly IUserManager $users,
++        private readonly PayeeService $payees,
++        private readonly TreasuryService $treasury,
++        private readonly EconomicDocumentFiles $sourceFiles,
++    ) {
++    }
++
++    public function supportsEconomicDocuments(): bool
++    {
++        return $this->db->tableExists(self::DOCS)
++            && $this->db->tableExists(self::LINES)
++            && $this->db->tableExists(self::PAYMENTS)
++            && $this->db->tableExists(self::ALLOCS)
++            && $this->db->tableExists('bc_payees')
++            && $this->db->tableExists('bc_treasury_events');
++    }
++
++    /** Build the immutable, bounded preview for a document-create intent. */
++    public function previewDocument(int $workspaceId, string $actorUid, array $payload): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $normal = $this->normaliseDocument($workspaceId, $actorUid, $payload);
++        $candidates = $this->duplicateCandidates($workspaceId, (int)$normal['counterpartyPayeeId'], $normal['reference']);
++        $normal['possibleDuplicateIds'] = array_column($candidates['items'], 'id');
++        $normal['duplicateCandidatesTruncated'] = $candidates['truncated'];
++        $hash = hash('sha256', $this->canonicalJson($normal));
++        return ['workspaceId' => $workspaceId, 'previewHash' => $hash, 'document' => $normal,
++            'possibleDuplicates' => $candidates['items'], 'possibleDuplicatesTruncated' => $candidates['truncated'],
++            'ledgerMovementCreated' => false];
++    }
++
++    /** Confirm exactly the reviewed document intent. Duplicate override requires a reviewed candidate and reason. */
++    public function confirmDocument(int $workspaceId, string $actorUid, array $payload, string $expectedPreviewHash,
++        ?int $duplicateDocumentId = null, ?string $duplicateReason = null): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $requestKey = $this->normaliseRequestKey((string)($payload['requestKey'] ?? ''));
++        $reason = $this->optionalText($duplicateReason, 500, 'duplicateReason');
++        if ($duplicateDocumentId !== null && $reason === null) {
++            throw new \InvalidArgumentException('A duplicate reason is required when confirming a possible duplicate.');
++        }
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $this->assertManager($workspaceId, $actorUid, true);
++            $normal = $this->normaliseDocument($workspaceId, $actorUid, $payload);
++            $intent = array_diff_key($normal, ['counterpartyName' => true, 'collectorName' => true]) + [
++                'duplicateDocumentId' => $duplicateDocumentId, 'duplicateReason' => $reason,
++            ];
++            $intentHash = hash('sha256', $this->canonicalJson($intent));
++            $existing = $this->findDocumentByRequestKey($workspaceId, $requestKey);
++            if ($existing !== null) {
++                if (!hash_equals((string)$existing['intent_hash'], $intentHash)
++                    || !hash_equals((string)$existing['preview_hash'], $expectedPreviewHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document request key was already used with different details.');
++                }
++                $documentId = (int)$existing['id'];
++            } else {
++                $candidates = $this->duplicateCandidates($workspaceId, (int)$normal['counterpartyPayeeId'], $normal['reference']);
++                $normal['possibleDuplicateIds'] = array_column($candidates['items'], 'id');
++                $normal['duplicateCandidatesTruncated'] = $candidates['truncated'];
++                $actualHash = hash('sha256', $this->canonicalJson($normal));
++                if (!hash_equals($expectedPreviewHash, $actualHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The document preview changed; review it again.');
++                }
++                if ($normal['possibleDuplicateIds'] !== [] && !in_array($duplicateDocumentId, $normal['possibleDuplicateIds'], true)) {
++                    throw new \InvalidArgumentException('Select a reviewed possible duplicate and provide a reason to keep both documents.');
++                }
++                if ($duplicateDocumentId !== null && $normal['possibleDuplicateIds'] === []) {
++                    throw new \InvalidArgumentException('The selected possible duplicate is unavailable.');
++                }
++                $workspace = $this->assertManager($workspaceId, $actorUid, true);
++                $documentId = $this->insert(self::DOCS, [
++                    'workspace_id' => $workspaceId, 'direction' => $normal['direction'], 'reference' => $normal['reference'],
++                    'source_file_id' => $normal['sourceFileId'], 'preview_hash' => $actualHash,
++                    'counterparty_payee_id' => $normal['counterpartyPayeeId'], 'counterparty_name_snapshot' => $normal['counterpartyName'],
++                    'collector_payee_id' => $normal['collectorPayeeId'], 'collector_name_snapshot' => $normal['collectorName'],
++                    'payer_uid' => $normal['payerId'], 'currency_code' => (string)$workspace['currencyCode'],
++                    'currency_decimals' => (int)$workspace['currencyDecimals'], 'issue_date' => $normal['issueDate'],
++                    'service_date' => $normal['serviceDate'], 'service_period_start' => $normal['servicePeriodStart'],
++                    'service_period_end' => $normal['servicePeriodEnd'], 'due_date' => $normal['dueDate'],
++                    'total_minor' => $normal['totalMinor'], 'request_key' => $requestKey, 'intent_hash' => $intentHash,
++                    'duplicate_of_document_id' => $duplicateDocumentId, 'duplicate_reason' => $reason,
++                    'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++                ]);
++                foreach ($normal['lines'] as $position => $line) {
++                    $this->insert(self::LINES, ['workspace_id' => $workspaceId, 'document_id' => $documentId,
++                        'position' => $position + 1, 'description' => $line['description'], 'base_minor' => $line['baseMinor'],
++                        'tax_minor' => $line['taxMinor'], 'total_minor' => $line['totalMinor']]);
++                }
++                $this->audit->record($actorUid, 'economic_document_created', 'economic_document', (string)$documentId,
++                    ['direction' => $normal['direction'], 'lineCount' => count($normal['lines']), 'totalMinor' => $normal['totalMinor'],
++                        'counterpartyPayeeId' => $normal['counterpartyPayeeId'], 'duplicateOfDocumentId' => $duplicateDocumentId,
++                        'duplicateReason' => $reason], $workspaceId);
++            }
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return $this->readDocument($workspaceId, $documentId, $actorUid);
++    }
++
++    /**
++     * Create an immutable header and its initial lines in one workspace transaction.
++     *
++     * Required payload: direction, counterpartyPayeeId, requestKey and lines[].
++     * payerId is an optional internal payer for documented shares.
++     * Each line requires description, positive integer baseMinor and integer taxMinor >= 0.
++     * Optional issueDate/serviceDate/dueDate remain NULL when omitted or unknown.
++     * @return array<string,mixed>
++     */
++    public function createDocument(int $workspaceId, string $actorUid, array $payload): array
++    {
++        $previewHash = $payload['expectedPreviewHash'] ?? null;
++        if (!is_string($previewHash) || preg_match('/^[a-f0-9]{64}$/D', $previewHash) !== 1) {
++            throw new \InvalidArgumentException('expectedPreviewHash from previewDocument is required.');
++        }
++        unset($payload['expectedPreviewHash']);
++        $duplicateId = $payload['duplicateDocumentId'] ?? null;
++        if ($duplicateId !== null && !is_int($duplicateId)) { throw new \InvalidArgumentException('duplicateDocumentId must be an integer or null.'); }
++        $reason = $payload['duplicateReason'] ?? null;
++        if ($reason !== null && !is_string($reason)) { throw new \InvalidArgumentException('duplicateReason must be a string or null.'); }
++        unset($payload['duplicateDocumentId'], $payload['duplicateReason']);
++        return $this->confirmDocument($workspaceId, $actorUid, $payload, $previewHash, $duplicateId, $reason);
++    }
++
++    /**
++     * Append a partial or final documentary payment event. A requestKey makes retries idempotent.
++     * paidOn is stored as NULL when unknown; payment posting never creates a transaction.
++     * @return array<string,mixed>
++     */
++    public function recordPayment(int $workspaceId, int $documentId, string $actorUid, int $amountMinor,
++        ?string $paidOn, string $requestKey, ?string $payerUid = null, ?int $treasuryEventId = null,
++        ?string $expectedPreviewHash = null): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $requestKey = $this->normaliseRequestKey($requestKey);
++        if ($expectedPreviewHash === null || preg_match('/^[a-f0-9]{64}$/D', $expectedPreviewHash) !== 1) {
++            throw new \InvalidArgumentException('expectedPreviewHash from previewPayment is required.');
++        }
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $this->assertManager($workspaceId, $actorUid, true);
++            $document = $this->loadDocument($workspaceId, $documentId);
++            $intent = $this->normalisePayment($workspaceId, $document, $actorUid, $amountMinor, $paidOn, $requestKey, $payerUid, $treasuryEventId);
++            $existing = $this->findPaymentByRequestKey($workspaceId, $documentId, $requestKey);
++            if ($existing !== null) {
++                if (!hash_equals((string)$existing['intent_hash'], $intent['intentHash'])
++                    || !hash_equals((string)$existing['preview_hash'], $expectedPreviewHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The payment request key was already used with different details.');
++                }
++                $paymentId = (int)$existing['id'];
++            } else {
++                if ($treasuryEventId !== null && $this->findPaymentByTreasuryEvent($workspaceId, $treasuryEventId) !== null) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The Treasury event is already linked to another documentary payment.');
++                }
++                $paidMinor = $this->sumPayments($workspaceId, $documentId);
++                $previewHash = $this->paymentPreviewHash($document, $intent['intentHash'], $paidMinor);
++                if (!hash_equals($expectedPreviewHash, $previewHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The payment preview changed; review it again.');
++                }
++                if ($paidMinor > (int)$document['total_minor'] || $intent['amountMinor'] > (int)$document['total_minor'] - $paidMinor) {
++                    throw new \InvalidArgumentException('Payment events cannot exceed the documented total.');
++                }
++                $paymentId = $this->insert(self::PAYMENTS, [
++                    'workspace_id' => $workspaceId,
++                    'document_id' => $documentId,
++                    'amount_minor' => $intent['amountMinor'],
++                    'paid_on' => $intent['paidOn'],
++                    'paid_by_uid' => $intent['payerId'],
++                    'request_key' => $requestKey,
++                    'intent_hash' => $intent['intentHash'], 'preview_hash' => $previewHash,
++                    'treasury_event_id' => $treasuryEventId,
++                    'created_by' => $actorUid,
++                    'created_at' => $this->utcNow(),
++                ]);
++                $this->audit->record($actorUid, 'economic_document_payment_recorded', 'economic_document', (string)$documentId,
++                    ['paymentId' => $paymentId, 'amountMinor' => $intent['amountMinor'], 'treasuryEventId' => $treasuryEventId], $workspaceId);
++            }
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return $this->readDocument($workspaceId, $documentId, $actorUid) + ['recordedPaymentId' => $paymentId];
++    }
++
++    /** Preview a documentary payment; linking an event never creates a cash movement. */
++    public function previewPayment(int $workspaceId, int $documentId, string $actorUid, int $amountMinor,
++        ?string $paidOn, string $requestKey, ?string $payerUid = null, ?int $treasuryEventId = null): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertStorage();
++        $document = $this->loadDocument($workspaceId, $documentId);
++        $intent = $this->normalisePayment($workspaceId, $document, $actorUid, $amountMinor, $paidOn,
++            $this->normaliseRequestKey($requestKey), $payerUid, $treasuryEventId);
++        $paidMinor = $this->sumPayments($workspaceId, $documentId);
++        $existing = $this->findPaymentByRequestKey($workspaceId, $documentId, $intent['requestKey']);
++        if ($existing !== null && !hash_equals((string)$existing['intent_hash'], $intent['intentHash'])) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The payment request key was already used with different details.');
++        }
++        if ($existing === null && $amountMinor > (int)$document['total_minor'] - $paidMinor) {
++            throw new \InvalidArgumentException('Payment events cannot exceed the documented total.');
++        }
++        return ['workspaceId' => $workspaceId, 'documentId' => $documentId,
++            'previewHash' => $existing === null ? $this->paymentPreviewHash($document, $intent['intentHash'], $paidMinor) : (string)$existing['preview_hash'],
++            'paidBeforeMinor' => $paidMinor, 'outstandingBeforeMinor' => (int)$document['total_minor'] - $paidMinor,
++            'outstandingAfterMinor' => (int)$document['total_minor'] - $paidMinor - ($existing === null ? $amountMinor : 0),
++            'payment' => ['amountMinor' => $intent['amountMinor'], 'paidOn' => $intent['paidOn'],
++                'payerId' => $intent['payerId'], 'treasuryEventId' => $treasuryEventId],
++            'ledgerMovementCreated' => false];
++    }
++
++    /** Manager-only explicit void. A request-key retry returns this same voided record and cannot recreate it. */
++    public function voidPayment(int $workspaceId, int $documentId, int $paymentId, string $actorUid, string $reason): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $reason = $this->optionalText($reason, 500, 'reason');
++        if ($reason === null) { throw new \InvalidArgumentException('A reason is required to void a payment record.'); }
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $this->assertManager($workspaceId, $actorUid, true);
++            $qb = $this->db->getQueryBuilder();
++            $result = $qb->select('*')->from(self::PAYMENTS)
++                ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($paymentId, IQueryBuilder::PARAM_INT)))->executeQuery();
++            try { $payment = $result->fetch(); } finally { $result->closeCursor(); }
++            if ($payment === false) { throw new AccessDeniedException(); }
++            if ($payment['voided_at'] === null) {
++                $this->db->executeStatement('UPDATE *PREFIX*bc_economic_doc_payments SET voided_at = ?, voided_by = ?, void_reason = ? WHERE workspace_id = ? AND document_id = ? AND id = ?',
++                    [$this->utcNow(), $actorUid, $reason, $workspaceId, $documentId, $paymentId]);
++                $this->audit->record($actorUid, 'economic_document_payment_voided', 'economic_document', (string)$documentId,
++                    ['paymentId' => $paymentId, 'treasuryEventId' => $payment['treasury_event_id'] === null ? null : (int)$payment['treasury_event_id']], $workspaceId);
++            }
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return $this->readDocument($workspaceId, $documentId, $actorUid);
++    }
++
++    /**
++     * Allocate part of an expense document line to a specific existing booked split share.
++     * Both workspaces are manager-authorized and locked in numeric order. No transaction,
++     * split, debt, payment, or other ledger movement is created by this operation.
++     * @return array<string,mixed>
++     */
++    public function previewAllocation(int $workspaceId, int $documentId, string $actorUid, array $input): array
++    {
++        $intent = $this->buildAllocationPreview($workspaceId, $documentId, $actorUid, $input);
++        return ['workspaceId' => $workspaceId, 'documentId' => $documentId, 'previewHash' => $intent['previewHash'],
++            'allocation' => $intent['allocation'], 'remainingLineMinor' => $intent['remainingLineMinor'],
++            'remainingShareMinor' => $intent['remainingShareMinor'], 'ledgerMovementCreated' => false];
++    }
++
++    public function allocateLineToExpenseSplit(int $workspaceId, int $documentId, int $lineId, string $actorUid,
++        int $expenseWorkspaceId, int $transactionId, int $splitId, int $splitAllocationId, int $amountMinor,
++        ?string $requestKey = null, ?string $expectedPreviewHash = null): array
++    {
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertManager($expenseWorkspaceId, $actorUid, false);
++        $this->assertStorage();
++        $this->assertAmount($amountMinor, 'amountMinor');
++        if ($requestKey === null || $expectedPreviewHash === null || preg_match('/^[a-f0-9]{64}$/D', $expectedPreviewHash) !== 1) {
++            throw new \InvalidArgumentException('requestKey and expectedPreviewHash from previewAllocation are required.');
++        }
++        $requestKey = $this->normaliseRequestKey($requestKey);
++        $input = ['lineId' => $lineId, 'expenseWorkspaceId' => $expenseWorkspaceId, 'transactionId' => $transactionId,
++            'splitId' => $splitId, 'splitAllocationId' => $splitAllocationId, 'amountMinor' => $amountMinor, 'requestKey' => $requestKey];
++        $workspaceIds = array_values(array_unique([$workspaceId, $expenseWorkspaceId]));
++        sort($workspaceIds, SORT_NUMERIC);
++        $this->db->beginTransaction();
++        try {
++            foreach ($workspaceIds as $id) { WorkspaceRowLock::acquire($this->db, $id); }
++            $this->assertManager($workspaceId, $actorUid, true);
++            $this->assertManager($expenseWorkspaceId, $actorUid, false);
++            $existingAllocation = $this->findAllocationByRequestKey($workspaceId, $requestKey);
++            $intentHash = hash('sha256', $this->canonicalJson(['workspaceId' => $workspaceId, 'documentId' => $documentId] + $input));
++            if ($existingAllocation !== null) {
++                if (!hash_equals((string)$existingAllocation['intent_hash'], $intentHash)
++                    || !hash_equals((string)$existingAllocation['preview_hash'], $expectedPreviewHash)) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The allocation request key was already used with different details.');
++                }
++                $this->db->commit();
++                return ['allocationId' => (int)$existingAllocation['id'], 'workspaceId' => $workspaceId, 'documentId' => $documentId,
++                    'lineId' => $lineId, 'expenseWorkspaceId' => $expenseWorkspaceId, 'transactionId' => $transactionId,
++                    'splitId' => $splitId, 'splitAllocationId' => $splitAllocationId, 'amountMinor' => $amountMinor,
++                    'ledgerMovementCreated' => false, 'replayed' => true];
++            }
++            $review = $this->buildAllocationPreview($workspaceId, $documentId, $actorUid, $input);
++            if (!hash_equals($expectedPreviewHash, $review['previewHash'])) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The allocation preview changed; review it again.');
++            }
++            $document = $this->loadDocument($workspaceId, $documentId);
++            if ($document['direction'] !== TransactionService::DIRECTION_EXPENSE) {
++                throw new \InvalidArgumentException('Only an expense document can reference an expense split.');
++            }
++            $line = $this->loadLine($workspaceId, $documentId, $lineId);
++            // The linked expense workspace is a read-only resource. A closed
++            // workspace remains eligible for documentary reference.
++            $expenseWorkspace = $this->assertManager($expenseWorkspaceId, $actorUid, false);
++            if ((string)$expenseWorkspace['currencyCode'] !== (string)$document['currency_code']
++                || (int)$expenseWorkspace['currencyDecimals'] !== (int)$document['currency_decimals']) {
++                throw new \InvalidArgumentException('Document and expense workspaces must use the same currency.');
++            }
++            if ($this->transactions->ownerWorkspaceId($transactionId) !== $expenseWorkspaceId) {
++                throw new AccessDeniedException();
++            }
++            $transaction = $this->transactions->loadHydrated($transactionId, (string)$expenseWorkspace['currencyCode']);
++            if (($transaction['deletedAt'] ?? null) !== null || (bool)$transaction['isPlanned']
++                || $transaction['direction'] !== TransactionService::DIRECTION_EXPENSE) {
++                throw new \InvalidArgumentException('Only an existing live, booked expense can be referenced.');
++            }
++            $split = $this->loadSplit($expenseWorkspaceId, $transactionId, $splitId);
++            $allocation = $this->loadSplitAllocation($expenseWorkspaceId, $splitId, $splitAllocationId);
++            if ((int)$transaction['version'] !== (int)$split['expense_version']
++                || (int)($transaction['amount']['minor'] ?? 0) < 1
++                || (string)$transaction['direction'] !== TransactionService::DIRECTION_EXPENSE) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The referenced expense or split no longer matches.');
++            }
++            if ((string)$split['payer_uid'] !== (string)$document['payer_uid']) {
++                throw new \InvalidArgumentException('The document payer must match the payer recorded on the referenced expense split.');
++            }
++            $lineAllocated = $this->sumLineAllocations($workspaceId, $lineId);
++            $shareAllocated = $this->sumSplitAllocations($expenseWorkspaceId, $splitAllocationId);
++            if ($lineAllocated > (int)$line['total_minor'] || $amountMinor > (int)$line['total_minor'] - $lineAllocated) {
++                throw new \InvalidArgumentException('Expense references cannot exceed the document line total.');
++            }
++            if ($shareAllocated > (int)$allocation['amount_minor'] || $amountMinor > (int)$allocation['amount_minor'] - $shareAllocated) {
++                throw new \InvalidArgumentException('Document references cannot exceed the existing split allocation.');
++            }
++            $allocationId = $this->insert(self::ALLOCS, [
++                'workspace_id' => $workspaceId,
++                'document_line_id' => $lineId,
++                'expense_workspace_id' => $expenseWorkspaceId,
++                'transaction_id' => $transactionId,
++                'split_id' => $splitId,
++                'split_allocation_id' => $splitAllocationId,
++                'amount_minor' => $amountMinor,
++                'request_key' => $requestKey,
++                'intent_hash' => $intentHash,
++                'preview_hash' => $expectedPreviewHash,
++                'created_by' => $actorUid,
++                'created_at' => $this->utcNow(),
++            ]);
++            $this->audit->record($actorUid, 'economic_document_expense_reference_created', 'economic_document_line', (string)$lineId,
++                ['allocationId' => $allocationId, 'transactionId' => $transactionId, 'amountMinor' => $amountMinor], $workspaceId);
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return ['allocationId' => $allocationId, 'workspaceId' => $workspaceId, 'documentId' => $documentId,
++            'lineId' => $lineId, 'expenseWorkspaceId' => $expenseWorkspaceId, 'transactionId' => $transactionId,
++            'splitId' => $splitId, 'splitAllocationId' => $splitAllocationId, 'amountMinor' => $amountMinor,
++            'ledgerMovementCreated' => false, 'replayed' => false];
++    }
++
++    /** Manager or designated payer may read the document. Split references require manager access to both resources. */
++    public function readDocument(int $workspaceId, int $documentId, string $actorUid): array
++    {
++        $this->assertStorage();
++        $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++        if (!$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $document = $this->loadDocument($workspaceId, $documentId);
++        if ($workspace['role'] !== AccessControlService::ROLE_MANAGER && (string)($document['payer_uid'] ?? '') !== $actorUid) {
++            throw new AccessDeniedException();
++        }
++        $lines = $this->fetchAll('SELECT * FROM *PREFIX*bc_economic_doc_lines WHERE workspace_id = ? AND document_id = ? ORDER BY position ASC', [$workspaceId, $documentId]);
++        $payments = $this->fetchAll('SELECT * FROM *PREFIX*bc_economic_doc_payments WHERE workspace_id = ? AND document_id = ? ORDER BY id ASC LIMIT 101', [$workspaceId, $documentId]);
++        $paymentsTruncated = count($payments) > 100;
++        if ($paymentsTruncated) { array_pop($payments); }
++        $allocations = [];
++        foreach ($lines as &$line) {
++            $line['id'] = (int)$line['id'];
++            $line['position'] = (int)$line['position'];
++            foreach (['base_minor' => 'baseMinor', 'tax_minor' => 'taxMinor', 'total_minor' => 'totalMinor'] as $column => $key) {
++                $line[$key] = (int)$line[$column]; unset($line[$column]);
++            }
++            $line['description'] = (string)$line['description'];
++            unset($line['workspace_id'], $line['document_id']);
++            foreach ($this->fetchAll('SELECT * FROM *PREFIX*bc_economic_doc_allocs WHERE workspace_id = ? AND document_line_id = ? ORDER BY id ASC', [$workspaceId, $line['id']]) as $link) {
++                try {
++                    $this->assertManager((int)$link['expense_workspace_id'], $actorUid, false);
++                    $allocations[] = [
++                        'id' => (int)$link['id'], 'lineId' => (int)$link['document_line_id'],
++                        'expenseWorkspaceId' => (int)$link['expense_workspace_id'], 'transactionId' => (int)$link['transaction_id'],
++                        'splitId' => (int)$link['split_id'], 'splitAllocationId' => (int)$link['split_allocation_id'],
++                        'amountMinor' => (int)$link['amount_minor'],
++                    ];
++                } catch (AccessDeniedException) {
++                    // A link is visible only to a manager of both linked resources.
++                }
++            }
++        }
++        unset($line);
++        foreach ($payments as &$payment) {
++            $payment = ['id' => (int)$payment['id'], 'amountMinor' => (int)$payment['amount_minor'],
++                'paidOn' => $payment['paid_on'] === null ? null : (string)$payment['paid_on'],
++                'payerId' => $payment['paid_by_uid'] === null ? null : (string)$payment['paid_by_uid'],
++                'treasuryEventId' => $payment['treasury_event_id'] === null ? null : $this->visibleTreasuryEventId($workspaceId, (int)$payment['treasury_event_id'], $actorUid),
++                'voidedAt' => $payment['voided_at'] === null ? null : (string)$payment['voided_at'],
++                'voidedBy' => $payment['voided_by'] === null ? null : (string)$payment['voided_by'],
++                'voidReason' => $payment['void_reason'] === null ? null : (string)$payment['void_reason'],
++                'status' => $payment['voided_at'] === null ? 'recorded' : 'voided',
++                'createdBy' => (string)$payment['created_by'], 'createdAt' => (string)$payment['created_at']];
++        }
++        unset($payment);
++        $paidMinor = $this->sumPayments($workspaceId, $documentId);
++        return [
++            'id' => (int)$document['id'], 'workspaceId' => $workspaceId, 'direction' => (string)$document['direction'],
++            'counterpartyRole' => $document['direction'] === TransactionService::DIRECTION_EXPENSE ? 'supplier' : 'customer',
++            'companyRole' => $document['direction'] === TransactionService::DIRECTION_EXPENSE ? 'purchaser' : 'issuer',
++            'reference' => $document['reference'] === null ? null : (string)$document['reference'],
++            'counterpartyPayeeId' => (int)$document['counterparty_payee_id'],
++            'counterpartyName' => (string)$document['counterparty_name_snapshot'],
++            'collectorPayeeId' => $document['collector_payee_id'] === null ? null : (int)$document['collector_payee_id'],
++            'collectorName' => $document['collector_name_snapshot'] === null ? null : (string)$document['collector_name_snapshot'],
++            'payerId' => $document['payer_uid'] === null ? null : (string)$document['payer_uid'],
++            'currencyCode' => (string)$document['currency_code'],
++            'currencyDecimals' => (int)$document['currency_decimals'],
++            'issueDate' => $document['issue_date'] === null ? null : (string)$document['issue_date'],
++            'serviceDate' => $document['service_date'] === null ? null : (string)$document['service_date'],
++            'servicePeriodStart' => $document['service_period_start'] === null ? null : (string)$document['service_period_start'],
++            'servicePeriodEnd' => $document['service_period_end'] === null ? null : (string)$document['service_period_end'],
++            'dueDate' => $document['due_date'] === null ? null : (string)$document['due_date'],
++            'requestKey' => (string)$document['request_key'],
++            'duplicateOfDocumentId' => $document['duplicate_of_document_id'] === null ? null : (int)$document['duplicate_of_document_id'],
++            'duplicateReason' => $document['duplicate_reason'] === null ? null : (string)$document['duplicate_reason'],
++            'sourceFile' => $document['source_file_id'] === null ? null : $this->sourceFiles->find((int)$document['source_file_id'], $actorUid),
++            'totalMinor' => (int)$document['total_minor'], 'paidMinor' => $paidMinor,
++            'outstandingMinor' => max(0, (int)$document['total_minor'] - $paidMinor),
++            'paymentsNextAfterId' => $paymentsTruncated && $payments !== [] ? $payments[array_key_last($payments)]['id'] : null,
++            'paymentsTruncated' => $paymentsTruncated,
++            'lines' => $lines, 'payments' => $payments, 'expenseReferences' => $allocations,
++            'ledgerMovementCreated' => false,
++        ];
++    }
++
++    /** Bounded manager-only document listing; does not hydrate lines, payments, or cross-workspace references. */
++    public function listDocuments(int $workspaceId, string $actorUid, int $afterId = 0, int $limit = 50): array
++    {
++        $this->assertManager($workspaceId, $actorUid, false);
++        $this->assertStorage();
++        if ($afterId < 0 || $limit < 1 || $limit > 100) { throw new \InvalidArgumentException('Use afterId >= 0 and limit from 1 to 100.'); }
++        $rows = $this->fetchAll('SELECT id,direction,reference,counterparty_payee_id,counterparty_name_snapshot,collector_payee_id,collector_name_snapshot,payer_uid,currency_code,currency_decimals,issue_date,service_date,service_period_start,service_period_end,due_date,total_minor,duplicate_of_document_id,created_at FROM *PREFIX*bc_economic_docs WHERE workspace_id = ? AND id > ? ORDER BY id ASC LIMIT ' . ($limit + 1), [$workspaceId, $afterId]);
++        $more = count($rows) > $limit;
++        if ($more) { array_pop($rows); }
++        $items = array_map(static fn(array $r): array => [
++            'id' => (int)$r['id'], 'direction' => (string)$r['direction'],
++            'counterpartyRole' => $r['direction'] === TransactionService::DIRECTION_EXPENSE ? 'supplier' : 'customer',
++            'companyRole' => $r['direction'] === TransactionService::DIRECTION_EXPENSE ? 'purchaser' : 'issuer', 'reference' => $r['reference'],
++            'counterpartyPayeeId' => (int)$r['counterparty_payee_id'], 'counterpartyName' => (string)$r['counterparty_name_snapshot'],
++            'collectorPayeeId' => $r['collector_payee_id'] === null ? null : (int)$r['collector_payee_id'],
++            'collectorName' => $r['collector_name_snapshot'], 'payerId' => $r['payer_uid'], 'currencyCode' => (string)$r['currency_code'],
++            'currencyDecimals' => (int)$r['currency_decimals'], 'issueDate' => $r['issue_date'], 'serviceDate' => $r['service_date'],
++            'servicePeriodStart' => $r['service_period_start'], 'servicePeriodEnd' => $r['service_period_end'], 'dueDate' => $r['due_date'],
++            'totalMinor' => (int)$r['total_minor'], 'duplicateOfDocumentId' => $r['duplicate_of_document_id'] === null ? null : (int)$r['duplicate_of_document_id'],
++            'createdAt' => (string)$r['created_at'],
++        ], $rows);
++        return ['workspaceId' => $workspaceId, 'items' => $items, 'nextAfterId' => $more && $items !== [] ? $items[array_key_last($items)]['id'] : null];
++    }
++
++    /** Bounded payment-event page; voided entries remain visible as documentary history. */
++    public function listPayments(int $workspaceId, int $documentId, string $actorUid, int $afterId = 0, int $limit = 50): array
++    {
++        $this->assertStorage();
++        $document = $this->loadDocument($workspaceId, $documentId);
++        $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++        if (!$this->access->canUseApp($actorUid) || ($workspace['role'] !== AccessControlService::ROLE_MANAGER
++            && (string)($document['payer_uid'] ?? '') !== $actorUid)) { throw new AccessDeniedException(); }
++        if ($afterId < 0 || $limit < 1 || $limit > 100) { throw new \InvalidArgumentException('Use afterId >= 0 and limit from 1 to 100.'); }
++        $rows = $this->fetchAll('SELECT id,amount_minor,paid_on,paid_by_uid,treasury_event_id,voided_at,voided_by,void_reason,created_by,created_at FROM *PREFIX*bc_economic_doc_payments WHERE workspace_id = ? AND document_id = ? AND id > ? ORDER BY id ASC LIMIT ' . ($limit + 1), [$workspaceId, $documentId, $afterId]);
++        $more = count($rows) > $limit;
++        if ($more) { array_pop($rows); }
++        $items = array_map(fn(array $p): array => ['id' => (int)$p['id'], 'amountMinor' => (int)$p['amount_minor'],
++            'paidOn' => $p['paid_on'] === null ? null : (string)$p['paid_on'], 'payerId' => $p['paid_by_uid'] === null ? null : (string)$p['paid_by_uid'],
++            'treasuryEventId' => $p['treasury_event_id'] === null ? null : $this->visibleTreasuryEventId($workspaceId, (int)$p['treasury_event_id'], $actorUid),
++            'voidedAt' => $p['voided_at'] === null ? null : (string)$p['voided_at'], 'voidedBy' => $p['voided_by'] === null ? null : (string)$p['voided_by'],
++            'voidReason' => $p['void_reason'] === null ? null : (string)$p['void_reason'], 'status' => $p['voided_at'] === null ? 'recorded' : 'voided',
++            'createdBy' => (string)$p['created_by'], 'createdAt' => (string)$p['created_at']], $rows);
++        return ['workspaceId' => $workspaceId, 'documentId' => $documentId, 'items' => $items,
++            'nextAfterId' => $more && $items !== [] ? $items[array_key_last($items)]['id'] : null];
++    }
++
++    private function assertManager(int $workspaceId, string $actorUid, bool $write): array
++    {
++        if ($workspaceId < 1 || $actorUid === '' || !$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $this->access->ensureMinimumRole($workspaceId, $actorUid, AccessControlService::ROLE_MANAGER);
++        $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++        if ($write && (!(bool)$workspace['isActive'] || (bool)$workspace['isClosed'])) { throw new AccessDeniedException(); }
++        return $workspace;
++    }
++
++    private function normaliseDocument(int $workspaceId, string $actorUid, array $payload): array
++    {
++        $direction = (string)($payload['direction'] ?? '');
++        if (!in_array($direction, [TransactionService::DIRECTION_EXPENSE, TransactionService::DIRECTION_INCOME], true)) {
++            throw new \InvalidArgumentException('direction must be expense or income.');
++        }
++        $counterpartyId = $payload['counterpartyPayeeId'] ?? null;
++        if (!is_int($counterpartyId) || $counterpartyId < 1) { throw new \InvalidArgumentException('counterpartyPayeeId must identify a workspace payee.'); }
++        $counterparty = $this->loadActivePayee($workspaceId, $counterpartyId, 'counterpartyPayeeId');
++        $collectorId = $payload['collectorPayeeId'] ?? null;
++        $collector = null;
++        if ($collectorId !== null) {
++            if (!is_int($collectorId) || $collectorId < 1) { throw new \InvalidArgumentException('collectorPayeeId must identify a workspace payee or be null.'); }
++            $collector = $this->loadActivePayee($workspaceId, $collectorId, 'collectorPayeeId');
++        }
++        $payerUid = $payload['payerId'] ?? null;
++        if ($payerUid !== null) {
++            $payerUid = $this->normaliseUid($payerUid);
++            $this->assertActiveParticipant($workspaceId, $payerUid);
++        }
++        $sourceId = $payload['sourceFileId'] ?? null;
++        if ($sourceId !== null && (!is_int($sourceId) || $sourceId < 1)) {
++            throw new \InvalidArgumentException('sourceFileId must identify an original file.');
++        }
++        if ($sourceId !== null && $this->sourceFiles->find($sourceId, $actorUid) === null) {
++            throw new AccessDeniedException();
++        }
++        $start = $this->optionalDate($payload['servicePeriodStart'] ?? null, 'servicePeriodStart');
++        $end = $this->optionalDate($payload['servicePeriodEnd'] ?? null, 'servicePeriodEnd');
++        if ($start !== null && $end !== null && $start > $end) { throw new \InvalidArgumentException('servicePeriodStart must not be after servicePeriodEnd.'); }
++        $lines = $this->normaliseLines($payload['lines'] ?? null);
++        $totalMinor = 0;
++        foreach ($lines as $line) { $totalMinor = $this->checkedAdd($totalMinor, $line['totalMinor']); }
++        return [
++            'direction' => $direction, 'reference' => $this->optionalText($payload['reference'] ?? null, 120, 'reference'),
++            'sourceFileId' => $sourceId,
++            'counterpartyPayeeId' => $counterpartyId, 'counterpartyName' => (string)$counterparty['name'],
++            'collectorPayeeId' => $collectorId, 'collectorName' => $collector === null ? null : (string)$collector['name'],
++            'payerId' => $payerUid, 'issueDate' => $this->optionalDate($payload['issueDate'] ?? null, 'issueDate'),
++            'serviceDate' => $this->optionalDate($payload['serviceDate'] ?? null, 'serviceDate'),
++            'servicePeriodStart' => $start, 'servicePeriodEnd' => $end,
++            'dueDate' => $this->optionalDate($payload['dueDate'] ?? null, 'dueDate'), 'lines' => $lines, 'totalMinor' => $totalMinor,
++            'requestKey' => is_string($payload['requestKey'] ?? null) ? $this->normaliseRequestKey($payload['requestKey']) : throw new \InvalidArgumentException('requestKey is required.'),
++        ];
++    }
++
++    private function buildAllocationPreview(int $workspaceId, int $documentId, string $actorUid, array $input): array
++    {
++        foreach (['lineId', 'expenseWorkspaceId', 'transactionId', 'splitId', 'splitAllocationId', 'amountMinor'] as $field) {
++            if (!is_int($input[$field] ?? null) || $input[$field] < 1) {
++                throw new \InvalidArgumentException($field . ' must be a positive integer.');
++            }
++        }
++        if (!is_string($input['requestKey'] ?? null)) { throw new \InvalidArgumentException('requestKey is required.'); }
++        $this->assertManager($workspaceId, $actorUid, true);
++        $this->assertManager($input['expenseWorkspaceId'], $actorUid, false);
++        $this->assertStorage();
++        $amount = $input['amountMinor'] ?? null;
++        if (!is_int($amount)) { throw new \InvalidArgumentException('amountMinor must be an integer.'); }
++        $this->assertAmount($amount, 'amountMinor');
++        $requestKey = $this->normaliseRequestKey($input['requestKey']);
++        $document = $this->loadDocument($workspaceId, $documentId);
++        if ($document['direction'] !== TransactionService::DIRECTION_EXPENSE || $document['payer_uid'] === null) {
++            throw new \InvalidArgumentException('Only an expense document with a documented internal payer can reference an expense split.');
++        }
++        $line = $this->loadLine($workspaceId, $documentId, $input['lineId']);
++        $expenseWorkspaceId = $input['expenseWorkspaceId'];
++        $expenseWorkspace = $this->assertManager($expenseWorkspaceId, $actorUid, false);
++        if ((string)$expenseWorkspace['currencyCode'] !== (string)$document['currency_code']
++            || (int)$expenseWorkspace['currencyDecimals'] !== (int)$document['currency_decimals']) {
++            throw new \InvalidArgumentException('Document and expense workspaces must use the same currency.');
++        }
++        $transactionId = $input['transactionId'];
++        if ($this->transactions->ownerWorkspaceId($transactionId) !== $expenseWorkspaceId) { throw new AccessDeniedException(); }
++        $transaction = $this->transactions->loadHydrated($transactionId, (string)$expenseWorkspace['currencyCode']);
++        if (($transaction['deletedAt'] ?? null) !== null || (bool)$transaction['isPlanned']
++            || $transaction['direction'] !== TransactionService::DIRECTION_EXPENSE) {
++            throw new \InvalidArgumentException('Only an existing live, booked expense can be referenced.');
++        }
++        $split = $this->loadSplit($expenseWorkspaceId, $transactionId, $input['splitId']);
++        $allocation = $this->loadSplitAllocation($expenseWorkspaceId, $input['splitId'], $input['splitAllocationId']);
++        if ((int)$transaction['version'] !== (int)$split['expense_version']
++            || (string)$split['payer_uid'] !== (string)$document['payer_uid']) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The referenced expense or split no longer matches.');
++        }
++        $lineAllocated = $this->sumLineAllocations($workspaceId, $input['lineId']);
++        $shareAllocated = $this->sumSplitAllocations($expenseWorkspaceId, $input['splitAllocationId']);
++        $remainingLine = (int)$line['total_minor'] - $lineAllocated;
++        $remainingShare = (int)$allocation['amount_minor'] - $shareAllocated;
++        if ($remainingLine < $amount || $remainingShare < $amount) {
++            throw new \InvalidArgumentException('Expense references cannot exceed the remaining document line or split allocation.');
++        }
++        $stable = ['workspaceId' => $workspaceId, 'documentId' => $documentId, 'lineId' => $input['lineId'],
++            'expenseWorkspaceId' => $expenseWorkspaceId, 'transactionId' => $transactionId, 'splitId' => (int)$input['splitId'],
++            'splitAllocationId' => $input['splitAllocationId'], 'amountMinor' => $amount, 'requestKey' => $requestKey,
++            'transactionVersion' => (int)$transaction['version'], 'splitVersion' => (int)$split['expense_version'],
++            'lineTotalMinor' => (int)$line['total_minor'], 'shareAmountMinor' => (int)$allocation['amount_minor'],
++            'remainingLineMinor' => $remainingLine, 'remainingShareMinor' => $remainingShare];
++        return ['previewHash' => hash('sha256', $this->canonicalJson($stable)),
++            'intentHash' => hash('sha256', $this->canonicalJson(['workspaceId' => $workspaceId, 'documentId' => $documentId,
++                'lineId' => $input['lineId'], 'expenseWorkspaceId' => $expenseWorkspaceId, 'transactionId' => $transactionId,
++                'splitId' => $input['splitId'], 'splitAllocationId' => $input['splitAllocationId'],
++                'amountMinor' => $amount, 'requestKey' => $requestKey])),
++            'allocation' => ['lineId' => $input['lineId'], 'expenseWorkspaceId' => $expenseWorkspaceId,
++                'transactionId' => $transactionId, 'splitId' => $input['splitId'],
++                'splitAllocationId' => $input['splitAllocationId'], 'amountMinor' => $amount, 'requestKey' => $requestKey],
++            'remainingLineMinor' => $remainingLine, 'remainingShareMinor' => $remainingShare];
++    }
++
++    private function loadActivePayee(int $workspaceId, int $payeeId, string $field): array
++    {
++        $payee = $this->payees->loadForWorkspace($payeeId, $workspaceId);
++        if ($payee === null || !($payee['isActive'] ?? false)) {
++            throw new \InvalidArgumentException($field . ' must identify an active payee in this workspace.');
++        }
++        return $payee;
++    }
++
++    private function duplicateCandidates(int $workspaceId, int $counterpartyId, ?string $reference): array
++    {
++        if ($reference === null) { return ['items' => [], 'truncated' => false]; }
++        $rows = $this->fetchAll('SELECT id,direction,reference,issue_date,total_minor,counterparty_name_snapshot FROM *PREFIX*bc_economic_docs WHERE workspace_id = ? AND counterparty_payee_id = ? AND reference = ? ORDER BY id DESC LIMIT 21',
++            [$workspaceId, $counterpartyId, $reference]);
++        $truncated = count($rows) > 20;
++        if ($truncated) { array_pop($rows); }
++        return ['items' => array_map(static fn(array $r): array => ['id' => (int)$r['id'], 'direction' => (string)$r['direction'],
++            'reference' => (string)$r['reference'], 'issueDate' => $r['issue_date'] === null ? null : (string)$r['issue_date'],
++            'totalMinor' => (int)$r['total_minor'], 'counterpartyName' => (string)$r['counterparty_name_snapshot']], $rows), 'truncated' => $truncated];
++    }
++
++    private function findDocumentByRequestKey(int $workspaceId, string $requestKey): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::DOCS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('request_key', $qb->createNamedParameter($requestKey)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function findAllocationByRequestKey(int $workspaceId, string $requestKey): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::ALLOCS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('request_key', $qb->createNamedParameter($requestKey)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function normalisePayment(int $workspaceId, array $document, string $actorUid, int $amountMinor,
++        ?string $paidOn, string $requestKey, ?string $payerUid, ?int $treasuryEventId): array
++    {
++        $this->assertAmount($amountMinor, 'amountMinor');
++        $paidOn = $this->optionalDate($paidOn, 'paidOn');
++        if ($paidOn !== null) {
++            $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++            $today = new \DateTimeImmutable('today', new \DateTimeZone((string)$workspace['timezone']));
++            if ($paidOn > $today->format('Y-m-d')) {
++                throw new \InvalidArgumentException('An actual payment date cannot be in the future.');
++            }
++        }
++        if ($payerUid !== null) {
++            $payerUid = $this->normaliseUid($payerUid);
++            $this->assertActiveParticipant($workspaceId, $payerUid);
++        }
++        $eventView = null;
++        if ($treasuryEventId !== null) {
++            if ($treasuryEventId < 1) { throw new \InvalidArgumentException('treasuryEventId must be a positive integer or null.'); }
++            $eventView = $this->treasury->readEventForWorkspace($workspaceId, $treasuryEventId, $actorUid)['event'];
++            $expectedKind = $document['direction'] === TransactionService::DIRECTION_EXPENSE ? 'payment' : 'receipt';
++            if ((string)$eventView['eventKind'] !== $expectedKind || (int)$eventView['amountMinor'] !== $amountMinor
++                || (string)$eventView['currencyCode'] !== (string)$document['currency_code']
++                || (int)$eventView['currencyDecimals'] !== (int)$document['currency_decimals']) {
++                throw new \InvalidArgumentException('The linked Treasury event must have matching direction, amount and currency.');
++            }
++            if ($paidOn !== null && $paidOn !== (string)$eventView['eventDate']) {
++                throw new \InvalidArgumentException('paidOn must match the linked Treasury event date.');
++            }
++            $paidOn ??= (string)$eventView['eventDate'];
++        }
++        $intent = ['workspaceId' => $workspaceId, 'documentId' => (int)$document['id'], 'amountMinor' => $amountMinor,
++            'paidOn' => $paidOn, 'payerId' => $payerUid, 'treasuryEventId' => $treasuryEventId,
++            'treasuryEventIdentity' => $eventView['eventIdentity'] ?? null, 'requestKey' => $requestKey];
++        $intentHash = hash('sha256', $this->canonicalJson($intent));
++        return $intent + ['intentHash' => $intentHash];
++    }
++
++    private function paymentPreviewHash(array $document, string $intentHash, int $paidMinor): string
++    {
++        return hash('sha256', $this->canonicalJson([$intentHash, (int)$document['total_minor'], $paidMinor]));
++    }
++
++    private function visibleTreasuryEventId(int $workspaceId, int $eventId, string $actorUid): ?int
++    {
++        try {
++            $this->treasury->readEventForWorkspace($workspaceId, $eventId, $actorUid);
++            return $eventId;
++        } catch (AccessDeniedException) {
++            return null;
++        }
++    }
++
++    private function canonicalJson(array $value): string
++    {
++        $sort = static function (array &$data) use (&$sort): void {
++            foreach ($data as &$item) { if (is_array($item) && !array_is_list($item)) { $sort($item); } }
++            unset($item);
++            if (!array_is_list($data)) { ksort($data, SORT_STRING); }
++        };
++        $sort($value);
++        return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
++    }
++
++    private function assertActiveParticipant(int $workspaceId, string $uid): void
++    {
++        $this->access->ensureMembership($workspaceId, $uid);
++        $user = $this->users->get($uid);
++        if (!$this->access->canUseApp($uid) || $user === null || !$user->isEnabled() || $user->getUID() !== $uid) {
++            throw new \InvalidArgumentException('payerId must be an active BudgetCheck workspace member.');
++        }
++    }
++
++    private function assertStorage(): void
++    {
++        if (!$this->supportsEconomicDocuments()) { throw new \RuntimeException('Economic document storage is unavailable.'); }
++    }
++
++    private function normaliseLines(mixed $raw): array
++    {
++        if (!is_array($raw) || $raw === [] || count($raw) > self::MAX_LINES) {
++            throw new \InvalidArgumentException('Provide between 1 and ' . self::MAX_LINES . ' document lines.');
++        }
++        $lines = [];
++        foreach ($raw as $line) {
++            if (!is_array($line)) { throw new \InvalidArgumentException('Every document line must be an object.'); }
++            $description = $this->optionalText($line['description'] ?? null, self::MAX_TEXT, 'description');
++            if ($description === null) { throw new \InvalidArgumentException('Every document line needs a description.'); }
++            $baseMinor = $line['baseMinor'] ?? null;
++            $taxMinor = $line['taxMinor'] ?? null;
++            if (!is_int($baseMinor) || $baseMinor < 1 || $baseMinor > MoneyService::MAX_AMOUNT_MINOR) {
++                throw new \InvalidArgumentException('baseMinor must be a positive supported integer.');
++            }
++            if (!is_int($taxMinor) || $taxMinor < 0 || $taxMinor > MoneyService::MAX_AMOUNT_MINOR) {
++                throw new \InvalidArgumentException('taxMinor must be a non-negative supported integer.');
++            }
++            $totalMinor = $this->checkedAdd($baseMinor, $taxMinor);
++            $lines[] = ['description' => $description, 'baseMinor' => $baseMinor, 'taxMinor' => $taxMinor, 'totalMinor' => $totalMinor];
++        }
++        return $lines;
++    }
++
++    private function assertAmount(int $amount, string $field): void
++    {
++        if ($amount < MoneyService::MIN_AMOUNT_MINOR || $amount > MoneyService::MAX_AMOUNT_MINOR) {
++            throw new \InvalidArgumentException($field . ' must be a positive supported integer.');
++        }
++    }
++
++    private function checkedAdd(int $left, int $right): int
++    {
++        if ($left < 0 || $right < 0 || $left > MoneyService::MAX_AMOUNT_MINOR - $right) {
++            throw new \InvalidArgumentException('The document total exceeds the supported native range.');
++        }
++        return $left + $right;
++    }
++
++    private function optionalDate(mixed $value, string $field): ?string
++    {
++        if ($value === null || $value === '') { return null; }
++        if (!is_string($value)) { throw new \InvalidArgumentException($field . ' must be a YYYY-MM-DD string or null.'); }
++        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('UTC'));
++        $errors = \DateTimeImmutable::getLastErrors();
++        if ($date === false || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))
++            || $date->format('Y-m-d') !== $value) {
++            throw new \InvalidArgumentException($field . ' must be a valid YYYY-MM-DD date or null.');
++        }
++        return $value;
++    }
++
++    private function optionalText(mixed $value, int $maxLength, string $field): ?string
++    {
++        if ($value === null || $value === '') { return null; }
++        if (!is_string($value)) { throw new \InvalidArgumentException($field . ' must be a string or null.'); }
++        $value = trim($value);
++        if ($value === '' || mb_strlen($value) > $maxLength || preg_match('/[\p{Cc}\p{Cf}]/u', $value) === 1) {
++            throw new \InvalidArgumentException($field . ' has an invalid value.');
++        }
++        return $value;
++    }
++
++    private function normaliseUid(mixed $value): string
++    {
++        if (!is_string($value)) { throw new \InvalidArgumentException('payerId must be a BudgetCheck member id.'); }
++        $value = trim($value);
++        if ($value === '' || mb_strlen($value) > 64 || preg_match('/[\p{Cc}\p{Cf}]/u', $value) === 1) {
++            throw new \InvalidArgumentException('payerId must be a valid BudgetCheck member id.');
++        }
++        return $value;
++    }
++
++    private function normaliseRequestKey(string $key): string
++    {
++        $key = trim($key);
++        if (strlen($key) < 16 || strlen($key) > 64 || preg_match('/^[A-Za-z0-9._:-]+$/D', $key) !== 1) {
++            throw new \InvalidArgumentException('requestKey must be 16 to 64 safe characters.');
++        }
++        return $key;
++    }
++
++    private function loadDocument(int $workspaceId, int $documentId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::DOCS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function loadLine(int $workspaceId, int $documentId, int $lineId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::LINES)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($lineId, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function loadSplit(int $workspaceId, int $transactionId, int $splitId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::SPLITS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('transaction_id', $qb->createNamedParameter($transactionId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($splitId, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function loadSplitAllocation(int $workspaceId, int $splitId, int $allocationId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::SPLIT_ALLOCS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('split_id', $qb->createNamedParameter($splitId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($allocationId, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function findPaymentByRequestKey(int $workspaceId, int $documentId, string $requestKey): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('*')->from(self::PAYMENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('request_key', $qb->createNamedParameter($requestKey)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function findPaymentByTreasuryEvent(int $workspaceId, int $eventId): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->select('id', 'document_id')->from(self::PAYMENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('treasury_event_id', $qb->createNamedParameter($eventId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function sumPayments(int $workspaceId, int $documentId): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $result = $qb->selectAlias($qb->createFunction('COALESCE(SUM(amount_minor), 0)'), 'total_minor')
++            ->from(self::PAYMENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->isNull('voided_at'))
++            ->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return (int)($row['total_minor'] ?? 0);
++    }
++
++    private function sumLineAllocations(int $workspaceId, int $lineId): int
++    {
++        return $this->sumColumn(self::ALLOCS, 'amount_minor', ['workspace_id' => $workspaceId, 'document_line_id' => $lineId]);
++    }
++
++    private function sumSplitAllocations(int $expenseWorkspaceId, int $splitAllocationId): int
++    {
++        return $this->sumColumn(self::ALLOCS, 'amount_minor', ['expense_workspace_id' => $expenseWorkspaceId, 'split_allocation_id' => $splitAllocationId]);
++    }
++
++    private function sumColumn(string $table, string $column, array $where): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->selectAlias($qb->createFunction('COALESCE(SUM(' . $column . '), 0)'), 'total_minor')->from($table);
++        foreach ($where as $key => $value) {
++            $qb->andWhere($qb->expr()->eq($key, $qb->createNamedParameter($value, IQueryBuilder::PARAM_INT)));
++        }
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return (int)($row['total_minor'] ?? 0);
++    }
++
++    private function fetchAll(string $sql, array $params): array
++    {
++        $result = $this->db->executeQuery($sql, $params);
++        try { return $result->fetchAll(); } finally { $result->closeCursor(); }
++    }
++
++    private function insert(string $table, array $values): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert($table);
++        foreach ($values as $column => $value) {
++            $type = match (true) {
++                is_int($value) => IQueryBuilder::PARAM_INT,
++                $value === null => IQueryBuilder::PARAM_NULL,
++                default => IQueryBuilder::PARAM_STR,
++            };
++            $qb->setValue($column, $qb->createNamedParameter($value, $type));
++        }
++        $qb->executeStatement();
++        return (int)$this->db->lastInsertId($table);
++    }
++
++    private function utcNow(): string { return gmdate('Y-m-d H:i:s'); }
++}
+--- a/lib/Service/ExpenseSplitService.php
++++ b/lib/Service/ExpenseSplitService.php
+@@ -289,7 +289,7 @@
+         foreach ($rows as $row) {
+             if (!$manager && $payerUid !== $actorUid && $row['beneficiary_uid'] !== $actorUid) { continue; }
+             $item = [
+-                'beneficiaryId' => (string)$row['beneficiary_uid'], 'kind' => (string)$row['allocation_kind'],
++                'id' => (int)$row['id'], 'beneficiaryId' => (string)$row['beneficiary_uid'], 'kind' => (string)$row['allocation_kind'],
+                 'basisPoints' => $row['basis_points'] === null ? null : (int)$row['basis_points'],
+                 'amountMinor' => (int)$row['amount_minor'],
+             ];
+--- a/templates/common/page-start.php
++++ b/templates/common/page-start.php
+@@ -52,6 +52,7 @@
+ 	'dashboard' => 'layout-grid',
+ 	'debts' => 'users',
+ 	'treasury' => 'wallet',
++	'economic-documents' => 'list',
+ 	'transactions' => 'list',
+ 	'import' => 'upload',
+ 	'budgets' => 'wallet',
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -49,6 +49,53 @@
+ 		"Remove filter: {label}": "Quitar filtro: {label}",
+ 	"budgetcheck",
+ 	{
++	"Economic documents" : "Documentos económicos",
++	"Review received and issued documents, partial payments and expense allocations." : "Consulta documentos recibidos y emitidos, pagos parciales e imputaciones de gastos.",
++	"Received and issued documents and payments" : "Documentos recibidos, emitidos y pagos",
++	"Load more documents" : "Cargar más documentos",
++	"Document lines" : "Líneas del documento",
++	"Base amount" : "Base imponible",
++	"Recorded payments" : "Pagos registrados",
++	"Expense allocations" : "Imputaciones de gastos",
++	"Record document" : "Registrar documento",
++	"Document direction" : "Tipo de documento",
++	"Received" : "Recibido",
++	"Issued" : "Emitido",
++	"Counterparty ID" : "ID del tercero",
++	"Collector ID" : "ID de quien cobra",
++	"Collector" : "Quien cobra",
++	"Document reference" : "Referencia del documento",
++	"Issue date" : "Fecha de emisión",
++	"Service period start" : "Inicio del periodo del servicio",
++	"Service period end" : "Fin del periodo del servicio",
++	"Internal payer" : "Pagador interno",
++	"Original Files ID" : "ID del original en Archivos",
++	"Possible duplicate document ID" : "ID del posible duplicado",
++	"Reason to keep a possible duplicate" : "Motivo para conservar un posible duplicado",
++	"Document line" : "Línea del documento",
++	"Remove line" : "Quitar línea",
++	"Add line" : "Añadir línea",
++	"Review document" : "Revisar documento",
++	"Confirm document" : "Confirmar documento",
++	"Record document payment" : "Registrar pago del documento",
++	"Payment date if known" : "Fecha de pago, si se conoce",
++	"Existing cash event ID" : "ID del movimiento de tesorería existente",
++	"Review payment" : "Revisar pago",
++	"Confirm payment" : "Confirmar pago",
++	"Link an existing expense share" : "Vincular una parte de un gasto existente",
++	"Expense workspace ID" : "ID del espacio del gasto",
++	"Split ID" : "ID del reparto",
++	"Split share ID" : "ID de la parte del reparto",
++	"Allocated amount" : "Importe imputado",
++	"Review allocation" : "Revisar imputación",
++	"Confirm allocation" : "Confirmar imputación",
++	"Select a document" : "Selecciona un documento",
++	"No economic documents to display." : "No hay documentos económicos.",
++	"Possible duplicate" : "Posible duplicado",
++	"Unknown payment date" : "Fecha de pago desconocida",
++	"Outstanding amount" : "Importe pendiente",
++	"This economic document is not available to you." : "No tienes acceso a este documento económico.",
++	"An actual payment date cannot be in the future." : "La fecha efectiva de pago no puede estar en el futuro.",
+ 	"Bank statements" : "Extractos bancarios",
+ 	"Select a cash account to review its statements." : "Selecciona una cuenta para consultar sus extractos.",
+ 	"Statement import" : "Importación de extracto",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,52 @@
+ {
+ 	"translations": {
++	"Economic documents" : "Documentos económicos",
++	"Review received and issued documents, partial payments and expense allocations." : "Consulta documentos recibidos y emitidos, pagos parciales e imputaciones de gastos.",
++	"Received and issued documents and payments" : "Documentos recibidos, emitidos y pagos",
++	"Load more documents" : "Cargar más documentos",
++	"Document lines" : "Líneas del documento",
++	"Base amount" : "Base imponible",
++	"Recorded payments" : "Pagos registrados",
++	"Expense allocations" : "Imputaciones de gastos",
++	"Record document" : "Registrar documento",
++	"Document direction" : "Tipo de documento",
++	"Received" : "Recibido",
++	"Issued" : "Emitido",
++	"Counterparty ID" : "ID del tercero",
++	"Collector ID" : "ID de quien cobra",
++	"Collector" : "Quien cobra",
++	"Document reference" : "Referencia del documento",
++	"Issue date" : "Fecha de emisión",
++	"Service period start" : "Inicio del periodo del servicio",
++	"Service period end" : "Fin del periodo del servicio",
++	"Internal payer" : "Pagador interno",
++	"Original Files ID" : "ID del original en Archivos",
++	"Possible duplicate document ID" : "ID del posible duplicado",
++	"Reason to keep a possible duplicate" : "Motivo para conservar un posible duplicado",
++	"Document line" : "Línea del documento",
++	"Remove line" : "Quitar línea",
++	"Add line" : "Añadir línea",
++	"Review document" : "Revisar documento",
++	"Confirm document" : "Confirmar documento",
++	"Record document payment" : "Registrar pago del documento",
++	"Payment date if known" : "Fecha de pago, si se conoce",
++	"Existing cash event ID" : "ID del movimiento de tesorería existente",
++	"Review payment" : "Revisar pago",
++	"Confirm payment" : "Confirmar pago",
++	"Link an existing expense share" : "Vincular una parte de un gasto existente",
++	"Expense workspace ID" : "ID del espacio del gasto",
++	"Split ID" : "ID del reparto",
++	"Split share ID" : "ID de la parte del reparto",
++	"Allocated amount" : "Importe imputado",
++	"Review allocation" : "Revisar imputación",
++	"Confirm allocation" : "Confirmar imputación",
++	"Select a document" : "Selecciona un documento",
++	"No economic documents to display." : "No hay documentos económicos.",
++	"Possible duplicate" : "Posible duplicado",
++	"Unknown payment date" : "Fecha de pago desconocida",
++	"Outstanding amount" : "Importe pendiente",
++	"This economic document is not available to you." : "No tienes acceso a este documento económico.",
++	"An actual payment date cannot be in the future." : "La fecha efectiva de pago no puede estar en el futuro.",
+ 	"Bank statements" : "Extractos bancarios",
+ 	"Select a cash account to review its statements." : "Selecciona una cuenta para consultar sus extractos.",
+ 	"Statement import" : "Importación de extracto",
+--- /dev/null
++++ b/lib/Controller/EconomicDocumentController.php
+@@ -0,0 +1,140 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\EconomicDocumentService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++final class EconomicDocumentController extends Controller {
++	private const DOCUMENT = ['direction', 'requestKey', 'counterpartyPayeeId', 'collectorPayeeId', 'payerId', 'reference',
++		'issueDate', 'servicePeriodStart', 'servicePeriodEnd', 'dueDate', 'sourceFileId', 'lines'];
++	private const ALLOCATION = ['lineId', 'expenseWorkspaceId', 'transactionId', 'splitId', 'splitAllocationId', 'amountMinor', 'requestKey'];
++
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private readonly AccessControlService $access,
++		private readonly EconomicDocumentService $documents,
++		private readonly IL10N $l10n,
++	) { parent::__construct($appName, $request); }
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function listDocuments(int $workspaceId, int $afterId = 0, int $limit = 50): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->documents->listDocuments($workspaceId, $uid, $afterId, $limit));
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function readDocument(int $workspaceId, int $documentId): JSONResponse {
++		return $this->respond(fn (string $uid): array => ['document' => $this->documents->readDocument($workspaceId, $documentId, $uid)]);
++	}
++
++	#[NoAdminRequired]
++	public function previewDocument(int $workspaceId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->documents->previewDocument($workspaceId, $uid, $this->input(self::DOCUMENT)));
++	}
++
++	#[NoAdminRequired]
++	public function createDocument(int $workspaceId): JSONResponse {
++		return $this->respond(fn (string $uid): array => ['document' => $this->documents->confirmDocument(
++			$workspaceId, $uid, $this->input(self::DOCUMENT), $this->previewHash(),
++			$this->optionalInteger('duplicateDocumentId'), $this->optionalString('duplicateReason'),
++		)], 201);
++	}
++
++	#[NoAdminRequired]
++	public function previewPayment(int $workspaceId, int $documentId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->documents->previewPayment($workspaceId, $documentId, $uid, ...$this->paymentInput()));
++	}
++
++	#[NoAdminRequired]
++	public function recordPayment(int $workspaceId, int $documentId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->documents->recordPayment(
++			$workspaceId, $documentId, $uid, ...[...$this->paymentInput(), $this->previewHash()],
++		), 201);
++	}
++
++	#[NoAdminRequired]
++	public function previewAllocation(int $workspaceId, int $documentId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->documents->previewAllocation($workspaceId, $documentId, $uid, $this->input(self::ALLOCATION)));
++	}
++
++	#[NoAdminRequired]
++	public function createAllocation(int $workspaceId, int $documentId): JSONResponse {
++		return $this->respond(fn (string $uid): array => $this->documents->allocateLineToExpenseSplit(
++			$workspaceId, $documentId, $this->integer('lineId'), $uid, $this->integer('expenseWorkspaceId'),
++			$this->integer('transactionId'), $this->integer('splitId'), $this->integer('splitAllocationId'),
++			$this->integer('amountMinor'), $this->text('requestKey'), $this->previewHash(),
++		), 201);
++	}
++
++	/** @return array{int,?string,string,?string,?int} */
++	private function paymentInput(): array {
++		return [$this->integer('amountMinor'), $this->optionalString('paidOn'), $this->text('requestKey'),
++			$this->optionalString('payerId'), $this->optionalInteger('treasuryEventId')];
++	}
++
++	private function text(string $key): string {
++		return $this->optionalString($key) ?? throw new \InvalidArgumentException('Enter the required document details.');
++	}
++
++	private function optionalString(string $key): ?string {
++		$value = $this->request->getParam($key);
++		if ($value === null || $value === '') { return null; }
++		if (!is_string($value)) { throw new \InvalidArgumentException('Enter valid document text.'); }
++		return $value;
++	}
++
++	private function integer(string $key): int {
++		return $this->optionalInteger($key) ?? throw new \InvalidArgumentException('Enter the required document amount or ID.');
++	}
++
++	private function optionalInteger(string $key): ?int {
++		$value = $this->request->getParam($key);
++		if ($value === null || $value === '') { return null; }
++		if (!is_int($value) || $value < 1) { throw new \InvalidArgumentException('Enter a positive document amount or ID.'); }
++		return $value;
++	}
++
++	private function input(array $allowed): array {
++		return array_intersect_key($this->request->getParams(), array_fill_keys($allowed, true));
++	}
++
++	private function previewHash(): string {
++		$hash = $this->request->getParam('previewHash');
++		if (!is_string($hash) || preg_match('/^[0-9a-f]{64}$/D', $hash) !== 1) {
++			throw new \InvalidArgumentException('Review the current document before confirming.');
++		}
++		return $hash;
++	}
++
++	private function respond(callable $action, int $status = 200): JSONResponse {
++		try {
++			return new JSONResponse($action($this->access->currentUserId()), $status);
++		} catch (NotAuthenticatedException) {
++			return new JSONResponse(['message' => $this->l10n->t('Log in to continue.')], 401);
++		} catch (AccessDeniedException) {
++			return new JSONResponse(['message' => $this->l10n->t('This economic document is not available to you.')], 403);
++		} catch (ConflictException $failure) {
++			return new JSONResponse(['message' => $this->l10n->t($failure->getMessage()), 'error' => $failure->getErrorCode()], 409);
++		} catch (\InvalidArgumentException $failure) {
++			return new JSONResponse(['message' => $this->l10n->t($failure->getMessage()), 'error' => 'invalid_input'], 400);
++		}
++	}
++}
+--- /dev/null
++++ b/templates/economic-documents.php
+@@ -0,0 +1,103 @@
++<?php
++/** @var array $_ */
++/** @var \OCP\IL10N $l */
++$workspace = $_['workspace'] ?? null;
++$canManage = !empty($_['canManageWorkspace']) && !empty($workspace['isActive']) && empty($workspace['isClosed']);
++?>
++<?php include __DIR__ . '/common/page-start.php'; ?>
++<?php if ($workspace !== null): ?>
++<div data-bc-economic-documents data-workspace-id="<?php p((string)$workspace['id']); ?>"
++	 data-currency="<?php p($workspace['currencyCode']); ?>" data-decimals="<?php p((string)$workspace['currencyDecimals']); ?>">
++	<section class="bc-card bc-section" aria-labelledby="bc-econ-docs-title">
++		<h2 id="bc-econ-docs-title"><?php p($l->t('Economic documents')); ?></h2>
++		<p class="bc-callout bc-callout--info" role="status" data-doc-status><?php p($l->t('Loading…')); ?></p>
++		<label class="bc-field" data-doc-picker hidden>
++			<span class="bc-field__label"><?php p($l->t('Document')); ?></span>
++			<select class="bc-input" data-doc-select></select>
++		</label>
++		<button class="button" type="button" data-doc-more hidden><?php p($l->t('Load more documents')); ?></button>
++		<article data-doc-detail hidden aria-live="polite">
++			<h3 data-doc-title></h3>
++			<dl data-doc-fields></dl>
++			<p data-doc-file hidden></p>
++			<h4><?php p($l->t('Document lines')); ?></h4>
++			<table class="bc-table"><thead><tr>
++				<th scope="col"><?php p($l->t('Description')); ?></th><th scope="col"><?php p($l->t('Base amount')); ?></th>
++				<th scope="col"><?php p($l->t('Tax')); ?></th><th scope="col"><?php p($l->t('Total')); ?></th>
++			</tr></thead><tbody data-doc-lines></tbody></table>
++			<h4><?php p($l->t('Recorded payments')); ?></h4>
++			<ul data-doc-payments></ul>
++			<h4><?php p($l->t('Expense allocations')); ?></h4>
++			<ul data-doc-allocations></ul>
++		</article>
++	</section>
++	<?php if ($canManage): ?>
++	<section class="bc-card bc-section" aria-labelledby="bc-econ-create-title">
++		<h2 id="bc-econ-create-title"><?php p($l->t('Record document')); ?></h2>
++		<form class="bc-form-grid" data-doc-create>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Document direction')); ?></span>
++				<select class="bc-input" name="direction"><option value="expense"><?php p($l->t('Received')); ?></option><option value="income"><?php p($l->t('Issued')); ?></option></select>
++			</label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Counterparty ID')); ?></span><input class="bc-input" name="counterpartyPayeeId" type="number" min="1" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Collector ID')); ?></span><input class="bc-input" name="collectorPayeeId" type="number" min="1"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Document reference')); ?></span><input class="bc-input" name="reference" maxlength="120"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Issue date')); ?></span><input class="bc-input" name="issueDate" type="date"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Service period start')); ?></span><input class="bc-input" name="servicePeriodStart" type="date"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Service period end')); ?></span><input class="bc-input" name="servicePeriodEnd" type="date"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Due date')); ?></span><input class="bc-input" name="dueDate" type="date"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Internal payer')); ?></span><select class="bc-input" name="payerId">
++				<option value=""><?php p($l->t('Unknown')); ?></option>
++				<?php foreach ($_['debtMembers'] as $member): ?><option value="<?php p($member['id']); ?>"><?php p($member['name']); ?></option><?php endforeach; ?>
++			</select></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Original Files ID')); ?></span><input class="bc-input" name="sourceFileId" type="number" min="1"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Possible duplicate document ID')); ?></span><input class="bc-input" name="duplicateDocumentId" type="number" min="1"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Reason to keep a possible duplicate')); ?></span><input class="bc-input" name="duplicateReason" maxlength="500"></label>
++			<div data-doc-line-inputs></div>
++			<template data-doc-line-template>
++				<fieldset class="bc-card bc-form-grid">
++					<legend><?php p($l->t('Document line')); ?></legend>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Description')); ?></span><input class="bc-input" name="description" maxlength="200" required></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Base amount')); ?></span><input class="bc-input" name="base" type="number" step="any" min="0" required></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Tax')); ?></span><input class="bc-input" name="tax" type="number" step="any" min="0" value="0" required></label>
++					<button class="button" type="button" data-doc-remove-line><?php p($l->t('Remove line')); ?></button>
++				</fieldset>
++			</template>
++			<div class="bc-form-actions">
++				<button class="button" type="button" data-doc-add-line><?php p($l->t('Add line')); ?></button>
++				<button class="button" type="submit"><?php p($l->t('Review document')); ?></button>
++			</div>
++			<div data-doc-review hidden aria-live="polite"></div>
++			<button class="button primary" type="button" data-doc-confirm hidden><?php p($l->t('Confirm document')); ?></button>
++		</form>
++	</section>
++	<section class="bc-card bc-section" aria-labelledby="bc-econ-payment-title" data-doc-payment-section hidden>
++		<h2 id="bc-econ-payment-title"><?php p($l->t('Record document payment')); ?></h2>
++		<form class="bc-form-grid" data-doc-payment>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Amount')); ?></span><input class="bc-input" name="amount" type="number" min="0" step="any" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Payment date if known')); ?></span><input class="bc-input" name="paidOn" type="date"></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Existing cash event ID')); ?></span><input class="bc-input" name="treasuryEventId" type="number" min="1"></label>
++			<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Review payment')); ?></button></div>
++			<div data-doc-review hidden aria-live="polite"></div>
++			<button class="button primary" type="button" data-doc-confirm hidden><?php p($l->t('Confirm payment')); ?></button>
++		</form>
++	</section>
++	<section class="bc-card bc-section" aria-labelledby="bc-econ-allocation-title" data-doc-allocation-section hidden>
++		<h2 id="bc-econ-allocation-title"><?php p($l->t('Link an existing expense share')); ?></h2>
++		<form class="bc-form-grid" data-doc-allocation>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Document line')); ?></span><select class="bc-input" name="lineId" required></select></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Expense workspace ID')); ?></span><input class="bc-input" name="expenseWorkspaceId" type="number" min="1" value="<?php p((string)$workspace['id']); ?>" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Transaction ID')); ?></span><input class="bc-input" name="transactionId" type="number" min="1" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Split ID')); ?></span><input class="bc-input" name="splitId" type="number" min="1" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Split share ID')); ?></span><input class="bc-input" name="splitAllocationId" type="number" min="1" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Allocated amount')); ?></span><input class="bc-input" name="amount" type="number" min="0" step="any" required></label>
++			<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Review allocation')); ?></button></div>
++			<div data-doc-review hidden aria-live="polite"></div>
++			<button class="button primary" type="button" data-doc-confirm hidden><?php p($l->t('Confirm allocation')); ?></button>
++		</form>
++	</section>
++	<?php endif; ?>
++</div>
++<?php else: ?>
++	<section class="bc-card bc-empty"><h2><?php p($l->t('Select a workspace')); ?></h2></section>
++<?php endif; ?>
++<?php include __DIR__ . '/common/page-end.php'; ?>
+--- /dev/null
++++ b/js/economic-documents.js
+@@ -0,0 +1,222 @@
++'use strict';
++
++window.BudgetCheck?.onReady(function ({ Api, Money }) {
++	const root = document.querySelector('[data-bc-economic-documents]');
++	if (!root) return;
++	const field = (name, container = root) => container.querySelector(`[data-doc-${name}]`);
++	const t = (message) => window.t('budgetcheck', message);
++	const base = `/apps/budgetcheck/api/workspaces/${Number(root.dataset.workspaceId)}/documents`;
++	const currency = root.dataset.currency;
++	const decimals = Number(root.dataset.decimals);
++	const locale = document.documentElement.lang;
++	const select = field('select');
++	const forms = { create: field('create'), payment: field('payment'), allocation: field('allocation') };
++	let selection = 0;
++	let nextAfterId = null;
++	let current;
++
++	function status(message, error = false) {
++		const node = field('status');
++		node.hidden = !message;
++		node.textContent = message;
++		node.classList.toggle('bc-callout--error', error);
++		node.classList.toggle('bc-callout--info', !error);
++	}
++
++	function value(minor, code = currency, precision = decimals) {
++		return minor == null ? t('Unknown') : Money.formatMinor(minor, code, locale, precision);
++	}
++
++	function minor(input, precision = decimals) {
++		const str = input.value;
++		if (!/^\d+(?:\.\d+)?$/.test(str) || (str.split('.')[1]?.length ?? 0) > precision) {
++			throw new Error(t('Enter a valid amount.'));
++		}
++		return Money.parseHuman(str, precision);
++	}
++
++	function node(tag, text) {
++		const result = document.createElement(tag);
++		result.textContent = text;
++		return result;
++	}
++
++	function presentList(container, list, label) {
++		container.replaceChildren(...(list.length ? list.map(item => node('li', label(item))) : [node('li', '—')]));
++	}
++
++	function present(doc) {
++		const money = (amount) => value(amount, doc.currencyCode, doc.currencyDecimals);
++		field('title').textContent = `${doc.reference ?? '#' + doc.id} • ${doc.counterpartyName ?? '—'}`;
++		const attributes = [
++			['Document direction', t(doc.direction === 'expense' ? 'Received' : 'Issued')],
++			['Issue date', doc.issueDate], ['Service period start', doc.servicePeriodStart], ['Service period end', doc.servicePeriodEnd],
++			['Due date', doc.dueDate], ['Collector', doc.collectorName],
++			['Total', money(doc.totalMinor)], ['Recorded payments', money(doc.paidMinor)], ['Outstanding amount', money(doc.outstandingMinor)],
++		];
++		field('fields').replaceChildren(...attributes.flatMap(([label, amount]) => [node('dt', t(label)), node('dd', amount ?? t('Unknown'))]));
++		const file = field('file');
++		file.hidden = true;
++		file.replaceChildren();
++		if (doc.sourceFile?.url) {
++			const url = new URL(doc.sourceFile.url, location.href);
++			if (url.origin === location.origin) {
++				const link = node('a', doc.sourceFile.name);
++				link.href = url.href;
++				file.append(link);
++				file.hidden = false;
++			}
++		}
++		field('lines').replaceChildren(...doc.lines.map(line => {
++			const row = node('tr', '');
++			row.append(...[line.description, money(line.baseMinor), money(line.taxMinor), money(line.totalMinor)].map(item => node('td', item)));
++			return row;
++		}));
++		presentList(field('payments'), doc.payments, payment => `${money(payment.amountMinor)} • ${payment.paidOn ?? t('Unknown payment date')}`
++			+ (payment.treasuryEventId ? ` • ${t('Existing cash event ID')} ${payment.treasuryEventId}` : ''));
++		presentList(field('allocations'), doc.expenseReferences, link => `${money(link.amountMinor)} • ${t('Transaction ID')} ${link.transactionId}`);
++		if (forms.payment) {
++			field('payment-section').hidden = false;
++			field('allocation-section').hidden = doc.direction !== 'expense';
++			forms.allocation.elements.lineId.replaceChildren(...doc.lines.map(line => new Option(line.description, String(line.id))));
++		}
++	}
++
++	async function show(id) {
++		const token = ++selection;
++		field('detail').hidden = true;
++		current = undefined;
++		for (const form of [forms.payment, forms.allocation]) {
++			if (form) {
++				form.reset();
++				form.dispatchEvent(new Event('input'));
++			}
++		}
++		if (forms.payment) field('payment-section').hidden = field('allocation-section').hidden = true;
++		if (!id) return;
++		const result = await Api.get(`${base}/${id}`);
++		if (token !== selection) return;
++		current = result.document ?? result;
++		present(current);
++		field('detail').hidden = false;
++		status('');
++	}
++
++	async function load(afterId = 0, selected = Number(select.value)) {
++		const page = await Api.get(base, { afterId });
++		if (!afterId) select.replaceChildren(new Option(t('Select a document'), ''));
++		for (const item of page.items) {
++			select.add(new Option(`${item.reference ?? '#' + item.id} • ${item.counterpartyName ?? '—'}`, String(item.id)));
++		}
++		if (selected && ![...select.options].some(option => option.value === String(selected))) select.add(new Option(`#${selected}`, String(selected)));
++		select.value = selected ? String(selected) : '';
++		nextAfterId = page.nextAfterId;
++		field('more').hidden = nextAfterId == null;
++		field('picker').hidden = select.options.length < 2;
++		status(select.options.length > 1 ? '' : t('No economic documents to display.'));
++	}
++
++	async function guarded(button, action) {
++		if (button.disabled) return;
++		button.disabled = true;
++		try { await action(); } catch (error) { status(error.message, true); }
++		finally { button.disabled = false; }
++	}
++
++	function confirmation(form, prepare, describe) {
++		const review = field('review', form);
++		const confirm = field('confirm', form);
++		const submit = form.querySelector('[type=submit]');
++		let plan;
++		let generation = 0;
++		function invalidate() { ++generation; plan = null; review.hidden = confirm.hidden = true; }
++		form.addEventListener('input', invalidate);
++		form.addEventListener('submit', event => {
++			event.preventDefault();
++			guarded(submit, async () => {
++				invalidate();
++				const token = generation;
++				const { path, input } = prepare();
++				const preview = await Api.post(`${path}/preview`, input);
++				if (token !== generation) return;
++				plan = { path, input, preview };
++				review.replaceChildren(...describe(preview).map(line => node('p', line)));
++				review.hidden = confirm.hidden = false;
++				status('');
++			});
++		});
++		confirm.addEventListener('click', () => guarded(confirm, async () => {
++			if (!plan) return;
++			const { path, input, preview } = plan;
++			const result = await Api.post(path, { ...input, previewHash: preview.previewHash });
++			const id = result.document?.id ?? result.documentId ?? result.id ?? Number(select.value);
++			invalidate();
++			await load(0, id);
++			await show(id);
++			status(t('Saved.'));
++		}));
++	}
++
++	if (forms.create) {
++		const lines = field('line-inputs');
++		const addLine = field('add-line');
++		function appendLine() {
++			if (lines.childElementCount >= 100) return;
++			lines.append(field('line-template').content.cloneNode(true));
++			forms.create.dispatchEvent(new Event('input'));
++		}
++		appendLine();
++		addLine.addEventListener('click', appendLine);
++		lines.addEventListener('click', event => {
++			if (event.target.closest('[data-doc-remove-line]') && lines.childElementCount > 1) {
++				event.target.closest('fieldset').remove();
++				forms.create.dispatchEvent(new Event('input'));
++			}
++		});
++		confirmation(forms.create, () => {
++			const fields = forms.create.elements;
++			const input = { direction: fields.direction.value, requestKey: crypto.randomUUID(),
++				counterpartyPayeeId: Number(fields.counterpartyPayeeId.value) };
++			for (const name of ['payerId', 'reference', 'issueDate', 'servicePeriodStart', 'servicePeriodEnd', 'dueDate', 'duplicateReason']) {
++				if (fields[name].value) input[name] = fields[name].value;
++			}
++			for (const name of ['collectorPayeeId', 'sourceFileId', 'duplicateDocumentId']) {
++				if (fields[name].value) input[name] = Number(fields[name].value);
++			}
++			input.lines = [...lines.children].map(line => ({
++				description: line.querySelector('input[name=description]').value,
++				baseMinor: minor(line.querySelector('input[name=base]')),
++				taxMinor: minor(line.querySelector('input[name=tax]')),
++			}));
++			return { path: base, input };
++		}, preview => {
++			const doc = preview.after ?? preview.document ?? preview;
++			const duplicates = preview.possibleDuplicates ?? [];
++			return [`${doc.reference ?? '—'} • ${doc.counterpartyName ?? '—'} • ${value(doc.totalMinor)}`,
++				...duplicates.map(item => `${t('Possible duplicate')} #${item.id} • ${item.reference ?? '—'}`)];
++		});
++		confirmation(forms.payment, () => {
++			const fields = forms.payment.elements;
++			const input = { amountMinor: minor(fields.amount, current.currencyDecimals), requestKey: crypto.randomUUID() };
++			if (fields.paidOn.value) input.paidOn = fields.paidOn.value;
++			if (fields.treasuryEventId.value) input.treasuryEventId = Number(fields.treasuryEventId.value);
++			return { path: `${base}/${current.id}/payments`, input };
++		}, preview => {
++			const payment = preview.after ?? preview.payment ?? preview;
++			return [`${value(payment.amountMinor, current.currencyCode, current.currencyDecimals)} • ${payment.paidOn ?? t('Unknown payment date')}`];
++		});
++		confirmation(forms.allocation, () => {
++			const fields = forms.allocation.elements;
++			const input = { amountMinor: minor(fields.amount, current.currencyDecimals), requestKey: crypto.randomUUID() };
++			for (const name of ['lineId', 'expenseWorkspaceId', 'transactionId', 'splitId', 'splitAllocationId']) input[name] = Number(fields[name].value);
++			return { path: `${base}/${current.id}/allocations`, input };
++		}, preview => {
++			const link = preview.allocation ?? preview;
++			return [`${value(link.amountMinor, current.currencyCode, current.currencyDecimals)} • ${t('Transaction ID')} ${link.transactionId}`];
++		});
++	}
++
++	field('more').addEventListener('click', () => guarded(field('more'), () => load(nextAfterId)));
++	select.addEventListener('change', () => show(Number(select.value)).catch(error => status(error.message, true)));
++	load().catch(error => status(error.message, true));
++}, { required: ['Api', 'Money'] });

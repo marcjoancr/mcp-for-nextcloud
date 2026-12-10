@@ -58,9 +58,17 @@ final class CustomerCheckRecords {
             'agreement' => [
                 'companyId' => $record->getCompanyId(),
                 'kind' => $record->getKind(),
+                'productCode' => $record->getProductCode(),
+                'label' => $record->getLabel(),
+                'limits' => $record->decodedLimits(),
                 'status' => $record->getStatus(),
                 'startsAt' => self::date($record->getStartsAt(), 'Y-m-d'),
                 'validUntil' => self::date($record->getValidUntil(), 'Y-m-d'),
+                'amountCents' => (int)$record->getAmountCents(),
+                // Native CustomerCheck describes this amount as net euros. It
+                // has no currency or price-knowledge column of its own.
+                'amountCurrency' => 'EUR',
+                'priceKnowledge' => (int)$record->getAmountCents() === 0 ? 'unknown_or_zero' : 'recorded_amount',
             ],
         };
         $result['updatedAt'] = self::date($record->getUpdatedAt(), DATE_ATOM);
@@ -76,7 +84,7 @@ final class CustomerCheckRecords {
 
     /** An approved write may reveal its target, revision and changed fields. */
     public static function changeView(array $record, array $changes): array {
-        $identity = ['id', 'workspaceId', 'companyId', 'name', 'title', 'stage', 'type', 'doneAt', 'updatedAt'];
+        $identity = ['id', 'workspaceId', 'companyId', 'name', 'title', 'stage', 'type', 'doneAt', 'updatedAt', 'amountCurrency', 'priceKnowledge'];
         return array_intersect_key($record, array_fill_keys([...$identity, ...array_keys($changes)], true));
     }
 

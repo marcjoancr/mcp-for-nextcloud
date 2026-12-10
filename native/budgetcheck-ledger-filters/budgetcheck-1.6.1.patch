@@ -1,0 +1,365 @@
+--- a/js/transactions.js
++++ b/js/transactions.js
+@@ -50,6 +50,11 @@
+ 	const RANGE_PRESETS = new Set(['all', 'thisMonth', 'lastMonth', 'last30', 'ytd', 'last12', 'custom']);
+ 	// First visit / reset uses the current calendar month (matches dashboard mental model).
+ 	const DEFAULT_RANGE_PRESET = 'thisMonth';
++	const EXACT_FILTERS = [
++		{ key: 'externalRef', label: 'External reference' },
++		{ key: 'isPlanned', label: 'Ledger state' },
++		{ key: 'receiptId', label: 'Receipt ID' },
++	];
+ 
+ 	const state = {
+ 		filters: emptyFilters(),
+@@ -80,6 +85,9 @@
+ 			groupKey: '',
+ 			statusId: '',
+ 			q: '',
++			externalRef: '',
++			isPlanned: '',
++			receiptId: '',
+ 			isSpecial: false,
+ 			uncategorized: false,
+ 		};
+@@ -100,7 +108,7 @@
+ 	/** True when only the baseline date scope is active (default month or explicit all-time). */
+ 	function isBaselineFilterState() {
+ 		const f = state.filters;
+-		if (f.categoryId || f.groupKey || f.statusId || f.q || f.isSpecial || f.uncategorized) return false;
++		if (f.categoryId || f.groupKey || f.statusId || f.q || f.isSpecial || f.uncategorized || EXACT_FILTERS.some(({ key }) => f[key])) return false;
+ 		if (f.rangePreset === 'all' && !f.from && !f.to) return true;
+ 		return f.rangePreset === DEFAULT_RANGE_PRESET && isDefaultDateRange(f.from, f.to);
+ 	}
+@@ -270,6 +278,12 @@
+ 		if (typeof q === 'string') {
+ 			state.filters.q = q.slice(0, 200); // hard cap to prevent absurd URLs
+ 		}
++		const reference = sp.get('externalRef');
++		if (reference !== null) state.filters.externalRef = reference.trim().slice(0, 128);
++		const planned = sp.get('isPlanned');
++		if (planned === '1' || planned === '0') state.filters.isPlanned = planned;
++		const receipt = sp.get('receiptId');
++		if (receipt !== null && /^[1-9]\d{0,14}$/.test(receipt)) state.filters.receiptId = receipt;
+ 		if (sp.get('isSpecial') === '1') state.filters.isSpecial = true;
+ 		if (sp.get('uncategorized') === '1') state.filters.uncategorized = true;
+ 
+@@ -342,6 +356,10 @@
+ 		const drop = ['from', 'to', 'yearMonth', 'filter', 'categoryId', 'groupKey', 'statusId', 'q', 'isSpecial', 'uncategorized', 'rangePreset', 'offset', 'newTransaction'];
+ 		drop.forEach((k) => sp.delete(k));
+ 		const f = state.filters;
++		for (const { key } of EXACT_FILTERS) {
++			sp.delete(key);
++			if (f[key]) sp.set(key, f[key]);
++		}
+ 		if (f.from) sp.set('from', f.from);
+ 		if (f.to) sp.set('to', f.to);
+ 		const viewYm = resolveViewYearMonth();
+@@ -375,6 +393,12 @@
+ 		});
+ 	}
+ 
++	function appendExactFilters(params, filters) {
++		for (const { key } of EXACT_FILTERS) {
++			if (filters[key]) params[key] = filters[key];
++		}
++	}
++
+ 	function exportParams(format) {
+ 		const params = { workspaceId: Ws.workspace.id, format };
+ 		const f = state.filters;
+@@ -384,6 +408,7 @@
+ 		if (f.groupKey) params.groupKey = f.groupKey;
+ 		if (f.statusId) params.statusId = f.statusId;
+ 		if (f.q) params.q = f.q;
++		appendExactFilters(params, f);
+ 		if (f.isSpecial) params.isSpecial = '1';
+ 		if (f.uncategorized) params.uncategorized = '1';
+ 		return params;
+@@ -532,6 +557,9 @@
+ 		f.statusId = form.querySelector('[data-bc-filter="statusId"]')?.value || '';
+ 		const qEl = form.querySelector('[data-bc-filter="q"]');
+ 		f.q = qEl ? String(qEl.value || '').trim() : '';
++		for (const { key } of EXACT_FILTERS) {
++			f[key] = form.querySelector(`[data-bc-filter="${key}"]`)?.value.trim() || '';
++		}
+ 		f.isSpecial = !!form.querySelector('[data-bc-filter="isSpecial"]')?.checked;
+ 		f.uncategorized = !!form.querySelector('[data-bc-filter="uncategorized"]')?.checked;
+ 		const presetEl = form.querySelector('[data-bc-filter="rangePreset"]');
+@@ -555,6 +583,7 @@
+ 		set('[data-bc-filter="groupKey"]', f.groupKey);
+ 		set('[data-bc-filter="statusId"]', f.statusId);
+ 		set('[data-bc-filter="q"]', f.q);
++		for (const { key } of EXACT_FILTERS) set(`[data-bc-filter="${key}"]`, f[key]);
+ 		set('[data-bc-filter="isSpecial"]', f.isSpecial, 'checkbox');
+ 		set('[data-bc-filter="uncategorized"]', f.uncategorized, 'checkbox');
+ 		set('[data-bc-filter="rangePreset"]', RANGE_PRESETS.has(f.rangePreset)
+@@ -726,6 +755,7 @@
+ 			if (f.groupKey) params.groupKey = f.groupKey;
+ 			if (f.statusId) params.statusId = f.statusId;
+ 			if (f.q) params.q = f.q;
++			appendExactFilters(params, f);
+ 			if (f.isSpecial) params.isSpecial = '1';
+ 			if (f.uncategorized) params.uncategorized = '1';
+ 
+@@ -1375,6 +1405,16 @@
+ 				},
+ 			});
+ 		}
++		for (const { key, label } of EXACT_FILTERS) {
++			if (!f[key]) continue;
++			const value = key === 'isPlanned' ? (f[key] === '1' ? t('budgetcheck', 'Planned') : t('budgetcheck', 'Booked')) : f[key];
++			chips.push({
++				labelPrefix: t('budgetcheck', label),
++				label: value,
++				removeAria: t('budgetcheck', 'Remove filter: {label}', { label: t('budgetcheck', label) }),
++				remove: () => { f[key] = ''; afterChipChange(); },
++			});
++		}
+ 		if (f.isSpecial) {
+ 			chips.push({
+ 				labelPrefix: '',
+@@ -1429,6 +1469,7 @@
+ 		if (f.rangePreset === 'custom' && (f.from || f.to)) n++;
+ 		if (f.groupKey) n++;
+ 		if (f.statusId) n++;
++		n += EXACT_FILTERS.filter(({ key }) => f[key]).length;
+ 		if (f.isSpecial) n++;
+ 		if (f.uncategorized) n++;
+ 		if (n > 0) {
+--- a/l10n/de.js
++++ b/l10n/de.js
+@@ -1,4 +1,9 @@
+ OC.L10N.register(
++		"External reference": "Externe Referenz",
++		"Ledger state": "Buchungsstatus",
++		"Booked": "Gebucht",
++		"Receipt ID": "Beleg-ID",
++		"Remove filter: {label}": "Filter entfernen: {label}",
+ 	"budgetcheck",
+ 	{
+ 	"%1$s has reached %2$.0f%% of its monthly budget." : "%1$s hat %2$.0f %% seines Monatsbudgets erreicht.",
+--- a/l10n/de.json
++++ b/l10n/de.json
+@@ -1,5 +1,10 @@
+ {
+ 	"translations": {
++		"External reference": "Externe Referenz",
++		"Ledger state": "Buchungsstatus",
++		"Booked": "Gebucht",
++		"Receipt ID": "Beleg-ID",
++		"Remove filter: {label}": "Filter entfernen: {label}",
+ 		"%1$s has reached %2$.0f%% of its monthly budget.": "%1$s hat %2$.0f %% seines Monatsbudgets erreicht.",
+ 		"%1$s has reached %2$s%% of the %3$s budget": "%1$s hat %2$s %% des Budgets %3$s erreicht",
+ 		"%1$s is over its %2$s budget (%3$s%%)": "%1$s liegt über dem Budget %2$s (%3$s %%)",
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,4 +1,9 @@
+ OC.L10N.register(
++		"External reference": "Referencia externa",
++		"Ledger state": "Estado del movimiento",
++		"Booked": "Contabilizado",
++		"Receipt ID": "ID del justificante",
++		"Remove filter: {label}": "Quitar filtro: {label}",
+ 	"budgetcheck",
+ 	{
+ 	"Back to internal debts" : "Volver a las deudas internas",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,10 @@
+ {
+ 	"translations": {
++		"External reference": "Referencia externa",
++		"Ledger state": "Estado del movimiento",
++		"Booked": "Contabilizado",
++		"Receipt ID": "ID del justificante",
++		"Remove filter: {label}": "Quitar filtro: {label}",
+ 		"Back to internal debts": "Volver a las deudas internas",
+ 		"Cancellation reason": "Motivo de cancelación",
+ 		"Cancel debt": "Cancelar deuda",
+--- a/l10n/pt_BR.js
++++ b/l10n/pt_BR.js
+@@ -1,4 +1,9 @@
+ OC.L10N.register(
++		"External reference": "Referência externa",
++		"Ledger state": "Estado do lançamento",
++		"Booked": "Contabilizado",
++		"Receipt ID": "ID do comprovante",
++		"Remove filter: {label}": "Remover filtro: {label}",
+ 	"budgetcheck",
+ 	{
+ 	"%1$s has reached %2$.0f%% of its monthly budget." : "%1$s atingiu %2$.0f%% de seu orçamento mensal.",
+--- a/l10n/pt_BR.json
++++ b/l10n/pt_BR.json
+@@ -1,5 +1,10 @@
+ {
+ 	"translations": {
++		"External reference": "Referência externa",
++		"Ledger state": "Estado do lançamento",
++		"Booked": "Contabilizado",
++		"Receipt ID": "ID do comprovante",
++		"Remove filter: {label}": "Remover filtro: {label}",
+ 		"%1$s has reached %2$.0f%% of its monthly budget.": "%1$s atingiu %2$.0f%% de seu orçamento mensal.",
+ 		"%1$s has reached %2$s%% of the %3$s budget": "%1$s atingiu %2$s %% do orçamento %3$s",
+ 		"%1$s is over its %2$s budget (%3$s%%)": "%1$s ultrapassou o seu orçamento %2$s (%3$s %%)",
+--- a/lib/Controller/ApiController.php
++++ b/lib/Controller/ApiController.php
+@@ -442,6 +442,10 @@
+ 				'categoryId' => $this->intParamOrNull('categoryId'),
+ 				'groupKey' => $this->request->getParam('groupKey'),
+ 				'q' => $this->request->getParam('q'),
++				'externalRef' => $this->request->getParam('externalRef'),
++				'isPlanned' => $this->boolParamOrNull('isPlanned'),
++				'receiptId' => $this->intParamOrNull('receiptId'),
++				'payeeId' => $this->intParamOrNull('payeeId'),
+ 				'isSpecial' => $this->boolParamOrNull('isSpecial'),
+ 				'uncategorized' => $this->boolParam('uncategorized'),
+ 				'statusId' => $this->intParamOrNull('statusId'),
+--- a/lib/Controller/ExportController.php
++++ b/lib/Controller/ExportController.php
+@@ -155,19 +155,19 @@
+ 			}
+ 			$format = (string)$this->request->getParam('format', TransactionExportService::FORMAT_CSV);
+ 			$filters = [];
+-			foreach (['from', 'to', 'groupKey', 'q'] as $key) {
++			foreach (['from', 'to', 'groupKey', 'q', 'externalRef'] as $key) {
+ 				$value = $this->request->getParam($key);
+ 				if ($value !== null && trim((string)$value) !== '') {
+ 					$filters[$key] = trim((string)$value);
+ 				}
+ 			}
+-			foreach (['categoryId', 'statusId'] as $key) {
++			foreach (['categoryId', 'statusId', 'receiptId', 'payeeId'] as $key) {
+ 				$value = $this->request->getParam($key);
+ 				if ($value !== null && preg_match('/^\d+$/', (string)$value)) {
+ 					$filters[$key] = (int)$value;
+ 				}
+ 			}
+-			foreach (['isSpecial', 'uncategorized'] as $key) {
++			foreach (['isSpecial', 'uncategorized', 'isPlanned'] as $key) {
+ 				$value = $this->request->getParam($key);
+ 				if ($value === '1' || $value === 'true') {
+ 					$filters[$key] = true;
+--- a/lib/Service/TransactionAttachmentService.php
++++ b/lib/Service/TransactionAttachmentService.php
+@@ -143,6 +143,26 @@
+ 			}
+ 		}
+ 		return $result;
++	}
++
++	/** @return array{transactionId:int, sourceFileId:?int} */
++	public function resolveReceiptForLedger(int $workspaceId, string $userId, int $receiptId): array
++	{
++		$this->workspaces->getForUser($workspaceId, $userId);
++		$row = $this->loadRowById($receiptId);
++		if ($row === null) {
++			throw new AccessDeniedException();
++		}
++		$transactionId = (int)$row['transaction_id'];
++		$transaction = $this->resolveReadableTransaction($transactionId, $userId);
++		if ((int)$transaction['workspace_id'] !== $workspaceId) {
++			throw new AccessDeniedException();
++		}
++		$sourceFileId = (int)($row['source_file_id'] ?? 0);
++		if ($sourceFileId > 0 && $this->readableSource($userId, $sourceFileId) === null) {
++			throw new AccessDeniedException();
++		}
++		return ['transactionId' => $transactionId, 'sourceFileId' => $sourceFileId > 0 ? $sourceFileId : null];
+ 	}
+ 
+ 	/** The released archive has no reference API. This facade requires the additive schema. */
+--- a/lib/Service/TransactionService.php
++++ b/lib/Service/TransactionService.php
+@@ -54,12 +54,18 @@
+ 	) {
+ 	}
+ 
+-	/**
+-	 * @param array{from?:?string, to?:?string, categoryId?:int|null, groupKey?:?string, statusId?:int|null, q?:?string, isSpecial?:bool|null, uncategorized?:bool, includeDeleted?:bool, limit?:int, offset?:int} $filters
++	public function supportsExactLedgerFilters(): bool
++	{
++		return true;
++	}
++
++	/**
++	 * @param array{from?:?string, to?:?string, categoryId?:int|null, groupKey?:?string, statusId?:int|null, q?:?string, externalRef?:?string, isPlanned?:?bool, receiptId?:?int, isSpecial?:bool|null, uncategorized?:bool, includeDeleted?:bool, limit?:int, offset?:int} $filters
+ 	 */
+ 	public function listForWorkspace(int $workspaceId, string $userId, array $filters, array $workspace): array
+ 	{
+ 		$this->access->ensureMembership($workspaceId, $userId);
++		$filters = $this->resolveReceiptFilter($workspaceId, $userId, $filters);
+ 		$limit = max(1, min(500, (int)($filters['limit'] ?? 100)));
+ 		$offset = max(0, (int)($filters['offset'] ?? 0));
+ 		$qb = $this->db->getQueryBuilder();
+@@ -108,6 +114,7 @@
+ 	public function exportRows(int $workspaceId, string $userId, array $filters, array $workspace, int $maxRows): array
+ 	{
+ 		$this->access->ensureMembership($workspaceId, $userId);
++		$filters = $this->resolveReceiptFilter($workspaceId, $userId, $filters);
+ 		unset($filters['includeDeleted'], $filters['limit'], $filters['offset']);
+ 		$total = $this->countForWorkspace($workspaceId, $filters, $workspace);
+ 		$qb = $this->db->getQueryBuilder();
+@@ -329,6 +336,16 @@
+ 		if (!empty($filters['payeeId'])) {
+ 			$qb->andWhere($qb->expr()->eq('payee_id', $qb->createNamedParameter((int)$filters['payeeId'], \PDO::PARAM_INT)));
+ 		}
++		$reference = $this->normaliseExternalRef($filters['externalRef'] ?? null);
++		if ($reference !== null) {
++			$qb->andWhere($qb->expr()->eq('t.external_ref', $qb->createNamedParameter($reference)));
++		}
++		if (isset($filters['isPlanned'])) {
++			$qb->andWhere($qb->expr()->eq('t.is_planned', $qb->createNamedParameter((bool)$filters['isPlanned'], \PDO::PARAM_BOOL)));
++		}
++		if (isset($filters['receiptTransactionId'])) {
++			$qb->andWhere($qb->expr()->eq('t.id', $qb->createNamedParameter($filters['receiptTransactionId'], \PDO::PARAM_INT)));
++		}
+ 		if (!empty($filters['q'])) {
+ 			$needle = '%' . $this->db->escapeLikeParameter(trim((string)$filters['q'])) . '%';
+ 			// Payee name matches through the payee join (AC-SEARCH-1 of the
+@@ -340,6 +357,20 @@
+ 			));
+ 		}
+ 		return ['from' => $from, 'to' => $to];
++	}
++
++	/** Apply a single authorized receipt match before selecting rows, totals or exports. */
++	private function resolveReceiptFilter(int $workspaceId, string $userId, array $filters): array
++	{
++		unset($filters['receiptTransactionId']);
++		if (isset($filters['receiptId'])) {
++			if ($this->attachments === null) {
++				throw new \InvalidArgumentException('Receipt filtering is unavailable.');
++			}
++			$receipt = $this->attachments->resolveReceiptForLedger($workspaceId, $userId, (int)$filters['receiptId']);
++			$filters['receiptTransactionId'] = $receipt['transactionId'];
++		}
++		return $filters;
+ 	}
+ 
+ 	/**
+--- a/templates/transactions.php
++++ b/templates/transactions.php
+@@ -179,6 +179,22 @@
+ 								<option value="__none__"><?php p($l->t('No group')); ?></option>
+ 							</select>
+ 						</label>
++						<label class="bc-field">
++							<span class="bc-field__label"><?php p($l->t('External reference')); ?></span>
++							<input type="text" name="externalRef" class="bc-input" maxlength="128" data-bc-filter="externalRef">
++						</label>
++						<label class="bc-field">
++							<span class="bc-field__label"><?php p($l->t('Ledger state')); ?></span>
++							<select name="isPlanned" class="bc-input" data-bc-filter="isPlanned">
++								<option value=""><?php p($l->t('Any')); ?></option>
++								<option value="1"><?php p($l->t('Planned')); ?></option>
++								<option value="0"><?php p($l->t('Booked')); ?></option>
++							</select>
++						</label>
++						<label class="bc-field">
++							<span class="bc-field__label"><?php p($l->t('Receipt ID')); ?></span>
++							<input type="number" name="receiptId" class="bc-input" min="1" step="1" data-bc-filter="receiptId">
++						</label>
+ 						<?php if ($isProject): ?>
+ 							<label class="bc-field">
+ 								<span class="bc-field__label"><?php p($l->t('Booking status')); ?></span>

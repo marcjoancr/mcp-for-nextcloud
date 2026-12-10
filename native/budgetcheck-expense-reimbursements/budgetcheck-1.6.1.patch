@@ -1,0 +1,254 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.12</version>
++	<version>1.6.1.13</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -37,6 +37,7 @@
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
+ 		'bc_project_margin_reviews',
++		'bc_expense_reimb_links',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_statement_chains',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -62,6 +62,7 @@
+ 		'bc_monthly_snapshots',
+ 		'bc_payees',
+ 		'bc_project_margin_reviews',
++		'bc_expense_reimb_links',
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_statement_chains',
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -417,6 +417,13 @@
+ 		$context->registerService(\OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade::class, function ($c) {
+ 			return new \OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade($c->query(ProjectWorkspaceLinkService::class));
+ 		});
++		$context->registerService(\OCA\BudgetCheck\Service\ExpenseReimbursementLinkService::class, function ($c): \OCA\BudgetCheck\Service\ExpenseReimbursementLinkService {
++			return new \OCA\BudgetCheck\Service\ExpenseReimbursementLinkService(
++				$c->query(\OCP\IDBConnection::class), $c->query(AccessControlService::class),
++				$c->query(WorkspaceService::class), $c->query(TransactionService::class),
++				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
++			);
++		});
+ 		$context->registerService(\OCA\BudgetCheck\Service\ProjectMarginReviewService::class, function ($c): \OCA\BudgetCheck\Service\ProjectMarginReviewService {
+ 			return new \OCA\BudgetCheck\Service\ProjectMarginReviewService(
+ 				$c->query(\OCP\IDBConnection::class), $c->query(AccessControlService::class),
+--- /dev/null
++++ b/lib/Migration/Version1041Date20261210190000.php
+@@ -0,0 +1,35 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++final class Version1041Date20261210190000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_expense_reimb_links')) {
++            $table = $schema->createTable('bc_expense_reimb_links');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            foreach (['workspace_id', 'transaction_id', 'claim_id', 'batch_id', 'settlement_row_id', 'amount_minor'] as $name) {
++                $table->addColumn($name, 'bigint', ['notnull' => true]);
++            }
++            $table->addColumn('currency_code', 'string', ['length' => 3, 'notnull' => true]);
++            $table->addColumn('linked_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('linked_at', 'datetime', ['notnull' => true]);
++            $table->setPrimaryKey(['id']);
++            $table->addUniqueIndex(['claim_id'], 'bc_reimb_claim_uq');
++            $table->addUniqueIndex(['transaction_id'], 'bc_reimb_tx_uq');
++        }
++        return $schema;
++    }
++}
+--- /dev/null
++++ b/lib/Service/ExpenseReimbursementLinkService.php
+@@ -0,0 +1,166 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\Exception as DatabaseException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++
++/** Stores links as independent records; the booked expense is evidence for the link. */
++final class ExpenseReimbursementLinkService
++{
++    private const TABLE = 'bc_expense_reimb_links';
++
++    public function __construct(
++        private readonly IDBConnection $db,
++        private readonly AccessControlService $access,
++        private readonly WorkspaceService $workspaces,
++        private readonly TransactionService $transactions,
++        private readonly ITimeFactory $clock,
++    ) {
++    }
++
++    public function supportsExpenseReimbursementLinks(): bool
++    {
++        return $this->db->tableExists(self::TABLE);
++    }
++
++    public function lockWorkspace(int $workspaceId, string $uid): void
++    {
++        if (!$this->db->inTransaction()) {
++            throw new \LogicException('The reimbursement link requires an open transaction.');
++        }
++        $this->requireManager($workspaceId, $uid);
++        WorkspaceRowLock::acquire($this->db, $workspaceId);
++    }
++
++    public function read(int $workspaceId, int $transactionId, string $uid): array
++    {
++        $workspace = $this->workspaces->getForUser($workspaceId, $uid);
++        $record = $this->find('transaction_id', $transactionId, $workspaceId);
++        if ($record === null) {
++            return ['link' => null, 'movementMatches' => null];
++        }
++        $entry = $this->transaction($workspaceId, $transactionId, $workspace['currencyCode']);
++        return ['link' => $record, 'movementMatches' => $entry !== null && $this->matches($entry, $record)];
++    }
++
++    public function preview(int $workspaceId, int $transactionId, array $settlement, string $uid): array
++    {
++        $this->requireManager($workspaceId, $uid);
++        $workspace = $this->workspaces->getForUser($workspaceId, $uid);
++        $entry = $this->transaction($workspaceId, $transactionId, $workspace['currencyCode']);
++        if ($entry === null) {
++            throw new AccessDeniedException();
++        }
++        if (!$this->matches($entry, $settlement)) {
++            throw new \InvalidArgumentException('Choose an existing booked expense with the same reimbursed amount and currency.');
++        }
++        $byClaim = $this->find('claim_id', $settlement['claimId']);
++        $byMovement = $this->find('transaction_id', $transactionId);
++        if ($byClaim !== null || $byMovement !== null) {
++            if ($byClaim === null || $byMovement === null || $byClaim['id'] !== $byMovement['id']
++                || $byClaim['workspaceId'] !== $workspaceId || $byClaim['batchId'] !== $settlement['batchId']
++                || $byClaim['settlementRowId'] !== $settlement['settlementRowId'] || !$this->matches($entry, $byClaim)) {
++                throw self::pairConflict();
++            }
++        }
++        unset($entry['bookedExpense']);
++        return ['movement' => $entry, 'existingLink' => $byClaim];
++    }
++
++    public function link(int $workspaceId, int $transactionId, array $settlement, string $uid): array
++    {
++        $this->lockWorkspace($workspaceId, $uid);
++        $review = $this->preview($workspaceId, $transactionId, $settlement, $uid);
++        if ($review['existingLink'] !== null) {
++            return $review['existingLink'];
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert(self::TABLE)->values([
++            'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++            'transaction_id' => $qb->createNamedParameter($transactionId, IQueryBuilder::PARAM_INT),
++            'claim_id' => $qb->createNamedParameter($settlement['claimId'], IQueryBuilder::PARAM_INT),
++            'batch_id' => $qb->createNamedParameter($settlement['batchId'], IQueryBuilder::PARAM_INT),
++            'settlement_row_id' => $qb->createNamedParameter($settlement['settlementRowId'], IQueryBuilder::PARAM_INT),
++            'amount_minor' => $qb->createNamedParameter($settlement['amountMinor'], IQueryBuilder::PARAM_INT),
++            'currency_code' => $qb->createNamedParameter($settlement['currencyCode']),
++            'linked_by' => $qb->createNamedParameter($uid),
++            'linked_at' => $qb->createNamedParameter($this->clock->getDateTime('now', new \DateTimeZone('UTC'))->format('Y-m-d H:i:s')),
++        ]);
++        try {
++            $qb->executeStatement();
++        } catch (DatabaseException $failure) {
++            if ($failure->getReason() === DatabaseException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
++                throw self::pairConflict();
++            }
++            throw $failure;
++        }
++        return $this->find('transaction_id', $transactionId, $workspaceId)
++            ?? throw new \RuntimeException('The reimbursement link could not be recovered.');
++    }
++
++    private function requireManager(int $workspaceId, string $uid): void
++    {
++        $this->access->forgetPrivacyModeCache($workspaceId);
++        $this->access->ensureMinimumRole($workspaceId, $uid, AccessControlService::ROLE_MANAGER);
++    }
++
++    private function transaction(int $workspaceId, int $id, string $currency): ?array
++    {
++        $row = $this->transactions->loadForWorkspace($id, $workspaceId);
++        if ($row === null || $row['deleted_at'] !== null) {
++            return null;
++        }
++        return [
++            'transactionId' => $id,
++            'version' => (int)$row['version'],
++            'bookingDate' => (string)$row['booking_date'],
++            'amountMinor' => (int)$row['amount_minor'],
++            'currencyCode' => $currency,
++            'bookedExpense' => $row['direction'] === TransactionService::DIRECTION_EXPENSE && !(bool)$row['is_planned'],
++        ];
++    }
++
++    private function matches(array $entry, array $evidence): bool
++    {
++        return $entry['bookedExpense'] && $entry['amountMinor'] > 0
++            && $entry['amountMinor'] === $evidence['amountMinor'] && $entry['currencyCode'] === $evidence['currencyCode'];
++    }
++
++    private function find(string $column, int $id, ?int $workspaceId = null): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::TABLE)
++            ->where($qb->expr()->eq($column, $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)));
++        if ($workspaceId !== null) {
++            $qb->andWhere($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)));
++        }
++        $result = $qb->executeQuery();
++        try {
++            $row = $result->fetchAssociative();
++        } finally {
++            $result->closeCursor();
++        }
++        return $row === false ? null : [
++            'id' => (int)$row['id'], 'workspaceId' => (int)$row['workspace_id'],
++            'transactionId' => (int)$row['transaction_id'], 'claimId' => (int)$row['claim_id'],
++            'batchId' => (int)$row['batch_id'], 'settlementRowId' => (int)$row['settlement_row_id'],
++            'amountMinor' => (int)$row['amount_minor'], 'currencyCode' => (string)$row['currency_code'],
++            'linkedBy' => (string)$row['linked_by'], 'linkedAt' => (string)$row['linked_at'],
++        ];
++    }
++
++    private static function pairConflict(): ConflictException
++    {
++        return new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The reimbursement or movement is already linked.');
++    }
++}

@@ -31,7 +31,7 @@ final class TicketCheckAccess {
                 return false;
             }
             if (!AppEnablement::forUser($this->apps, TicketCheckNativeServices::APP, $user)
-                || $this->apps->getAppVersion(TicketCheckNativeServices::APP) !== TicketCheckNativeServices::VERSION) {
+                || !in_array($this->apps->getAppVersion(TicketCheckNativeServices::APP), TicketCheckNativeServices::QUALIFIED_VERSIONS, true)) {
                 return false;
             }
 

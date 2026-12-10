@@ -23,6 +23,25 @@ final class ProjectCheckRecords {
             'priority' => (string)$project->getPriority(),
             'startDate' => self::date($project->getStartDate()),
             'endDate' => self::date($project->getEndDate()),
+            'customer' => $project->getCustomerId() === null ? null : [
+                'id' => (int)$project->getCustomerId(),
+                'name' => $project->getCustomerName(),
+            ],
+            'description' => $project->getShortDescription(),
+            'detailedDescription' => $project->getDetailedDescription(),
+            'category' => $project->getCategory(),
+            'tags' => $project->getTagsArray(),
+            'costRateMode' => $project->getCostRateMode(),
+            'revision' => $project->getUpdatedAt()?->format(DATE_ATOM),
+        ];
+    }
+
+    public static function commercialPrice(object $project): array {
+        return [
+            'status' => (string)$project->getPriceIntentStatus(),
+            'type' => $project->getPriceIntentType(),
+            'amount' => $project->getPriceIntentAmount(),
+            'currency' => $project->getPriceIntentCurrency(),
         ];
     }
 

@@ -14,7 +14,8 @@ use OCA\Mcp\Modules\Check\BudgetCheck\Integration\BudgetCheckNativeServices;
 
 final class BudgetCheckReader {
     private const WORKSPACE_FIELDS = ['id', 'name', 'type', 'role', 'currencyCode', 'currencyDecimals', 'isActive', 'isClosed'];
-    private const TRANSACTION_FIELDS = ['id', 'categoryId', 'bookingDate', 'direction', 'amount', 'title', 'version', 'isPlanned', 'bookingStatusId'];
+    private const TRANSACTION_SUMMARY_FIELDS = ['id', 'categoryId', 'bookingDate', 'direction', 'amount', 'title', 'version', 'isPlanned', 'bookingStatusId'];
+    private const TRANSACTION_FIELDS = ['id', 'categoryId', 'bookingDate', 'direction', 'amount', 'title', 'notes', 'version', 'isPlanned', 'bookingStatusId', 'payeeId', 'payeeName', 'externalRef', 'isSpecial', 'isBillable', 'billingStatus', 'entryAmountBasis', 'net', 'vatRateBp', 'vat', 'gross', 'taxCalculationLocked', 'isMonthClosed'];
 
     public function __construct(
         private BudgetCheckAccess $access,
@@ -43,7 +44,7 @@ final class BudgetCheckReader {
         $workspaceId = (int)$arguments['workspaceId'];
         try {
             $workspace = $this->native->workspaces()->getForUser($workspaceId, $uid);
-            $categories = $this->native->categories()->listForWorkspace($workspaceId, $uid);
+            $categories = $this->native->categories()->listForWorkspace($workspaceId, $uid, $arguments['includeInactive'] ?? false);
         } catch (\Throwable $failure) {
             if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
                 throw new ToolFailure(ToolFailure::NOT_FOUND);
@@ -55,7 +56,7 @@ final class BudgetCheckReader {
             'categories' => array_map(
                 static fn (array $category): array => self::select($category, [
                     'id', 'workspaceId', 'name', 'type', 'groupKey', 'isSpecial',
-                    'isSavingsTransfer', 'taxHandlingMode', 'isActive',
+                    'isSavingsTransfer', 'taxHandlingMode', 'isActive', 'updatedAt',
                 ]),
                 $categories,
             ),
@@ -103,12 +104,37 @@ final class BudgetCheckReader {
         [$limit, $offset] = self::page($arguments);
         try {
             $workspace = $this->native->workspaces()->getForUser($workspaceId, $uid);
-            $result = $this->native->transactions()->listForWorkspace($workspaceId, $uid, [
+            $filters = [
                 'from' => $from->format('Y-m-d'),
                 'to' => $to->format('Y-m-d'),
                 'limit' => $limit,
                 'offset' => $offset,
-            ], $workspace);
+            ];
+            $transactions = $this->native->transactions();
+            foreach (['externalRef', 'isPlanned', 'receiptId'] as $field) {
+                if (!array_key_exists($field, $arguments)) {
+                    continue;
+                }
+                if (!method_exists($transactions, 'supportsExactLedgerFilters') || !$transactions->supportsExactLedgerFilters()) {
+                    throw new \InvalidArgumentException('This filter requires the BudgetCheck ledger filter companion.');
+                }
+                $filters[$field] = $arguments[$field];
+            }
+            if (isset($filters['externalRef']) && trim($filters['externalRef']) === '') {
+                throw new \InvalidArgumentException('An external reference is required for an exact match.');
+            }
+            foreach ([
+                'categoryId' => 'categoryId',
+                'bookingStatusId' => 'statusId',
+                'payeeId' => 'payeeId',
+                'q' => 'q',
+                'isSpecial' => 'isSpecial',
+            ] as $argument => $nativeFilter) {
+                if (array_key_exists($argument, $arguments)) {
+                    $filters[$nativeFilter] = $argument === 'q' ? trim((string)$arguments[$argument]) : $arguments[$argument];
+                }
+            }
+            $result = $transactions->listForWorkspace($workspaceId, $uid, $filters, $workspace);
         } catch (\Throwable $failure) {
             if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
                 throw new ToolFailure(ToolFailure::NOT_FOUND);
@@ -118,10 +144,39 @@ final class BudgetCheckReader {
         return [
             'workspaceId' => $workspaceId,
             'window' => $result['window'],
-            'transactions' => array_map(static fn (array $row): array => self::select($row, self::TRANSACTION_FIELDS), $result['items']),
+            'transactions' => array_map(static fn (array $row): array => self::select($row, self::TRANSACTION_SUMMARY_FIELDS), $result['items']),
             'total' => $result['total'],
             'offset' => $offset,
         ];
+    }
+
+    public function readTransaction(array $arguments, string $uid): array {
+        $this->access->requireAppAccess($uid);
+        $workspaceId = (int)$arguments['workspaceId'];
+        $transactionId = (int)$arguments['transactionId'];
+        try {
+            $workspace = $this->native->workspaces()->getForUser($workspaceId, $uid);
+            $row = $this->native->transactions()->loadForWorkspace($transactionId, $workspaceId);
+            if ($row === null || ($row['deleted_at'] ?? null) !== null) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            $transaction = $this->native->transactions()->loadHydrated($transactionId, (string)$workspace['currencyCode']);
+            if (($transaction['payeeId'] ?? null) !== null) {
+                $payee = $this->native->payees()->loadForWorkspace((int)$transaction['payeeId'], $workspaceId);
+                $transaction['payeeName'] = $payee['name'] ?? null;
+            }
+            return [
+                'workspaceId' => $workspaceId,
+                'transaction' => self::select($transaction, self::TRANSACTION_FIELDS),
+            ];
+        } catch (ToolFailure $failure) {
+            throw $failure;
+        } catch (\Throwable $failure) {
+            if (is_a($failure, 'OCA\\BudgetCheck\\Exception\\AccessDeniedException')) {
+                throw new ToolFailure(ToolFailure::NOT_FOUND);
+            }
+            throw $failure;
+        }
     }
 
     public function readMonthlySummary(array $arguments, string $uid): array {
@@ -174,7 +229,7 @@ final class BudgetCheckReader {
             'budget' => $forecast['budget'],
             'method' => $forecast['method'],
             'dataSufficient' => $forecast['dataSufficient'],
-        ];
+        ] + array_intersect_key($forecast, array_fill_keys(['asOf', 'results', 'cash'], true));
     }
 
     public function readProjectSummary(array $arguments, string $uid): array {

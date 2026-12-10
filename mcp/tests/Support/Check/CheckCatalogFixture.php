@@ -112,10 +112,50 @@ final class CheckCatalogFixture {
                 new $access($appManager, $users, $services),
                 canAttachFiles: static fn (): bool => true,
                 canUseDebts: static fn (): bool => true,
+                occurrenceHistoryStatus: static fn (): string => 'available',
+                amountRevisionStatus: static fn (): string => 'available',
+                expenseSplitStatus: static fn (): string => 'available',
+                treasuryStatus: static fn (): string => 'available',
+                statementStatus: static fn (): string => 'available',
+                economicDocumentStatus: static fn (): string => 'available',
+                annualPlanStatus: static fn (): string => 'available',
+                projectWorkspaceLinkStatus: static fn (): string => 'available',
+                monthlyCloseStatus: static fn (): string => 'available',
+                economicIntakeStatus: static fn (): string => 'available',
+                statementChainStatus: static fn (): string => 'available',
+                cashCommitmentStatus: static fn (): string => 'available',
+                procurementLinkStatus: static fn (): string => 'available',
+                marginReviewStatus: static fn (): string => 'available',
+                transactionImportStatus: static fn (): string => 'available',
+                reimbursementLinkStatus: static fn (): string => 'available',
+                partnerBalanceStatus: static fn (): string => 'available',
             );
+        }
+        if ($name === 'CustomerCheck') {
+            return new $module($factories, new $access($appManager, $users, $services),
+                proposalsAvailable: static fn (): bool => true, evidenceAvailable: static fn (): bool => true,
+                acceptedProjectLinksAvailable: static fn (): bool => true, dossierLinksAvailable: static fn (): bool => true,
+                dossierContractsAvailable: static fn (): bool => true);
+        }
+        if ($name === 'ProjectCheck') {
+            return new $module($factories, new $access($appManager, $users, $services), billingTransitionAvailable: static fn (): bool => true, missingPriceReportAvailable: static fn (): bool => true);
+        }
+        if ($name === 'ContractCheck') {
+            return new $module($factories, new $access($appManager, $users, $services), supportsCostsAndParties: static fn (): bool => true,
+                renewalStorageReady: static fn (): bool => true, budgetDocumentLinkReady: static fn (): bool => true);
+        }
+        if ($name === 'InventoryCheck') {
+            return new $module($factories, new $access($appManager, $users, $services), cycleCountStatus: static fn (): string => 'available',
+                assetStatus: static fn (): string => 'available', trackedStockStatus: static fn (): string => 'available',
+                assetLoanStatus: static fn (): string => 'available',
+                assetFileStatus: static fn (): string => 'available');
         }
         if ($name === 'WorkTimeCheck') {
             return new $module($factories, new $access($appManager, $users, $services), canCorrect: static fn (): bool => true);
+        }
+        if ($name === 'ExpenseCheck') {
+            return new $module($factories, new $access($appManager, $users, $services),
+                projectTotalsStatus: static fn (): string => 'available');
         }
         if ($name === 'HomeCheck') {
             $session = $stub(IUserSession::class);

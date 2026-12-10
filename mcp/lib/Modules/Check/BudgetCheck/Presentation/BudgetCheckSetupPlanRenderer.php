@@ -68,6 +68,54 @@ final class BudgetCheckSetupPlanRenderer {
         return self::withOperation($lines, $plan);
     }
 
+    public function settings(string $action, array $plan): ?string {
+        if (!isset($plan['target']['name'], $plan['target']['workspaceId'], $plan['after'])) {
+            return null;
+        }
+        $target = $plan['target'];
+        $id = $target['categoryId'] ?? $target['workspaceId'];
+        $lines = [$action . ' ' . PlanText::quoted((string)$target['name']) . ' (ID ' . PlanText::inline((string)$id) . ')'];
+        foreach ($plan['after'] as $setting => $after) {
+            $label = ucfirst(strtolower(preg_replace('/([a-z])([A-Z])/', '$1 $2', $setting) ?? $setting));
+            $before = $plan['before'][$setting] ?? null;
+            $lines[] = PlanText::inline($label) . ' · ' . self::settingValue($before) . ' → ' . self::settingValue($after);
+        }
+        if (isset($plan['effects'])) {
+            $lines[] = PlanText::inline((string)$plan['effects']);
+        }
+        return self::withOperation($lines, $plan);
+    }
+
+    private static function settingValue(mixed $value): string {
+        return match (true) {
+            $value === null => 'Unset',
+            is_bool($value) => $value ? 'Yes' : 'No',
+            is_scalar($value) => PlanText::inline((string)$value),
+            default => '',
+        };
+    }
+
+    public function budgetTargets(array $plan): ?string {
+        if (!isset($plan['target']['name'], $plan['target']['currencyCode'], $plan['target']['currencyDecimals'], $plan['changes'])) {
+            return null;
+        }
+        $target = $plan['target'];
+        $when = $plan['yearMonth'] ?? 'Default targets';
+        $lines = ['Update budget targets for ' . PlanText::quoted((string)$target['name']), PlanText::inline((string)$when)];
+        $money = static fn (int $minor): string => self::amount($target['currencyCode'], (int)$target['currencyDecimals'], $minor);
+        foreach ($plan['changes'] as $change) {
+            $before = $change['beforeMinor'] === null ? 'Unset' : $money((int)$change['beforeMinor']);
+            $after = $change['afterMinor'] === 0 ? 'Remove target' : $money((int)$change['afterMinor']);
+            $lines[] = PlanText::quoted((string)$change['name']) . ' · ' . $before . ' → ' . $after;
+        }
+        if ($plan['changes'] === []) {
+            $lines[] = 'No target amounts need to change.';
+        } elseif (isset($plan['yearMonth'])) {
+            $lines[] = 'BudgetCheck refreshes or retires the planned ledger entries linked to changed targets.';
+        }
+        return self::withOperation($lines, $plan);
+    }
+
     public function member(array $plan): ?string {
         $target = $plan['target'] ?? [];
         $after = $plan['after'] ?? [];
@@ -147,7 +195,7 @@ final class BudgetCheckSetupPlanRenderer {
         ], $plan);
     }
 
-    public function recurringExpense(array $plan): ?string {
+    public function recurringExpense(array $plan, string $kind = 'expense'): ?string {
         $target = $plan['target'] ?? [];
         $after = $plan['after'] ?? [];
         if (!isset($target['workspaceName'], $target['categoryName'], $target['currencyCode'], $target['currencyDecimals'],
@@ -156,7 +204,7 @@ final class BudgetCheckSetupPlanRenderer {
         }
 
         $lines = [
-            'Create recurring expense ' . PlanText::quoted((string)$after['title'])
+            'Create recurring ' . $kind . ' ' . PlanText::quoted((string)$after['title'])
                 . ' in ' . PlanText::quoted((string)$target['workspaceName']),
             'Amount · ' . self::amount($target['currencyCode'], (int)$target['currencyDecimals'], (int)$after['amountMinor']),
             'Category · ' . PlanText::quoted((string)$target['categoryName']),
@@ -167,11 +215,11 @@ final class BudgetCheckSetupPlanRenderer {
         ];
         $lines[] = ($after['postingMode'] === 'book')
             ? 'Posting · due rules will post booked transactions automatically'
-            : 'Posting · due rules will create planned transactions';
+            : 'Posting · explicit generation creates planned transactions';
         return self::withOperation($lines, $plan);
     }
 
-    public function recurringExpenseUpdate(array $plan): ?string {
+    public function recurringExpenseUpdate(array $plan, string $kind = 'expense'): ?string {
         $target = $plan['target'] ?? [];
         $before = $plan['before'] ?? [];
         $after = $plan['after'] ?? [];
@@ -180,7 +228,7 @@ final class BudgetCheckSetupPlanRenderer {
             return null;
         }
         $lines = [
-            'Update recurring expense ' . PlanText::quoted((string)$before['title'])
+            'Update recurring ' . $kind . ' ' . PlanText::quoted((string)$before['title'])
                 . ' in ' . PlanText::quoted((string)$target['workspaceName']),
         ];
         if (array_key_exists('title', $after)) {
@@ -208,6 +256,49 @@ final class BudgetCheckSetupPlanRenderer {
         } else {
             $lines[] = 'Posting · ' . self::postingMode((string)$before['postingMode']) . ' (unchanged)';
         }
+        return self::withOperation($lines, $plan);
+    }
+
+    public function scheduleAmountRevision(array $plan): ?string {
+        $target = $plan['target'] ?? [];
+        if (!isset($target['ruleId'], $target['effectiveDate'], $target['amountMinor'], $target['currencyCodeAtReview'])) {
+            return null;
+        }
+        $lines = [
+            'Schedule ' . (int)$target['amountMinor'] . ' ' . PlanText::inline($target['currencyCodeAtReview'])
+                . ' minor units for recurring rule ' . (int)$target['ruleId'] . ' from ' . PlanText::inline($target['effectiveDate']) . '.',
+            'Previously generated transactions retain their amounts.',
+        ];
+        foreach ($target['occurrences'] as $occurrence) {
+            if ($occurrence['affected']) {
+                $lines[] = PlanText::inline($occurrence['date']) . ' · ' . (int)$occurrence['beforeAmountMinor']
+                    . ' → ' . (int)$occurrence['afterAmountMinor'] . ' minor units';
+            }
+        }
+        return implode("\n\n", $lines);
+    }
+
+    public function materializeOccurrences(array $plan): ?string {
+        $target = $plan['target'] ?? [];
+        if (!isset($target['ruleTitle'], $target['workspaceName'], $target['through'], $target['occurrences'],
+            $target['postingMode'], $target['currencyCode'], $target['currencyDecimals'])) {
+            return null;
+        }
+        $lines = [
+            'Generate recurring occurrences for ' . PlanText::quoted((string)$target['ruleTitle'])
+                . ' in ' . PlanText::quoted((string)$target['workspaceName']),
+            'Through ' . PlanText::inline((string)$target['through']),
+            'Ledger state · ' . self::postingMode((string)$target['postingMode']),
+        ];
+        foreach ($target['occurrences'] as $occurrence) {
+            $lines[] = PlanText::inline((string)$occurrence['date']) . ' · '
+                . self::amount((string)$target['currencyCode'], (int)$target['currencyDecimals'], (int)$occurrence['amount']['minor'])
+                . ' · ' . PlanText::inline((string)$occurrence['status']);
+        }
+        if ($target['occurrences'] === []) {
+            $lines[] = 'No occurrences in this period.';
+        }
+        $lines[] = 'The ledger entry alone provides no evidence of payment or collection.';
         return self::withOperation($lines, $plan);
     }
 

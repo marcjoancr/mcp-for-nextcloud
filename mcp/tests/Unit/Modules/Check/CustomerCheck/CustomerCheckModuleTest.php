@@ -39,7 +39,7 @@ final class CustomerCheckModuleTest extends TestCase {
 
     use \OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
 
-    public function testTheModuleRendersAllNineWritePlans(): void {
+    public function testTheModuleRendersEveryWritePlan(): void {
         [$module] = $this->fixture();
         $workspace = ['workspaceId' => 7];
         $company = $workspace + ['companyId' => 10];
@@ -59,6 +59,19 @@ final class CustomerCheckModuleTest extends TestCase {
             $tool = 'customercheck_' . $action;
             $plans[$tool] = $module->preview($tool, $args, 'alice');
         }
+        $target = ['workspace' => ['id' => 7, 'name' => 'CRM'], 'company' => ['id' => 10, 'name' => 'Example']];
+        $plans += [
+            'customercheck_unlink_projectcheck_customer' => $target + [
+                'before' => ['expectedPcCustomerId' => 31], 'after' => ['pcCustomerId' => null, 'expectedPcCustomerId' => 31],
+            ],
+            'customercheck_create_agreement' => $target + ['after' => ['productCode' => 'custom', 'label' => 'Support', 'limits' => ['hoursQuota' => 4]]],
+            'customercheck_update_agreement' => $target + ['before' => ['label' => 'Support'], 'after' => ['label' => 'Support 2027']],
+            'customercheck_set_company_archived' => $target + ['before' => ['archived' => false], 'after' => ['archived' => true]],
+            'customercheck_append_commercial_terms' => $target + [
+                'before' => ['priceStatus' => 'pending'],
+                'after' => ['priceStatus' => 'agreed', 'amountCents' => 35000, 'currencyCode' => 'EUR', 'billingCadence' => 'monthly'],
+            ],
+        ];
         $this->assertEveryWriteToolHasAReadablePlan($module, $plans);
     }
 
@@ -69,7 +82,8 @@ final class CustomerCheckModuleTest extends TestCase {
         foreach ($module->definitions() as $definition) {
             $published[$definition['name']] = ToolPublication::present($definition);
         }
-        self::assertCount(16, $published);
+        self::assertCount(25, $published);
+        self::assertTrue($published['customercheck_read_commercial_dossier']['annotations']['readOnlyHint']);
         self::assertTrue($published['customercheck_search_companies']['annotations']['readOnlyHint']);
         self::assertFalse($published['customercheck_create_company']['annotations']['readOnlyHint']);
         self::assertArrayHasKey('confirm', $published['customercheck_create_company']['inputSchema']['properties']);

@@ -1,0 +1,130 @@
+<?php
+/* SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later */
+declare(strict_types=1);
+
+use OCA\Mcp\Access\Policy\Transactions\PolicyTransaction;
+use OCA\Mcp\Db\ToolGrantsMapper;
+use OCA\Mcp\Tests\Integration\Support\McpClient;
+use OCP\Server;
+
+function denySpecialistRead(string $uid, string $tool): void {
+    $grants = Server::get(ToolGrantsMapper::class);
+    Server::get(PolicyTransaction::class)->runInternal([$uid], static fn () => null, static function () use ($uid, $tool, $grants): bool {
+        $grants->set('user', $uid, $tool, 'deny');
+        return true;
+    });
+}
+
+function verifyMaintenanceStockCross(McpClient $client, string $uid): void {
+    $customer = Server::get(\OCA\MaintenanceCheck\Service\CustomerService::class)->create($uid, [
+        'name' => 'Synthetic maintenance customer',
+    ]);
+    $order = writeTool($client, 'maintenancecheck_create_work_order_draft', [
+        'customerId' => $customer['id'], 'title' => 'Rehearsal stock issue order',
+    ], true)['workOrder'];
+    $location = writeTool($client, 'inventorycheck_create_location', [
+        'code' => 'MCP-MAINT-STOCK', 'name' => 'Synthetic maintenance shelf', 'kind' => 'warehouse',
+    ])['id'];
+    $item = writeTool($client, 'inventorycheck_create_item', [
+        'sku' => 'MCP-MAINT-ITEM', 'name' => 'Synthetic spare part', 'uom' => 'each',
+    ])['id'];
+    $movementScope = ['itemId' => $item, 'locationId' => $location];
+    writeTool($client, 'inventorycheck_post_stock_movement', $movementScope + [
+        'direction' => 'receive', 'quantity' => 4,
+    ]);
+    $issue = writeTool($client, 'inventorycheck_issue_to_maintenance', $movementScope + [
+        'destinationId' => $order['id'], 'quantity' => 2,
+    ], true);
+    $historyTool = 'inventorycheck_list_movement_history';
+    $filtered = ['maintenanceId' => $order['id']] + $movementScope;
+    $history = readTool($client, $historyTool, $filtered);
+    check($issue['destinationId'] === $order['id'] && $history['total'] === 1
+        && array_column($history['items'], 'id') === [$issue['movementId']]
+        && (float)$history['items'][0]['qtyDelta'] === -2.0,
+        'The work order did not recover its exact native stock movement and quantity.');
+    $broad = readTool($client, $historyTool, $movementScope);
+    check($broad['total'] === 2 && !isset($broad['items'][0]['refId']),
+        'Broad stock history disclosed an unrequested external order reference.');
+    denySpecialistRead($uid, 'maintenancecheck_read_work_order');
+    check(!$client->tool($historyTool, $filtered)->ok(), 'The destination read grant did not protect stock readback.');
+    echo "MaintenanceCheck to InventoryCheck restored the exact stock issue and denied readback after grant loss.\n";
+}
+
+function verifyDefectTicketCross(McpClient $client, string $uid): void {
+    $forms = Server::get(\OCA\DefectCheck\Service\FormService::class);
+    $slug = 'mcp-incident-rehearsal';
+    $form = $forms->createFromPreset(['slug' => $slug, 'title' => ['en' => 'Synthetic incident']], [[
+        'key' => 'incident', 'type' => 'text', 'label' => ['en' => 'Description'], 'required' => true,
+    ]]);
+    $forms->publish($form);
+    $published = readTool($client, 'defectcheck_read_published_form', ['slug' => $slug])['form'];
+    $submit = 'defectcheck_submit_report';
+    $arguments = [
+        'slug' => $slug, 'schemaVersion' => $published['schemaVersion'],
+        'answers' => [['key' => 'incident', 'value' => 'Synthetic broken part']],
+    ];
+    $plan = readTool($client, $submit, $arguments);
+    check(($plan['requiresConfirmation'] ?? false) === true, 'An incident could be submitted without approval.');
+    $confirmed = $arguments + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+    $result = readTool($client, $submit, $confirmed);
+    $report = $result['report'];
+    $retry = readTool($client, $submit, $confirmed);
+    check($result['operation']['state'] === 'succeeded' && $retry['operation']['replayed'] === true
+        && $retry['report'] === $report, 'The same confirmation did not recover the original native incident.');
+    $scope = ['reportId' => $report['id']];
+    $tool = 'defectcheck_read_linked_ticket';
+    $link = readTool($client, $tool, $scope);
+    $related = Server::get(\OCA\DefectCheck\Db\ReportMapper::class)->findByIdOrNull($report['id']);
+    check($report['ticketCreated'] && $link['reportId'] === $report['id']
+        && $link['referenceCode'] === $report['referenceCode'] && $link['ticket']['id'] === (int)$related->getTicketId()
+        && $link['ticket']['number'] !== '', 'The report did not recover the exact TicketCheck record.');
+    $policy = Server::get(\OCA\Mcp\Access\Grants\GrantPolicy::class);
+    $policy->setGrant($uid, 'ticketcheck', 'read', false);
+    check(!$client->tool($tool, $scope)->ok(), 'Ticket status escaped after supplemental grant removal.');
+    echo "DefectCheck submitted one report, recovered its TicketCheck identity on replay and enforced both apps' read permissions.\n";
+}
+
+function verifyExpenseProjectCross(McpClient $client, string $uid): void {
+    $projectId = writeTool($client, 'projectcheck_create_internal_project', ['name' => 'Synthetic expense project'])['project']['id'];
+    $lifecycle = Server::get(\OCA\ExpenseCheck\Service\ClaimLifecycleService::class);
+    $mapper = Server::get(\OCA\ExpenseCheck\Db\ClaimMapper::class);
+    $day = new DateTime('2026-03-10 12:00:00', new DateTimeZone('UTC'));
+    // Native mapped fixtures isolate the aggregate from any live approval chain or notification configuration.
+    foreach ([['EUR', 'approved', 6100], ['EUR', 'settled', 900], ['EUR', 'submitted', 10000], ['USD', 'approved', 3800]] as $i => [$currency, $state, $amount]) {
+        $claim = $lifecycle->createDraft('fixture-party', 'Synthetic private claim '.$i, $currency);
+        $claim->setStatus($state);
+        $claim->setPcProjectId($projectId);
+        $claim->setTotalMinor($amount);
+        $claim->setSubmittedAt($day);
+        $mapper->update($claim);
+    }
+    $split = $lifecycle->createDraft('fixture-party', 'Synthetic split claim', 'EUR');
+    $settings = Server::get(\OCA\ExpenseCheck\Service\CategoryService::class);
+    $category = $settings->saveCategory(null, ['code' => 'MCP-RECEIPT', 'name' => 'Synthetic receipt category', 'active' => true], $uid);
+    $center = $settings->saveCostCenter(null, ['code' => 'MCP-CENTER', 'name' => 'Synthetic cost center', 'active' => true], $uid);
+    $costCenter = ['cost_center_id' => $center->getId()];
+    Server::get(\OCA\ExpenseCheck\Service\ClaimLineService::class)->addLine($split, [
+        'line_type' => 'receipt', 'occurred_on' => $day->format('Y-m-d'), 'category_id' => $category->getId(),
+        'amount' => '100.00', 'merchant' => 'Synthetic merchant',
+    ], [
+        $costCenter + ['amount_minor' => 4000, 'pc_project_id' => $projectId],
+        $costCenter + ['amount_minor' => 6000, 'pc_project_id' => null],
+    ], 'fixture-party');
+    $split->setStatus('approved');
+    $split->setPcProjectId($projectId);
+    $split->setSubmittedAt($day);
+    $mapper->update($split);
+    $tool = 'expensecheck_read_project_expense_totals';
+    $args = ['projectId' => $projectId, 'from' => '2026-03-10', 'to' => '2026-03-10'];
+    $items = readTool($client, $tool, $args)['items'];
+    $totals = array_column($items, 'approvedTotalMinor', 'currency');
+    check(count($items) === 2 && $totals['EUR'] === 11000 && $totals['USD'] === 3800
+        && array_keys($items[0]) === ['projectId', 'period', 'approvedTotalMinor', 'currency']
+        && readTool($client, $tool, ['from' => '2026-03-11', 'to' => '2026-03-11'] + $args)['items'] === [],
+        'The specialist aggregate lost the tagging precedence, historic direct links, date bounds or currency isolation.');
+    check(!$client->tool($tool, ['projectId' => 999999999] + $args)->ok(), 'A nonexistent project returned expense totals.');
+    Server::get(\OCA\Mcp\Access\Grants\GrantPolicy::class)->setGrant($uid, 'projectcheck', 'read', false);
+    check(!$client->tool($tool, $args)->ok(), 'The project grant did not protect the expense aggregate.');
+    echo "ExpenseCheck returned exact approved and settled native allocations plus unmapped legacy claim totals by project and currency, gated by current ProjectCheck access.\n";
+}

@@ -133,7 +133,48 @@ final class ToolRegistryTest extends TestCase {
         self::assertNotContains('files_edit', array_column($registry->list('alice'), 'name'));
     }
 
-    private function registry(?\OCA\Mcp\OAuth\ConnectionContext $connection = null): ToolRegistry {
+    public function testCheckStatusExplainsTheEffectiveGateForTheCallingConnection(): void {
+        $connection = new \OCA\Mcp\OAuth\ConnectionContext();
+        $connection->set(10);
+        $connection->setSelection([]);
+        $module = \OCA\Mcp\Tests\Support\Check\CheckCatalogFixture::build(
+            \OCA\Mcp\Modules\Check\ProjectCheck\ProjectCheckModule::class,
+            $this->createStub(...),
+        );
+        $budget = \OCA\Mcp\Tests\Support\Check\CheckCatalogFixture::build(
+            \OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckModule::class,
+            $this->createStub(...),
+        );
+        $registry = $this->registry($connection, [$module, $budget]);
+        $tool = 'projectcheck_read_project';
+        $status = static fn (): array => $registry->checkCapabilities('alice')['projectcheck'][$tool];
+
+        self::assertSame('primary_grant_required', $status()['state']);
+        self::assertArrayNotHasKey('appVersion', $status());
+        InMemoryConfig::storeToolPolicy($this->config, 'user', 'alice', $tool, 'allow');
+        $this->missingApps = ['projectcheck'];
+        self::assertSame('app_absent', $status()['state']);
+        $this->missingApps = [];
+        self::assertSame('app_disabled_for_user', $status()['state']);
+
+        $this->enabledApps[] = 'projectcheck';
+        $this->appVersions['projectcheck'] = '2.0.0';
+        self::assertSame('version_not_qualified', $status()['state']);
+        $this->appVersions['projectcheck'] = '2.0.108';
+        self::assertSame('connection_selection_required', $status()['state']);
+
+        $connection->setSelection([$tool]);
+        self::assertSame('available', $status()['state']);
+        self::assertSame('checked_on_call', $status()['resourceAccess']);
+        self::assertContains($tool, array_column($registry->list('alice'), 'name'));
+        InMemoryConfig::storeToolPolicy($this->config, 'user', 'alice', 'budgetcheck_read_project_operations', 'allow');
+        $this->policy->setGrant('alice', 'projectcheck', 'read', false);
+        $combined = $registry->checkCapabilities('alice')['budgetcheck']['budgetcheck_read_project_operations'];
+        self::assertSame('supplementary_grant_required', $combined['state']);
+        self::assertSame('projectcheck', $combined['module']);
+    }
+
+    private function registry(?\OCA\Mcp\OAuth\ConnectionContext $connection = null, array $checkModules = []): ToolRegistry {
         $test = $this;
         $module = new class($test) implements ToolModule {
             public function __construct(private ToolRegistryTest $test) {}
@@ -179,7 +220,11 @@ final class ToolRegistryTest extends TestCase {
                 $app === '' || !isset($this->guestApps[$uid]) || in_array($app, $this->guestApps[$uid], true));
         }
         $availability = new \OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability($this->policy, $apps, $users, $guests, $connection);
-        return new ToolRegistry([$module], $availability, new \OCA\Mcp\Mcp\Tools\Execution\ToolExecutor($availability, $this->logger));
+        $report = new \OCA\Mcp\Modules\Check\Discovery\CheckCapabilityReport($availability);
+        return new ToolRegistry(
+            [$module, ...$checkModules], $availability,
+            new \OCA\Mcp\Mcp\Tools\Execution\ToolExecutor($availability, $this->logger), $report->describe(...),
+        );
     }
 
     public function testUnknownRequiredCrossGrantHidesOnlyThatEntryAndKeepsMetadataPrivate(): void {
@@ -225,13 +270,13 @@ final class ToolRegistryTest extends TestCase {
         foreach (\OCA\Mcp\AppInfo\Application::MODULES as $class) {
             // Definitions are independent of constructor collaborators. Use the real catalog, replacing
             // only schemas so this test focuses on the registry envelope rather than resource validation.
-            $definitions = match ($class) {
-                \OCA\Mcp\Modules\People\PeopleModule::class =>
+            $definitions = match (true) {
+                $class === \OCA\Mcp\Modules\People\PeopleModule::class =>
                     array_values(\OCA\Mcp\Modules\People\PeopleToolCatalog::definitions(circlesAvailable: true)),
-                \OCA\Mcp\Modules\Calendar\CalendarModule::class =>
+                $class === \OCA\Mcp\Modules\Calendar\CalendarModule::class =>
                     array_values(\OCA\Mcp\Modules\Calendar\CalendarToolCatalog::definitions()),
-                \OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckModule::class =>
-                    array_values(\OCA\Mcp\Modules\Check\BudgetCheck\BudgetCheckToolCatalog::definitions()),
+                in_array($class, \OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES, true) =>
+                    \OCA\Mcp\Tests\Support\Check\CheckCatalogFixture::build($class, $this->createStub(...))->definitions(),
                 default => (new \ReflectionClass($class))->newInstanceWithoutConstructor()->definitions(),
             };
             $module = new class($definitions) implements ToolModule {

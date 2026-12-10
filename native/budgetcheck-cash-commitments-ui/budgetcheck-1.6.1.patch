@@ -1,0 +1,591 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -95,6 +95,15 @@
+ 		['name' => 'treasury_api#previewEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
+ 		['name' => 'treasury_api#confirmEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/confirm', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
+ 		['name' => 'treasury_api#readEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/{eventId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'eventId' => '\\d+']],
++		// Confirmed future cash expectations are separate from posted cash events.
++		['name' => 'future_cash_commitment#list', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'future_cash_commitment#read', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments/{commitmentId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'commitmentId' => '\\d+']],
++		['name' => 'future_cash_commitment#previewCreate', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'future_cash_commitment#create', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'future_cash_commitment#previewResolution', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments/{commitmentId}/resolve/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'commitmentId' => '\\d+']],
++		['name' => 'future_cash_commitment#resolve', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments/{commitmentId}/resolve', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'commitmentId' => '\\d+']],
++		['name' => 'future_cash_commitment#previewCancellation', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments/{commitmentId}/cancel/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'commitmentId' => '\\d+']],
++		['name' => 'future_cash_commitment#cancel', 'url' => '/api/workspaces/{workspaceId}/treasury/commitments/{commitmentId}/cancel', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'commitmentId' => '\\d+']],
+ 
+ 		// Manager-reviewed bank statement imports and native cash-event matches.
+ 		['name' => 'statement_api#listImports', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts/{accountId}/statements', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'accountId' => '\\d+']],
+--- /dev/null
++++ b/lib/Controller/FutureCashCommitmentController.php
+@@ -0,0 +1,158 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\FutureCashCommitmentService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++/** Workspace-scoped cash expectation APIs; never writes Treasury events. */
++final class FutureCashCommitmentController extends Controller
++{
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private FutureCashCommitmentService $commitments,
++		private AccessControlService $access,
++		private IL10N $l10n,
++	) {
++		parent::__construct($appName, $request);
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function list(int $workspaceId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->listForWorkspace(
++			$workspaceId, $uid, $this->integer('afterId', 0), $this->integer('limit', 50),
++		));
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function read(int $workspaceId, int $commitmentId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->readForWorkspace($workspaceId, $commitmentId, $uid));
++	}
++
++	#[NoAdminRequired]
++	public function previewCreate(int $workspaceId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->previewForWorkspace($workspaceId, $uid, $this->createInput()));
++	}
++
++	#[NoAdminRequired]
++	public function create(int $workspaceId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->confirmForWorkspace(
++			$workspaceId, $uid, $this->createInput(), $this->text('previewHash'),
++		), 201);
++	}
++
++	#[NoAdminRequired]
++	public function previewResolution(int $workspaceId, int $commitmentId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->previewResolutionForWorkspace(
++			$workspaceId, $commitmentId, $uid, $this->integer('eventId', 0), $this->integer('expectedVersion', 0),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function resolve(int $workspaceId, int $commitmentId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->resolveForWorkspace(
++			$workspaceId, $commitmentId, $uid, $this->integer('eventId', 0),
++			$this->integer('expectedVersion', 0), $this->text('previewHash'),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function previewCancellation(int $workspaceId, int $commitmentId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->previewCancellationForWorkspace(
++			$workspaceId, $commitmentId, $uid, $this->integer('expectedVersion', 0), $this->text('reason'),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function cancel(int $workspaceId, int $commitmentId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->commitments->cancelForWorkspace(
++			$workspaceId, $commitmentId, $uid, $this->integer('expectedVersion', 0),
++			$this->text('reason'), $this->text('previewHash'),
++		));
++	}
++
++	private function createInput(): array
++	{
++		$expectedDate = $this->request->getParam('expectedDate');
++		if ($expectedDate !== null && !is_string($expectedDate)) {
++			throw new \InvalidArgumentException('expectedDate must be a civil date or null.');
++		}
++		return [
++			'commitmentIdentity' => $this->text('commitmentIdentity'),
++			'accountId' => $this->integer('accountId', 0),
++			'direction' => $this->text('direction'),
++			'amountMinor' => $this->integer('amountMinor', 0),
++			'expectedDate' => $expectedDate === '' ? null : $expectedDate,
++			'concept' => $this->optionalText('concept'),
++		];
++	}
++
++	private function respond(callable $action, int $status = 200): JSONResponse
++	{
++		try {
++			return new JSONResponse($action($this->access->currentUserId()), $status);
++		} catch (NotAuthenticatedException) {
++			return $this->error('not_authenticated', $this->l10n->t('Log in to continue.'), 401);
++		} catch (AccessDeniedException) {
++			return $this->error('access_denied', $this->l10n->t('This cash commitment is not available to you.'), 403);
++		} catch (ConflictException $error) {
++			return $this->error($error->getErrorCode(), $this->l10n->t($error->getMessage()), 409);
++		} catch (\InvalidArgumentException $error) {
++			return $this->error('invalid_input', $this->l10n->t($error->getMessage()), 400);
++		}
++	}
++
++	private function integer(string $key, int $default): int
++	{
++		$value = $this->request->getParam($key, $default);
++		$parsed = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++		if ($parsed === false || $parsed < 0) { throw new \InvalidArgumentException($key . ' must be a non-negative integer.'); }
++		return $parsed;
++	}
++
++	private function text(string $key): string
++	{
++		$value = $this->request->getParam($key);
++		if (!is_string($value) || trim($value) === '') { throw new \InvalidArgumentException($key . ' is required.'); }
++		return trim($value);
++	}
++
++	private function optionalText(string $key): ?string
++	{
++		$value = $this->request->getParam($key);
++		if ($value === null || $value === '') { return null; }
++		if (!is_string($value)) { throw new \InvalidArgumentException($key . ' must be text or null.'); }
++		return trim($value);
++	}
++
++	private function error(string $code, string $message, int $status): JSONResponse
++	{
++		return new JSONResponse(['error' => $code, 'message' => $message], $status);
++	}
++}
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -113,6 +113,7 @@
+ 		if ($workspace !== null) {
+ 			$workspaceId = (int)$workspace['id'];
+ 			$ctx['treasuryApi'] = $this->urlGenerator->linkToRoute('budgetcheck.treasury_api.listAccounts', ['workspaceId' => $workspaceId]);
++			$ctx['futureCommitmentApi'] = $this->urlGenerator->linkToRoute('budgetcheck.future_cash_commitment.list', ['workspaceId' => $workspaceId]);
+ 			if ($workspace['role'] === AccessControlService::ROLE_MANAGER && $workspace['isActive'] && !$workspace['isClosed']) {
+ 				$ctx['treasuryCurrencies'] = $this->currencies->options();
+ 				$ctx['debtMembers'] = $this->internalDebts->selectableMembers($workspaceId, $this->access->currentUserId());
+@@ -567,6 +568,7 @@
+ 				&& in_array(\OCP\Server::get(\OCP\App\IAppManager::class)->getAppVersion('projectcheck'), ['2.0.108.2', '2.0.108.3'], true),
+ 			'debtMembers' => $ctx['debtMembers'] ?? [],
+ 			'treasuryApi' => $ctx['treasuryApi'] ?? '',
++			'futureCommitmentApi' => $ctx['futureCommitmentApi'] ?? '',
+ 			'treasuryCurrencies' => $ctx['treasuryCurrencies'] ?? [],
+ 			'canShowDebtBalance' => $ctx['canShowDebtBalance'] ?? false,
+ 			'debtId' => $ctx['debtId'] ?? 0,
+@@ -728,6 +730,7 @@
+ 		Util::addScript(Application::APP_ID, $pageScript);
+ 		if ($pageScript === 'treasury') {
+ 			Util::addScript(Application::APP_ID, 'treasury-statements');
++			Util::addScript(Application::APP_ID, 'treasury-outlook');
+ 		}
+ 	}
+ 
+--- a/templates/treasury.php
++++ b/templates/treasury.php
+@@ -92,6 +92,42 @@
+ 		</form>
+ 	</section>
+ 	<?php endif; ?>
++	<section class="bc-card bc-section" data-future-cash-outlook
++		data-commitment-api="<?php p($_['futureCommitmentApi'] ?? ''); ?>"
++		data-account-api="<?php p($_['treasuryApi']); ?>"
++		data-currency="<?php p($workspace['currencyCode']); ?>"
++		data-can-manage="<?php p($canManage ? '1' : '0'); ?>">
++		<h2><?php p($l->t('Future cash outlook')); ?></h2>
++		<p><?php p($l->t('Confirmed expectations are separate from recorded cash events. An unknown date or incomplete account or schedule coverage makes the projection unknown. Unrecorded future cash is always unknown.')); ?></p>
++		<p data-commitment-summary class="bc-callout bc-callout--info" role="status"><?php p($l->t('Loading cash outlook…')); ?></p>
++		<div class="bc-table-scroll" tabindex="0" role="region" aria-label="<?php p($l->t('Future cash commitments')); ?>">
++			<table class="bc-table"><thead><tr>
++				<th scope="col"><?php p($l->t('Expected date')); ?></th>
++				<th scope="col"><?php p($l->t('Direction')); ?></th>
++				<th scope="col"><?php p($l->t('Concept')); ?></th>
++				<th scope="col"><?php p($l->t('Cash account')); ?></th>
++				<th scope="col" class="bc-table__col--num"><?php p($l->t('Amount')); ?></th>
++				<th scope="col"><?php p($l->t('Status')); ?></th>
++			</tr></thead><tbody data-commitment-rows></tbody></table>
++		</div>
++		<button class="button" type="button" data-commitment-more hidden><?php p($l->t('Load more commitments')); ?></button>
++		<button class="button" type="button" data-commitment-retry hidden><?php p($l->t('Retry')); ?></button>
++		<?php if ($canManage): ?>
++		<form class="bc-form-grid" data-commitment-create>
++			<h3><?php p($l->t('Add future cash expectation')); ?></h3>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Cash account')); ?></span><select class="bc-input" name="accountId" required><option value=""><?php p($l->t('Select a common cash account')); ?></option></select></label>
++			<button class="button" type="button" data-commitment-accounts-more hidden><?php p($l->t('Load more cash accounts')); ?></button>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Direction')); ?></span><select class="bc-input" name="direction"><option value="inflow"><?php p($l->t('Expected inflow')); ?></option><option value="outflow"><?php p($l->t('Expected outflow')); ?></option></select></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Amount')); ?></span><input class="bc-input" name="amount" type="number" step="any" min="0" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Expected date')); ?></span><input class="bc-input" name="expectedDate" type="date"><span class="bc-field__hint"><?php p($l->t('Leave empty when the date is unknown.')); ?></span></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Concept')); ?></span><input class="bc-input" name="concept" maxlength="500"></label>
++			<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Review expectation')); ?></button></div>
++			<p data-commitment-form-status class="bc-callout bc-callout--info" role="status" hidden></p>
++			<div data-commitment-review class="bc-callout bc-callout--info" hidden></div>
++			<button class="button primary" type="button" data-commitment-confirm hidden><?php p($l->t('Confirm expectation')); ?></button>
++		</form>
++		<?php endif; ?>
++	</section>
+ 	<?php include __DIR__ . '/treasury-statements.php'; ?>
+ </div>
+ <?php else: ?>
+--- /dev/null
++++ b/js/treasury-outlook.js
+@@ -0,0 +1,248 @@
++(function () {
++	'use strict';
++
++	const root = document.querySelector('[data-future-cash-outlook]');
++	if (!root) return;
++	const t = (message) => typeof window.t === 'function' ? window.t('budgetcheck', message) : message;
++	const locale = document.documentElement.lang || undefined;
++	const summary = root.querySelector('[data-commitment-summary]');
++	const rows = root.querySelector('[data-commitment-rows]');
++	const more = root.querySelector('[data-commitment-more]');
++	const retry = root.querySelector('[data-commitment-retry]');
++	const accountsMore = root.querySelector('[data-commitment-accounts-more]');
++	const canManage = root.dataset.canManage === '1';
++	const commitmentApi = root.dataset.commitmentApi;
++	const accountApi = root.dataset.accountApi;
++	const form = root.querySelector('[data-commitment-create]');
++	const formStatus = root.querySelector('[data-commitment-form-status]');
++	const review = root.querySelector('[data-commitment-review]');
++	const confirm = root.querySelector('[data-commitment-confirm]');
++	const accountSelect = form?.elements.accountId;
++	let cursor = 0;
++	let nextAfterId = null;
++	let plan = null;
++	let reviewedBody = null;
++	let formReviewRevision = 0;
++	let accounts = new Map();
++	let accountCursor = 0;
++	let generation = 0;
++
++	async function call(base, suffix = '', data, afterId = null) {
++		const url = new URL(base.replace(/\/$/, '') + suffix, location.href);
++		if (afterId !== null) url.searchParams.set('afterId', String(afterId));
++		const init = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
++		if (data !== undefined) {
++			init.method = 'POST';
++			init.headers['Content-Type'] = 'application/json';
++			init.headers.requesttoken = window.OC?.requestToken || '';
++			init.body = JSON.stringify(data);
++		}
++		const response = await fetch(url, init);
++		const body = await response.json().catch(() => null);
++		if (!response.ok || !body) throw new Error(body?.message || `${t('The cash outlook request failed.')} (${response.status})`);
++		return body;
++	}
++
++	function status(message, error = false) {
++		summary.hidden = !message;
++		summary.textContent = message;
++		summary.classList.toggle('bc-callout--error', error);
++		summary.classList.toggle('bc-callout--info', !error);
++	}
++
++	function money(minor, code, decimals) {
++		return new Intl.NumberFormat(locale, { style: 'currency', currency: code,
++			minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(minor / 10 ** decimals);
++	}
++
++	function amountMinor(text, decimals) {
++		const match = /^([0-9]+)(?:\.([0-9]+))?$/.exec(String(text));
++		if (!match) throw new Error(t('Enter a positive amount.'));
++		const fraction = match[2] || '';
++		if (fraction.length > decimals) throw new Error(t('Amount has too many decimal places.'));
++		const value = BigInt(match[1]) * (10n ** BigInt(decimals)) + BigInt(fraction.padEnd(decimals, '0') || '0');
++		if (value < 1n || value > 9999999999999n) throw new Error(t('Amount is outside the supported range.'));
++		return Number(value);
++	}
++
++	function date(value) { return value || t('Unknown date'); }
++
++	function summaryText(data) {
++		const lines = [];
++		if (data.recordedCashKnown && Array.isArray(data.recordedCashByCurrency)) {
++			lines.push(t('Recorded cash') + ': ' + (data.recordedCashByCurrency.length
++				? data.recordedCashByCurrency.map((b) => money(b.recordedBalanceMinor, b.currencyCode, b.currencyDecimals)).join(' · ')
++				: t('No common cash accounts')));
++		} else {
++			lines.push(t('Recorded cash is unknown because common-account coverage is incomplete.'));
++		}
++		if (data.projectionComplete && Array.isArray(data.projectionByCurrency)) {
++			lines.push(t('Projected balance') + ': ' + (data.projectionByCurrency.length
++				? data.projectionByCurrency.map((b) => `${money(b.projectedBalanceMinor, b.currencyCode, b.currencyDecimals)} (${t('through')} ${date(b.throughDate)})`).join(' · ')
++				: t('No projectable cash currencies')));
++		} else {
++			const reasons = [];
++			if (!data.schedulePageComplete) reasons.push(t('the full schedule is not in this page'));
++			if (!data.accountCoverageComplete) reasons.push(t('cash account coverage is incomplete'));
++			if (data.nonFutureOpenCountOnPage > 0) reasons.push(t('some open commitments are overdue, due today, unknown-date, or may match a recorded event'));
++			lines.push(t('Projection unknown or incomplete') + (reasons.length ? ': ' + reasons.join('; ') : '.'));
++		}
++		lines.push(t('Unknown dates on this page') + ': ' + data.unknownDateCountOnPage + ' · ' + t('Unrecorded future cash remains unknown.'));
++		if (data.hasMore) lines.push(t('More commitments are available; totals are incomplete until all schedule coverage is known.'));
++		return lines.join(' ');
++	}
++
++	function rowItem(item) {
++		const row = document.createElement('tr');
++		const dueLabels = { unknown_date: 'Unknown date', overdue: 'Overdue', due_today: 'Due today', future: 'Future', possible_actual_match: 'Possible match to recorded cash event' };
++		const amount = (item.direction === 'outflow' ? '−' : '+') + money(item.amountMinor, item.currencyCode, item.currencyDecimals);
++		for (const value of [date(item.expectedDate), t(item.direction), item.concept || '—', item.accountName || '—', amount]) {
++			row.insertCell().textContent = value;
++		}
++		const stateCell = row.insertCell();
++		let label = t(dueLabels[item.dueState] || item.state || item.dueState);
++		if (item.matchingEventReviewRequired) label += ' · ' + t('Review possible actual match');
++		stateCell.appendChild(document.createTextNode(label));
++		if (canManage) {
++			const actions = document.createElement('div');
++			actions.className = 'bc-form-grid';
++			const resolution = document.createElement('form');
++			resolution.className = 'bc-form-grid';
++			const eventId = document.createElement('input');
++			eventId.className = 'bc-input'; eventId.type = 'number'; eventId.min = '1'; eventId.step = '1'; eventId.required = true;
++			eventId.setAttribute('aria-label', t('Exact existing cash event ID'));
++			const resolveBtn = document.createElement('button'); resolveBtn.type = 'submit'; resolveBtn.className = 'button'; resolveBtn.textContent = t('Review actual event');
++			const resolveConfirm = document.createElement('button'); resolveConfirm.type = 'button'; resolveConfirm.className = 'button primary'; resolveConfirm.hidden = true; resolveConfirm.textContent = t('Confirm resolution');
++			const resolutionStatus = document.createElement('p'); resolutionStatus.className = 'bc-callout bc-callout--info'; resolutionStatus.hidden = true;
++			resolution.append(eventId, resolveBtn, resolveConfirm, resolutionStatus);
++			let resolutionPlan = null;
++			resolution.addEventListener('submit', async (event) => {
++				event.preventDefault(); resolutionPlan = null; resolveConfirm.hidden = true;
++				try {
++					const input = { eventId: Number(eventId.value), expectedVersion: item.version };
++					resolutionPlan = await call(commitmentApi, `/${item.id}/resolve/preview`, input);
++					resolutionStatus.hidden = false;
++					resolutionStatus.textContent = `${t('Existing cash event')} #${resolutionPlan.actualEvent.id} · ${t('Recorded date')} ${date(resolutionPlan.actualEvent.eventDate)} · ${t('Expected date')} ${date(resolutionPlan.expectedDate)} · ${money(resolutionPlan.actualEvent.amountMinor, resolutionPlan.actualEvent.currencyCode, resolutionPlan.actualEvent.currencyDecimals)}. ${t('This only links existing cash evidence; it creates no event.')}`;
++					resolveConfirm.hidden = false;
++				} catch (error) { resolutionStatus.hidden = false; resolutionStatus.textContent = error.message; resolutionStatus.classList.add('bc-callout--error'); }
++			});
++			resolveConfirm.addEventListener('click', async () => {
++				if (!resolutionPlan) return;
++				resolveConfirm.disabled = true;
++				try { await call(commitmentApi, `/${item.id}/resolve`, { eventId: Number(eventId.value), expectedVersion: item.version, previewHash: resolutionPlan.previewHash }); await load(0); }
++				catch (error) { resolutionStatus.textContent = error.message; resolveConfirm.disabled = false; }
++			});
++			actions.appendChild(resolution);
++
++			const cancelForm = document.createElement('form'); cancelForm.className = 'bc-form-grid';
++			const reason = document.createElement('input'); reason.className = 'bc-input'; reason.maxLength = 500; reason.required = true; reason.placeholder = t('Reason for cancelling this expectation'); reason.setAttribute('aria-label', reason.placeholder);
++			const cancelBtn = document.createElement('button'); cancelBtn.type = 'submit'; cancelBtn.className = 'button'; cancelBtn.textContent = t('Review cancellation');
++			const cancelConfirm = document.createElement('button'); cancelConfirm.type = 'button'; cancelConfirm.className = 'button'; cancelConfirm.hidden = true; cancelConfirm.textContent = t('Confirm cancellation');
++			const cancelStatus = document.createElement('p'); cancelStatus.className = 'bc-callout bc-callout--info'; cancelStatus.hidden = true;
++			cancelForm.append(reason, cancelBtn, cancelConfirm, cancelStatus);
++			let cancelPlan = null;
++			cancelForm.addEventListener('submit', async (event) => {
++				event.preventDefault(); cancelPlan = null; cancelConfirm.hidden = true;
++				try {
++					cancelPlan = await call(commitmentApi, `/${item.id}/cancel/preview`, { expectedVersion: item.version, reason: reason.value });
++					cancelStatus.hidden = false; cancelStatus.textContent = t('Review cancellation. The expectation remains in history and no cash event is created.'); cancelConfirm.hidden = false;
++				} catch (error) { cancelStatus.hidden = false; cancelStatus.textContent = error.message; cancelStatus.classList.add('bc-callout--error'); }
++			});
++			cancelConfirm.addEventListener('click', async () => {
++				if (!cancelPlan) return;
++				cancelConfirm.disabled = true;
++				try { await call(commitmentApi, `/${item.id}/cancel`, { expectedVersion: item.version, reason: reason.value, previewHash: cancelPlan.previewHash }); await load(0); }
++				catch (error) { cancelStatus.textContent = error.message; cancelConfirm.disabled = false; }
++			});
++			actions.appendChild(cancelForm);
++			stateCell.appendChild(actions);
++		}
++		return row;
++	}
++
++	async function load(afterId = 0) {
++		const version = ++generation;
++		retry.hidden = true; more.hidden = true; status(t('Loading cash outlook…'));
++		try {
++			const data = await call(commitmentApi, '', undefined, afterId);
++			if (version !== generation) return;
++			if (afterId === 0) rows.replaceChildren();
++			const items = data.items || [];
++			rows.append(...items.map(rowItem));
++			if (afterId === 0 && items.length === 0) {
++				const emptyRow = rows.insertRow();
++				const emptyCell = emptyRow.insertCell(); emptyCell.colSpan = 6; emptyCell.textContent = t('No open cash expectations.');
++			}
++			cursor = afterId;
++			nextAfterId = data.nextAfterId;
++			more.hidden = nextAfterId == null;
++			status(summaryText(data));
++		} catch (error) {
++			status(error.message, true); retry.hidden = false;
++		}
++	}
++
++	more.addEventListener('click', () => { if (nextAfterId != null) load(nextAfterId); });
++	retry.addEventListener('click', () => load(cursor));
++
++	async function loadAccounts(afterId = 0) {
++		if (!canManage || !accountSelect) return;
++		const page = await call(accountApi, '', undefined, afterId);
++		for (const account of page.items || []) if (account.scope === 'common') accounts.set(account.id, account);
++		const selected = accountSelect.value;
++		accountSelect.replaceChildren(new Option(t('Select a common cash account'), ''), ...[...accounts.values()].map((account) =>
++			new Option(`${account.name} · ${account.currencyCode}`, String(account.id))));
++		if ([...accountSelect.options].some((option) => option.value === selected)) accountSelect.value = selected;
++		accountCursor = page.nextAfterId;
++		if (accountsMore) accountsMore.hidden = accountCursor == null;
++	}
++	accountsMore?.addEventListener('click', async () => {
++		if (accountCursor == null) return;
++		accountsMore.disabled = true;
++		try { await loadAccounts(accountCursor); }
++		catch (error) { formStatus.hidden = false; formStatus.textContent = error.message; formStatus.classList.add('bc-callout--error'); }
++		finally { accountsMore.disabled = false; }
++	});
++
++	if (form) {
++		form.addEventListener('input', () => {
++			formReviewRevision++; plan = null; reviewedBody = null;
++			confirm.hidden = true; review.hidden = true;
++		});
++		form.addEventListener('submit', async (event) => {
++			event.preventDefault();
++			formStatus.hidden = true; confirm.hidden = true; review.hidden = true; plan = null;
++			const revision = ++formReviewRevision;
++			try {
++				const account = accounts.get(Number(accountSelect.value));
++				if (!account) throw new Error(t('Select a common cash account.'));
++				const decimals = Number(account.currencyDecimals);
++				const body = {
++					commitmentIdentity: 'ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12),
++					accountId: Number(account.id), direction: form.elements.direction.value,
++					amountMinor: amountMinor(form.elements.amount.value, decimals),
++					expectedDate: form.elements.expectedDate.value || null,
++					concept: form.elements.concept.value.trim() || null,
++				};
++				const nextPlan = await call(commitmentApi, '/preview', body);
++				if (revision !== formReviewRevision) return;
++				plan = nextPlan;
++				reviewedBody = body;
++				review.hidden = false;
++				review.textContent = `${t(body.direction)} · ${money(body.amountMinor, account.currencyCode, decimals)} · ${date(body.expectedDate)} · ${t('Future expectation only; no cash event will be created.')}`;
++				confirm.hidden = false;
++			} catch (error) { formStatus.hidden = false; formStatus.textContent = error.message; formStatus.classList.add('bc-callout--error'); }
++		});
++		confirm.addEventListener('click', async () => {
++			if (!plan || !reviewedBody) return;
++			confirm.disabled = true;
++			try {
++				await call(commitmentApi, '', Object.assign({}, reviewedBody, { previewHash: plan.previewHash }));
++				form.reset(); review.hidden = true; confirm.hidden = true; plan = null; await load(0);
++			} catch (error) { formStatus.hidden = false; formStatus.textContent = error.message; formStatus.classList.add('bc-callout--error'); }
++			finally { confirm.disabled = false; }
++		});
++	}
++
++	Promise.resolve(loadAccounts()).then(() => load(0)).catch((error) => { status(error.message, true); retry.hidden = false; });
++}());
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -49,6 +49,43 @@
+ 		"Remove filter: {label}": "Quitar filtro: {label}",
+ 	"budgetcheck",
+ 	{
++    "Future cash outlook": "Previsión de tesorería",
++    "Confirmed expectations are separate from recorded cash events. An unknown date or incomplete account or schedule coverage makes the projection unknown. Unrecorded future cash is always unknown.": "La previsión se basa en los movimientos de caja registrados y en los compromisos confirmados con fecha conocida. Si falta información, se muestra como desconocida.",
++    "Loading cash outlook…": "Cargando previsión de tesorería…",
++    "Future cash commitments": "Compromisos de caja",
++    "Expected date": "Fecha prevista",
++    "Load more commitments": "Cargar más compromisos",
++    "Add future cash expectation": "Añadir un compromiso de caja",
++    "Select a common cash account": "Selecciona una cuenta común",
++    "Select a common cash account.": "Selecciona una cuenta común.",
++    "Load more cash accounts": "Cargar más cuentas",
++    "Expected inflow": "Cobro previsto",
++    "Expected outflow": "Pago previsto",
++    "Leave empty when the date is unknown.": "Déjalo vacío si la fecha es desconocida.",
++    "Review expectation": "Revisar el compromiso",
++    "Confirm expectation": "Confirmar el compromiso",
++    "Unknown date": "Fecha desconocida",
++    "Overdue": "Vencido",
++    "Future": "Futuro",
++    "Possible match to recorded cash event": "Posible coincidencia con un movimiento de caja",
++    "Review possible actual match": "Revisar la posible coincidencia",
++    "Exact existing cash event ID": "ID del movimiento de caja existente",
++    "Review actual event": "Revisar el movimiento",
++    "Confirm resolution": "Confirmar la conciliación",
++    "Existing cash event": "Movimiento de caja existente",
++    "Recorded date": "Fecha registrada",
++    "This only links existing cash evidence; it creates no event.": "Vincula el movimiento registrado al compromiso.",
++    "Reason for cancelling this expectation": "Motivo de la cancelación",
++    "Review cancellation": "Revisar la cancelación",
++    "Confirm cancellation": "Confirmar la cancelación",
++    "Review cancellation. The expectation remains in history and no cash event is created.": "El compromiso cancelado se conserva en el historial.",
++    "Projection unknown or incomplete": "Previsión desconocida o incompleta",
++    "Unknown dates on this page": "Fechas desconocidas en esta página",
++    "Unrecorded future cash remains unknown.": "Los cobros y pagos futuros aún sin registrar siguen siendo desconocidos.",
++    "More commitments are available; totals are incomplete until all schedule coverage is known.": "Hay más compromisos. Los totales requieren todas las páginas.",
++    "Future expectation only; no cash event will be created.": "El compromiso se añade a la previsión de caja.",
++    "inflow": "Cobro",
++    "outflow": "Pago",
+     "Link consecutive statements": "Vincular extractos consecutivos",
+     "Select the current statement above and its reconciled predecessor below.": "Selecciona arriba el extracto actual y abajo el anterior conciliado.",
+     "Prior statement": "Extracto anterior",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,4 +1,41 @@
+ {
++    "Future cash outlook": "Previsión de tesorería",
++    "Confirmed expectations are separate from recorded cash events. An unknown date or incomplete account or schedule coverage makes the projection unknown. Unrecorded future cash is always unknown.": "La previsión se basa en los movimientos de caja registrados y en los compromisos confirmados con fecha conocida. Si falta información, se muestra como desconocida.",
++    "Loading cash outlook…": "Cargando previsión de tesorería…",
++    "Future cash commitments": "Compromisos de caja",
++    "Expected date": "Fecha prevista",
++    "Load more commitments": "Cargar más compromisos",
++    "Add future cash expectation": "Añadir un compromiso de caja",
++    "Select a common cash account": "Selecciona una cuenta común",
++    "Select a common cash account.": "Selecciona una cuenta común.",
++    "Load more cash accounts": "Cargar más cuentas",
++    "Expected inflow": "Cobro previsto",
++    "Expected outflow": "Pago previsto",
++    "Leave empty when the date is unknown.": "Déjalo vacío si la fecha es desconocida.",
++    "Review expectation": "Revisar el compromiso",
++    "Confirm expectation": "Confirmar el compromiso",
++    "Unknown date": "Fecha desconocida",
++    "Overdue": "Vencido",
++    "Future": "Futuro",
++    "Possible match to recorded cash event": "Posible coincidencia con un movimiento de caja",
++    "Review possible actual match": "Revisar la posible coincidencia",
++    "Exact existing cash event ID": "ID del movimiento de caja existente",
++    "Review actual event": "Revisar el movimiento",
++    "Confirm resolution": "Confirmar la conciliación",
++    "Existing cash event": "Movimiento de caja existente",
++    "Recorded date": "Fecha registrada",
++    "This only links existing cash evidence; it creates no event.": "Vincula el movimiento registrado al compromiso.",
++    "Reason for cancelling this expectation": "Motivo de la cancelación",
++    "Review cancellation": "Revisar la cancelación",
++    "Confirm cancellation": "Confirmar la cancelación",
++    "Review cancellation. The expectation remains in history and no cash event is created.": "El compromiso cancelado se conserva en el historial.",
++    "Projection unknown or incomplete": "Previsión desconocida o incompleta",
++    "Unknown dates on this page": "Fechas desconocidas en esta página",
++    "Unrecorded future cash remains unknown.": "Los cobros y pagos futuros aún sin registrar siguen siendo desconocidos.",
++    "More commitments are available; totals are incomplete until all schedule coverage is known.": "Hay más compromisos. Los totales requieren todas las páginas.",
++    "Future expectation only; no cash event will be created.": "El compromiso se añade a la previsión de caja.",
++    "inflow": "Cobro",
++    "outflow": "Pago",
+     "Link consecutive statements": "Vincular extractos consecutivos",
+     "Select the current statement above and its reconciled predecessor below.": "Selecciona arriba el extracto actual y abajo el anterior conciliado.",
+     "Prior statement": "Extracto anterior",

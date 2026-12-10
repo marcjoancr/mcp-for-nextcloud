@@ -1,0 +1,154 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -414,7 +414,7 @@
+ 
+ - Nextcloud 32–35 · PHP 8.2–8.5 · MySQL или PostgreSQL
+ 	]]></description>
+-	<version>1.0.3</version>
++	<version>1.0.3.1</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>ExpenseCheck</namespace>
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -152,6 +152,13 @@
+ 			);
+ 		});
+ 
++		$context->registerService(\OCA\ExpenseCheck\Public\ExpProjectAllocationTotalsReadFacade::class, function ($c): \OCA\ExpenseCheck\Public\ExpProjectAllocationTotalsReadFacade {
++			return new \OCA\ExpenseCheck\Public\ExpProjectAllocationTotalsReadFacade(
++				$c->get(\OCP\IDBConnection::class),
++				$c->get(\Psr\Log\LoggerInterface::class),
++			);
++		});
++
+ 	}
+ 
+ 	public function boot(IBootContext $context): void
+--- /dev/null
++++ b/lib/Public/ExpProjectAllocationTotalsReadFacade.php
+@@ -0,0 +1,124 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\ExpenseCheck\Public;
++
++use OCA\ExpenseCheck\Service\ClaimLifecycleService;
++use OCP\IDBConnection;
++use Psr\Log\LoggerInterface;
++
++/**
++ * Suite companion — project costs from explicit line allocations, with
++ * legacy claim-header linkage retained only when no tagged allocation exists.
++ * F23 remains unchanged for existing consumers.
++ */
++class ExpProjectAllocationTotalsReadFacade
++{
++	public const FACADE_VERSION = 1;
++
++	public function __construct(
++		private readonly IDBConnection $db,
++		private readonly LoggerInterface $logger,
++	) {
++	}
++
++	/**
++	 * Approved and settled totals in claim currency. Any tagged allocation on a
++	 * claim suppresses its whole-header legacy attribution; only tagged shares
++	 * are counted, so unassigned amounts remain unassigned.
++	 *
++	 * @return list<array{pc_project_id:int,period:string,approved_total_minor:int,currency:string}>
++	 */
++	public function totalsForProject(int $pcProjectId, ?string $from = null, ?string $to = null): array
++	{
++		if ($pcProjectId <= 0 || ($from !== null && !self::isIsoDate($from))
++			|| ($to !== null && !self::isIsoDate($to)) || ($from !== null && $to !== null && $from > $to)) {
++			return [];
++		}
++
++		// Build both aggregate arms through Nextcloud's prefix-aware query
++		// builder, then execute one UNION ALL statement. The arm-specific named
++		// parameters are distinct so DBAL can bind their values and types
++		// unambiguously after the SQL is composed.
++		$allocations = $this->db->getQueryBuilder();
++		$allocations->select('c.currency')
++			->selectAlias($allocations->func()->sum('a.amount_minor'), 'total')
++			->from('exp_claim_allocations', 'a')
++			->innerJoin('a', 'exp_claim_lines', 'l', $allocations->expr()->eq('a.line_id', 'l.id'))
++			->innerJoin('l', 'exp_claims', 'c', $allocations->expr()->eq('l.claim_id', 'c.id'))
++			->where('a.pc_project_id = :allocation_project_id')
++			->andWhere('c.status IN (:allocation_approved, :allocation_settled)')
++			->groupBy('c.currency')
++			->setParameter('allocation_project_id', $pcProjectId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)
++			->setParameter('allocation_approved', ClaimLifecycleService::STATUS_APPROVED, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_STR)
++			->setParameter('allocation_settled', ClaimLifecycleService::STATUS_SETTLED, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_STR);
++		self::applyDateWindow($allocations, 'c', $from, $to, 'allocation');
++
++		// Keep a legacy header link only if no project-tagged allocation exists
++		// anywhere on the claim. This prevents a whole-claim amount from being
++		// added beside explicit shares, even when those shares target another
++		// project. F23's separate facade is unchanged.
++		$tagged = $this->db->getQueryBuilder();
++		$tagged->select('a_tag.id')
++			->from('exp_claim_allocations', 'a_tag')
++			->innerJoin('a_tag', 'exp_claim_lines', 'l_tag', $tagged->expr()->eq('a_tag.line_id', 'l_tag.id'))
++			->where($tagged->expr()->eq('l_tag.claim_id', 'c.id'))
++			->andWhere($tagged->expr()->isNotNull('a_tag.pc_project_id'));
++
++		$legacy = $this->db->getQueryBuilder();
++		$legacy->select('c.currency')
++			->selectAlias($legacy->func()->sum('c.total_minor'), 'total')
++			->from('exp_claims', 'c')
++			->where('c.pc_project_id = :legacy_project_id')
++			->andWhere('c.status IN (:legacy_approved, :legacy_settled)')
++			->andWhere('NOT EXISTS (' . $tagged->getSQL() . ')')
++			->groupBy('c.currency')
++			->setParameter('legacy_project_id', $pcProjectId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)
++			->setParameter('legacy_approved', ClaimLifecycleService::STATUS_APPROVED, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_STR)
++			->setParameter('legacy_settled', ClaimLifecycleService::STATUS_SETTLED, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_STR);
++		self::applyDateWindow($legacy, 'c', $from, $to, 'legacy');
++
++		$sql = 'SELECT project_totals.currency, SUM(project_totals.total) AS total FROM ('
++			. $allocations->getSQL() . ' UNION ALL ' . $legacy->getSQL()
++			. ') project_totals GROUP BY project_totals.currency ORDER BY project_totals.currency';
++		$parameters = array_merge($allocations->getParameters(), $legacy->getParameters());
++		$types = array_merge($allocations->getParameterTypes(), $legacy->getParameterTypes());
++		$period = ($from ?? '…') . '/' . ($to ?? '…');
++		$out = [];
++		try {
++			foreach ($this->db->executeQuery($sql, $parameters, $types)->iterateAssociative() as $row) {
++				$out[] = [
++					'pc_project_id' => $pcProjectId,
++					'period' => $period,
++					'approved_total_minor' => (int)$row['total'],
++					'currency' => (string)$row['currency'],
++				];
++			}
++		} catch (\Throwable $e) {
++			$this->logger->warning('expensecheck project-allocation totals query failed', ['exception' => $e::class]);
++			throw $e;
++		}
++		return $out;
++	}
++
++	private static function applyDateWindow(object $query, string $alias, ?string $from, ?string $to, string $parameterPrefix): void
++	{
++		if ($from !== null) {
++			$query->andWhere($alias . '.submitted_at >= :' . $parameterPrefix . '_from')
++				->setParameter($parameterPrefix . '_from', $from . ' 00:00:00', \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_STR);
++		}
++		if ($to !== null) {
++			$query->andWhere($alias . '.submitted_at <= :' . $parameterPrefix . '_to')
++				->setParameter($parameterPrefix . '_to', $to . ' 23:59:59', \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_STR);
++		}
++	}
++
++	private static function isIsoDate(string $date): bool
++	{
++		$value = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
++		$errors = \DateTimeImmutable::getLastErrors();
++		return $value !== false && $value->format('Y-m-d') === $date
++			&& ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0));
++	}
++}

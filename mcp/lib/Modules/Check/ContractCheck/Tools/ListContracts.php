@@ -21,7 +21,7 @@ final class ListContracts implements Tool {
         return ContractCheckDefinitions::build(
             'contractcheck_list_contracts',
             'read',
-            "Search visible ContractCheck contracts with bounded pagination and computed deadlines.",
+            "Search visible ContractCheck contracts with bounded pagination and computed deadlines. Optional civil intervals filter notice, renewal or term-end dates within the current source page.",
             ContractCheckDefinitions::listProperties(),
             [],
         );

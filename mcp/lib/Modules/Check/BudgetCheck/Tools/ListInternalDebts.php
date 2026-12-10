@@ -21,7 +21,7 @@ final class ListInternalDebts implements Tool {
     public static function definition(): ToolDefinition {
         return BudgetCheckQuery::definition(
             'budgetcheck_list_internal_debts',
-            'List the internal debts a BudgetCheck workspace manager tracks, optionally by status.',
+            'List internal debts visible to you by status. Workspace managers can see all debts; members see the debts they participate in.',
             [
                 'workspaceId' => BudgetCheckQuery::workspaceId(),
                 'status' => ['type' => 'string', 'enum' => ['open', 'settled', 'cancelled']],

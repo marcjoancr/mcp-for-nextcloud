@@ -16,6 +16,7 @@ use OCA\Mcp\Mcp\Tools\ToolDefinition;
 use OCA\Mcp\Modules\Check\InventoryCheck\Integration\InventoryCheckDestinationAccess;
 use OCA\Mcp\Modules\Check\InventoryCheck\Presentation\InventoryCheckResult;
 use OCA\Mcp\Modules\Check\InventoryCheck\Reading\InventoryCheckReader;
+use OCA\Mcp\Modules\Check\MaintenanceCheck\Tools\ReadWorkOrder;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProject;
 
 final class ListMovementHistory implements Tool {
@@ -29,23 +30,32 @@ final class ListMovementHistory implements Tool {
     public static function definition(): ToolDefinition {
         return InventoryCheckToolDefinition::build(
             'inventorycheck_list_movement_history',
-            'List stock movement history from InventoryCheck locations you can access. Project filtering requires access to the project.',
+            'List stock movement history from InventoryCheck locations you can access. Filtering by a Check destination also requires access to that project or work order.',
             [
                 'itemId' => InventoryCheckToolDefinition::id('Filter by InventoryCheck item ID.'),
                 'locationId' => InventoryCheckToolDefinition::id('Filter by a visible InventoryCheck location ID.'),
                 'from' => ['type' => 'integer', 'minimum' => 0, 'description' => 'Include movements from this Unix timestamp, inclusive.'],
                 'to' => ['type' => 'integer', 'minimum' => 0, 'description' => 'Include movements through this Unix timestamp, inclusive.'],
                 'projectId' => InventoryCheckToolDefinition::id('Filter to issues linked to an accessible ProjectCheck project.'),
+                'maintenanceId' => InventoryCheckToolDefinition::id('Filter to issues linked to an accessible MaintenanceCheck work order.'),
             ],
         );
     }
 
     public function execute(array $arguments, ToolContext $context): array {
+        if (isset($arguments['projectId']) && isset($arguments['maintenanceId'])) {
+            throw new \InvalidArgumentException('Filter movement history by one Check destination at a time.');
+        }
         if (isset($arguments['projectId'])) {
             if (!(($this->grant)(ReadProject::definition()->toArray(), $context->userId))) {
                 throw new ToolFailure(ToolFailure::FORBIDDEN);
             }
             $this->destinations->project($context->userId, (int)$arguments['projectId']);
+        } elseif (isset($arguments['maintenanceId'])) {
+            if (!(($this->grant)(ReadWorkOrder::definition()->toArray(), $context->userId))) {
+                throw new ToolFailure(ToolFailure::FORBIDDEN);
+            }
+            $this->destinations->maintenance($context->userId, (int)$arguments['maintenanceId']);
         }
         return InventoryCheckResult::structured($this->reader->listMovementHistory($arguments, $context->userId));
     }

@@ -19,9 +19,12 @@ final class ContractCheckUpdates {
     public function snapshot(array $arguments, string $uid, bool $lock): array {
         $this->access->requireManager($uid);
         $current = $this->readContract($arguments['id'], $uid)->toArray();
-        $editable = array_intersect_key($arguments, array_flip(['title', 'refNo', 'type', 'partnerId', 'ownerUid', 'scope', 'signedAt', 'startDate', 'endDate', 'termKind', 'renewalValue', 'renewalUnit', 'noticeValue', 'noticeUnit', 'noticeAnchor', 'leadDays', 'reminderChannel', 'costCenter', 'tags', 'notes']));
+        $fields = ['title', 'refNo', 'type', 'partnerId', 'ownerUid', 'scope', 'signedAt', 'startDate', 'endDate', 'termKind', 'renewalValue', 'renewalUnit', 'noticeValue', 'noticeUnit', 'noticeAnchor', 'leadDays', 'reminderChannel', 'costCenter', 'tags', 'notes'];
+        $editable = array_intersect_key($arguments, array_flip($fields));
+        if ($editable === []) {
+            throw new \InvalidArgumentException('Provide at least one contract field to update.');
+        }
         $after = array_replace($current, $editable);
-        $after['ownerUid'] ??= $uid;
         if ($current['revision'] !== $arguments['revision']) {
             throw new ToolFailure(ToolFailure::CONFLICT);
         }

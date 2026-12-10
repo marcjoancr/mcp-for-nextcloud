@@ -1,0 +1,127 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -230,7 +230,7 @@
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-projectcheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-projectcheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+ 
+-	<version>2.0.108.1</version>
++	<version>2.0.108.2</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -129,7 +129,7 @@
+ 
+ 		// Register services
+ 		$context->registerService('ProjectService', function ($c) {
+-			return new \OCA\ProjectCheck\Service\ProjectService(
++			$projects = new \OCA\ProjectCheck\Service\ProjectService(
+ 				$c->query(\OCP\IDBConnection::class),
+ 				$c->query(\OCP\IUserSession::class),
+ 				$c->query(\OCP\IUserManager::class),
+@@ -140,6 +140,24 @@
+ 				$c->query(\OCA\ProjectCheck\Service\AccessControlService::class),
+ 				$c->query(\OCA\ProjectCheck\Service\ProjectMemberHourlyRateService::class)
+ 			);
++			$projects->setProjectWorkspaceLinkCleanup(static function (int $projectId, string $actorUid) use ($c): void {
++				$db = $c->query(\OCP\IDBConnection::class);
++				if (!$db->tableExists('bc_project_workspace_links')) { return; }
++				$appManager = $c->query(\OCP\App\IAppManager::class);
++				$actor = $c->query(\OCP\IUserManager::class)->get($actorUid);
++				if ($actor === null || !$actor->isEnabled() || !$appManager->isEnabledForUser('budgetcheck', $actor)) {
++					$qb = $db->getQueryBuilder();
++					$qb->select('id')->from('bc_project_workspace_links')
++						->where($qb->expr()->eq('active_project_id', $qb->createNamedParameter($projectId, \PDO::PARAM_INT)));
++					$result = $qb->executeQuery();
++					try { $hasLink = $result->fetch() !== false; } finally { $result->closeCursor(); }
++					if ($hasLink) { throw new \RuntimeException('Enable BudgetCheck and detach its project workspace relationship before deleting this project.'); }
++					return;
++				}
++				$facade = \OCP\Server::get(\OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade::class);
++				$facade->detachForProjectDeletion($projectId, $actorUid);
++			});
++			return $projects;
+ 		});
+ 
+ 		$context->registerService('CustomerService', function ($c) {
+--- a/lib/Db/ProjectMapper.php
++++ b/lib/Db/ProjectMapper.php
+@@ -52,6 +52,16 @@
+ 		}
+ 	}
+ 
++	/** Lock one project row for cross-app relationship changes; caller owns the transaction. */
++	public function lockById(int $id): ?Project
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from($this->getTableName())
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))
++			->forUpdate();
++		try { return $this->findEntity($qb); } catch (\OCP\AppFramework\Db\DoesNotExistException) { return null; }
++	}
++
+ 	/**
+ 	 * Find all projects
+ 	 *
+--- a/lib/Service/ProjectService.php
++++ b/lib/Service/ProjectService.php
+@@ -72,6 +72,9 @@
+ 	/** @var ProjectMemberHourlyRateService|null */
+ 	private $projectMemberHourlyRateService;
+ 
++	/** @var \Closure(int,string):void|null */
++	private $projectWorkspaceLinkCleanup;
++
+ 	/**
+ 	 * ProjectService constructor
+ 	 *
+@@ -104,6 +107,12 @@
+ 		$this->projectMemberHourlyRateService = $service;
+ 	}
+ 
++	/** Native lifecycle callback configured by Application when BudgetCheck is installed. */
++	public function setProjectWorkspaceLinkCleanup(?\Closure $cleanup): void
++	{
++		$this->projectWorkspaceLinkCleanup = $cleanup;
++	}
++
+ 	/**
+ 	 * True when the project has at least one time entry (locks cost_rate_mode).
+ 	 */
+@@ -967,6 +976,24 @@
+ 		$this->db->beginTransaction();
+ 
+ 		try {
++			// Cross-app lock order starts with the ProjectCheck project row, then the
++			// BudgetCheck workspace row acquired by the relationship cleanup callback.
++			$project = $this->projectMapper->lockById($id);
++			if ($project === null) { throw new \Exception('Project not found'); }
++			$actorUid = $this->userSession->getUser()?->getUID() ?? 'system';
++			if ($this->projectWorkspaceLinkCleanup !== null) {
++				($this->projectWorkspaceLinkCleanup)($id, $actorUid);
++			} elseif ($this->db->tableExists('bc_project_workspace_links')) {
++				// Fail closed if BudgetCheck is absent from application wiring while a live
++				// relationship exists. Never delete the ProjectCheck endpoint and strand it.
++				$linkQb = $this->db->getQueryBuilder();
++				$linkQb->select('id')->from('bc_project_workspace_links')
++					->where($linkQb->expr()->eq('active_project_id', $linkQb->createNamedParameter($id, IQueryBuilder::PARAM_INT)));
++				$linkResult = $linkQb->executeQuery();
++				try { $hasLink = $linkResult->fetch() !== false; } finally { $linkResult->closeCursor(); }
++				if ($hasLink) { throw new \RuntimeException('Enable BudgetCheck and detach its project workspace relationship before deleting this project.'); }
++			}
++
+ 			// Delete related time entries first
+ 			$qb = $this->db->getQueryBuilder();
+ 			$qb->delete('pc_time_entries')
+@@ -989,8 +1016,8 @@
+ 			$this->db->commit();
+ 
+ 			return true;
+-		} catch (\Exception $e) {
+-			// Rollback transaction on error
++		} catch (\Throwable $e) {
++			// Roll back the project deletion and BudgetCheck relationship audit together.
+ 			$this->db->rollBack();
+ 			throw $e;
+ 		}

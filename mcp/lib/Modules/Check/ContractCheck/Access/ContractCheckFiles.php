@@ -26,16 +26,30 @@ final class ContractCheckFiles {
         $this->guard->assertScopeReadable();
     }
 
-    public function findReadable(string $uid, int $fileId): ?array {
+    /** Check the user's current scoped Files root without requiring a live ContractCheck association. */
+    public function requireVisibleFile(string $uid, int $fileId): array {
+        return $this->findVisibleFile($uid, $fileId) ?? throw new ToolFailure(ToolFailure::NOT_FOUND);
+    }
+
+    public function findVisibleFile(string $uid, int $fileId): ?array {
         $this->assertScopeReadable();
-        foreach ($this->root->getUserFolder($uid)->getById($fileId) as $node) {
-            if (!$node instanceof File || (int)$node->getId() !== $fileId) { continue; }
-            try { $this->guard->assertVisible($node); } catch (ToolFailure) { return null; }
-            if (!$node->isReadable()) { break; }
-            $native = $this->native->documents()->resolveFor($fileId, $uid);
-            if (($native['state'] ?? null) !== 'ok') { break; }
-            return ['state' => 'ok', 'name' => (string)$node->getName(), 'path' => (string)$node->getPath()];
+        try {
+            foreach ($this->root->getUserFolder($uid)->getById($fileId) as $node) {
+                if (!$node instanceof File || (int)$node->getId() !== $fileId) { continue; }
+                try { $this->guard->assertVisible($node); } catch (ToolFailure) { return null; }
+                if (!$node->isReadable()) { return null; }
+                return ['state' => 'ok', 'name' => (string)$node->getName(), 'path' => (string)$node->getPath()];
+            }
+        } catch (\Throwable) {
+            return null;
         }
         return null;
+    }
+
+    public function findReadable(string $uid, int $fileId): ?array {
+        $file = $this->findVisibleFile($uid, $fileId);
+        if ($file === null) { return null; }
+        $native = $this->native->documents()->resolveFor($fileId, $uid);
+        return ($native['state'] ?? null) === 'ok' ? $file : null;
     }
 }

@@ -28,6 +28,11 @@ final class CustomerCheckProjectCustomerLink {
     }
 
     public function assertVisible(object $company, string $uid, int $customerId): void {
+        $this->visibleCustomer($company, $uid, $customerId);
+    }
+
+    /** @return array{id:int,name:string} */
+    public function visibleCustomer(object $company, string $uid, int $customerId): array {
         $this->assertAvailable($uid);
         $request = $this->services->projectCustomerWriteRequest([
             'actorUid' => $uid,
@@ -43,5 +48,6 @@ final class CustomerCheckProjectCustomerLink {
             // Treat inaccessible and missing ProjectCheck customers alike to avoid disclosure.
             throw new ToolFailure(ToolFailure::NOT_FOUND);
         }
+        return ['id' => $customerId, 'name' => (string)($result->data['displayName'] ?? '')];
     }
 }

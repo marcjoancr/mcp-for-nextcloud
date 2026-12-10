@@ -21,14 +21,32 @@ use OCA\Mcp\Mcp\Tools\WriteTool;
 use OCA\Mcp\Modules\Check\ContractCheck\Access\ContractCheckAccess;
 use OCA\Mcp\Modules\Check\ContractCheck\Presentation\ContractCheckResult;
 use OCA\Mcp\Modules\Check\ContractCheck\Presentation\ContractCheckPlanRenderer;
+use OCA\Mcp\Modules\Check\ContractCheck\Presentation\ContractCheckTransitionPlanRenderer;
+use OCA\Mcp\Modules\Check\ContractCheck\Presentation\CostPartyPlanRenderer;
 use Psr\Log\LoggerInterface;
 
 final class ContractCheckModule implements ToolModule, PreviewsWrites, RendersPlans, RestrictedModule {
+    private const BUDGET_DOCUMENT_LINK_TOOLS = [
+        'contractcheck_read_budget_document_link', 'contractcheck_link_budget_document', 'contractcheck_detach_budget_document_link',
+    ];
+    private const COST_PARTY_TOOLS = [
+        'contractcheck_read_costs',
+        'contractcheck_add_cost',
+        'contractcheck_update_cost',
+        'contractcheck_list_parties',
+        'contractcheck_read_party',
+        'contractcheck_create_party',
+        'contractcheck_update_party',
+    ];
+
     /** @param array<string, Closure():Tool> $factories */
     public function __construct(
         private array $factories,
         private ContractCheckAccess $access,
         private ?LoggerInterface $logger = null,
+        private ?Closure $supportsCostsAndParties = null,
+        private ?Closure $renewalStorageReady = null,
+        private ?Closure $budgetDocumentLinkReady = null,
     ) {
         if (array_keys($factories) !== array_keys(ContractCheckToolCatalog::definitions())) {
             throw new \LogicException('Factories must match the ContractCheck catalog.');
@@ -36,7 +54,8 @@ final class ContractCheckModule implements ToolModule, PreviewsWrites, RendersPl
     }
 
     public function definitions(): array {
-        return array_values(ContractCheckToolCatalog::definitions());
+        return array_values(array_filter(ContractCheckToolCatalog::definitions(),
+            fn (array $definition): bool => $this->available($definition['name'])));
     }
 
     public function permits(string $userId): bool {
@@ -69,12 +88,30 @@ final class ContractCheckModule implements ToolModule, PreviewsWrites, RendersPl
             'contractcheck_update_contract' => ContractCheckPlanRenderer::update($plan),
             'contractcheck_link_document' => ContractCheckPlanRenderer::linkDocument($plan),
             'contractcheck_create_review_task' => ContractCheckPlanRenderer::reviewTask($plan),
+            'contractcheck_upsert_renewal_task' => ContractCheckPlanRenderer::renewalTask($plan),
+            'contractcheck_link_budget_document' => Presentation\ContractCheckBudgetDocumentPlanRenderer::link($plan),
+            'contractcheck_detach_budget_document_link' => Presentation\ContractCheckBudgetDocumentPlanRenderer::detach($plan),
+            'contractcheck_activate_contract', 'contractcheck_terminate_contract',
+            'contractcheck_archive_contract', 'contractcheck_reopen_contract' => ContractCheckTransitionPlanRenderer::render($plan),
+            'contractcheck_add_cost', 'contractcheck_update_cost' => CostPartyPlanRenderer::cost($plan),
+            'contractcheck_create_party', 'contractcheck_update_party' => CostPartyPlanRenderer::party($plan),
+            'contractcheck_unlink_document' => ContractCheckPlanRenderer::unlinkDocument($plan),
             default => null,
         };
     }
 
+    private function available(string $name): bool {
+        if (in_array($name, self::BUDGET_DOCUMENT_LINK_TOOLS, true)) {
+            return $this->budgetDocumentLinkReady !== null && ($this->budgetDocumentLinkReady)();
+        }
+        if (in_array($name, ['contractcheck_upsert_renewal_task', 'contractcheck_plan_contract_reminder'], true)) {
+            return $this->renewalStorageReady !== null && ($this->renewalStorageReady)();
+        }
+        return !in_array($name, self::COST_PARTY_TOOLS, true) || ($this->supportsCostsAndParties !== null && ($this->supportsCostsAndParties)());
+    }
+
     private function resolve(string $name): Tool {
-        if (!isset($this->factories[$name])) {
+        if (!isset($this->factories[$name]) || !$this->available($name)) {
             throw new UnknownToolException();
         }
         $tool = ($this->factories[$name])();

@@ -1,0 +1,1493 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -317,7 +317,7 @@
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/04.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/05.png</screenshot>
+ 	<screenshot>https://raw.githubusercontent.com/aSoftwareByDesignRepository/nextcloud-inventorycheck/refs/heads/main/screenshots/appstore/06.png</screenshot>
+-	<version>1.6.0.1</version>
++	<version>1.6.0.2</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>InventoryCheck</namespace>
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -12,6 +12,7 @@
+ 		['name' => 'page#movements', 'url' => '/movements', 'verb' => 'GET'],
+ 		['name' => 'page#reports', 'url' => '/reports', 'verb' => 'GET'],
+ 		['name' => 'page#people', 'url' => '/people', 'verb' => 'GET'],
++		['name' => 'page#assets', 'url' => '/assets', 'verb' => 'GET'],
+ 		['name' => 'page#person', 'url' => '/people/{id}', 'verb' => 'GET', 'requirements' => ['id' => '\\d+']],
+ 		['name' => 'page#stocktake', 'url' => '/stocktake', 'verb' => 'GET'],
+ 		['name' => 'page#stocktakeNew', 'url' => '/stocktake/create', 'verb' => 'GET'],
+@@ -39,6 +40,14 @@
+ 		['name' => 'journal#verifyPost', 'url' => '/api/journal/verify', 'verb' => 'POST'],
+ 		// F2 Wave A custody/lending — office+ only.
+ 		['name' => 'person#index', 'url' => '/api/persons', 'verb' => 'GET'],
++		['name' => 'asset#index', 'url' => '/api/assets', 'verb' => 'GET'],
++		['name' => 'asset#create', 'url' => '/api/assets', 'verb' => 'POST'],
++		['name' => 'asset#show', 'url' => '/api/assets/{assetKey}', 'verb' => 'GET', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#history', 'url' => '/api/assets/{assetKey}/history', 'verb' => 'GET', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#updateDetails', 'url' => '/api/assets/{assetKey}/details', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#updateOwners', 'url' => '/api/assets/{assetKey}/owners', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#updateCustody', 'url' => '/api/assets/{assetKey}/custody', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#updateStatus', 'url' => '/api/assets/{assetKey}/status', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
+ 		['name' => 'person#search', 'url' => '/api/persons/search', 'verb' => 'GET'],
+ 		['name' => 'person#create', 'url' => '/api/persons', 'verb' => 'POST'],
+ 		['name' => 'person#show', 'url' => '/api/persons/{id}', 'verb' => 'GET', 'requirements' => ['id' => '\\d+']],
+--- a/appinfo/version
++++ b/appinfo/version
+@@ -1 +1 @@
+-1.6.0.1
++1.6.0.2
+--- a/css/app.css
++++ b/css/app.css
+@@ -20,6 +20,30 @@
+ 	border-radius: var(--iv-radius-md, 12px) !important;
+ }
+ 
++.iv-app--assets .iv-form {
++	margin-block: 18px;
++	padding: 16px;
++	border: 1px solid var(--iv-border, var(--color-border));
++	border-radius: var(--iv-radius-md, 12px);
++}
++
++.iv-link-button {
++	padding: 0;
++	border: 0;
++	background: transparent;
++	color: var(--color-primary-element);
++	font: inherit;
++	text-align: start;
++	text-decoration: underline;
++	cursor: pointer;
++}
++
++.iv-history-row {
++	margin: 0;
++	padding-block: 8px;
++	border-bottom: 1px solid var(--iv-border, var(--color-border));
++}
++
+ 
+ /* ── Shell ─────────────────────────────────────────────────────────── */
+ 
+--- a/js/app.js
++++ b/js/app.js
+@@ -8818,6 +8818,225 @@
+ 		host.remove();
+ 	}
+ 
++	function renderAssets(ctx) {
++		var mount = ctx.mount;
++		setBusy(mount, true);
++		clear(mount);
++		var listHost = el('div');
++		var detailHost = el('div');
++		var createButton = btn(tr('New asset'), {
++			className: 'iv-btn iv-btn--primary',
++			onclick: function () { showCreateForm(); },
++		});
++		if (ctx.actions) {
++			clear(ctx.actions);
++			ctx.actions.appendChild(createButton);
++		}
++		mount.appendChild(el('section', { className: 'iv-section' }, [
++			el('p', { className: 'iv-muted', text: tr('Serialized asset records are separate from stock quantities and stock movements.') }),
++			listHost,
++			 detailHost,
++		]));
++
++		function keyUrl(template, assetKey) {
++			return String(template || '').replace('__ASSET_KEY__', encodeURIComponent(assetKey));
++		}
++
++		function loadAssets(selectedKey) {
++			setBusy(listHost, true);
++			clear(listHost);
++			api('GET', ctx.urls.api.assets + '?limit=100').then(function (data) {
++				setBusy(listHost, false);
++				var assets = Array.isArray(data.items) ? data.items : [];
++				if (!assets.length) {
++					listHost.appendChild(emptyState(tr('No serialized assets yet'), tr('Create a separate asset record for a durable item; stock counts are unchanged.'), null));
++					if (selectedKey) loadAsset(selectedKey);
++					return;
++				}
++				listHost.appendChild(tableOrCards([
++					{ key: 'name', label: tr('Name'), render: function (asset) {
++						return el('button', { type: 'button', className: 'iv-link-button', text: asset.name, onclick: function () { loadAsset(asset.assetKey); } });
++					} },
++					{ key: 'assetTag', label: tr('Asset tag'), render: function (asset) { return asset.assetTag || '—'; } },
++					{ key: 'status', label: tr('Status'), render: function (asset) { return el('span', { className: 'iv-badge iv-badge--neutral', text: tr(asset.status) }); } },
++					{ key: 'owners', label: tr('Ownership shares'), render: function (asset) {
++						return (asset.owners || []).map(function (owner) { return (owner.displayName || owner.companyName || tr('Person #{id}', { id: owner.personId })) + ' · ' + (Number(owner.shareBps) / 100) + '%'; }).join(', ');
++					} },
++					{ key: 'locationId', label: tr('Location ID'), render: function (asset) { return asset.locationId || '—'; } },
++				], assets, { caption: tr('Serialized assets') }));
++				if (data.nextAfterId) {
++					listHost.appendChild(el('p', { className: 'iv-muted', text: tr('Showing the first 100 assets. Use the list API cursor to continue.') }));
++				}
++				if (selectedKey) loadAsset(selectedKey);
++			}).catch(function (err) {
++				setBusy(listHost, false);
++				listHost.appendChild(loadErrorPanel(err.message, function () { loadAssets(selectedKey); }));
++			});
++		}
++
++		function textInput(name, value, type) {
++			return el('input', { className: 'iv-input', name: name, type: type || 'text', value: value == null ? '' : String(value) });
++		}
++
++		function jsonField(label, name, value, hint) {
++			var area = el('textarea', { className: 'iv-input', name: name, rows: 5, spellcheck: 'false' });
++			area.value = JSON.stringify(value, null, 2);
++			var wrap = field(label, area, { name: name });
++			if (hint) wrap.appendChild(el('p', { className: 'iv-field__hint', text: hint }));
++			return wrap;
++		}
++
++		function formError(form, error) {
++			clearFieldErrors(form);
++			var message = form.querySelector('[data-asset-error]');
++			if (!message) {
++				message = el('p', { className: 'iv-error', role: 'alert', 'data-asset-error': '1' });
++				form.prepend(message);
++			}
++			message.textContent = error && error.message ? error.message : tr('InventoryCheck could not complete the request.');
++		}
++
++		function parseJsonField(form, name) {
++			try {
++				var parsed = JSON.parse(new FormData(form).get(name) || '');
++				if (!Array.isArray(parsed) && (parsed === null || typeof parsed !== 'object')) throw new Error('Expected a JSON object or array.');
++				return parsed;
++			} catch (error) {
++				throw new Error(tr('Enter valid JSON for {field}.', { field: name }));
++			}
++		}
++
++		function showCreateForm() {
++			clear(detailHost);
++			var form = el('form', { className: 'iv-form' });
++			var name = textInput('name', '', 'text'); name.required = true; name.maxLength = 255;
++			var tag = textInput('assetTag', ''); tag.maxLength = 64;
++			var serial = textInput('serialNumber', ''); serial.maxLength = 128;
++			var acquired = textInput('acquiredOn', '', 'date');
++			var warranty = textInput('warrantyUntil', '', 'date');
++			var description = el('textarea', { className: 'iv-input', name: 'description', rows: 3 });
++			form.appendChild(el('h2', { text: tr('Create serialized asset') }));
++			form.appendChild(field(tr('Name'), name));
++			form.appendChild(field(tr('Asset tag'), tag));
++			form.appendChild(field(tr('Serial number'), serial));
++			form.appendChild(field(tr('Acquisition date'), acquired));
++			form.appendChild(field(tr('Warranty expiry'), warranty));
++			form.appendChild(field(tr('Description'), description));
++			form.appendChild(jsonField(tr('Ownership shares'), 'owners', [{ ownerKind: 'company', companyName: '', shareBps: 10000 }], tr('Use existing person IDs or explicit company names. Integer shareBps values must total exactly 10000.')));
++			form.appendChild(jsonField(tr('Custody and location'), 'custody', { kind: 'unassigned', locationId: null }, tr('Custody is separate from ownership. A location must be active and visible to you.')));
++			form.appendChild(btn(tr('Create asset'), { type: 'submit', primary: true, className: 'iv-btn iv-btn--primary' }));
++			form.addEventListener('submit', function (event) {
++				event.preventDefault();
++				var fd = new FormData(form);
++				var body;
++				try {
++					body = {
++						name: fd.get('name'), assetTag: fd.get('assetTag'), serialNumber: fd.get('serialNumber'),
++						acquiredOn: fd.get('acquiredOn') || null, warrantyUntil: fd.get('warrantyUntil') || null,
++						description: fd.get('description'), owners: parseJsonField(form, 'owners'), custody: parseJsonField(form, 'custody'),
++					};
++				} catch (err) { formError(form, err); return; }
++				api('POST', ctx.urls.api.assetCreate, body).then(function (data) {
++					toast(tr('Asset created.'));
++					loadAssets(data.asset && data.asset.assetKey);
++				}).catch(function (err) { formError(form, err); });
++			});
++			detailHost.appendChild(form);
++			name.focus();
++		}
++
++		function loadAsset(assetKey) {
++			setBusy(detailHost, true);
++			clear(detailHost);
++			api('GET', keyUrl(ctx.urls.api.assetByKey, assetKey)).then(function (data) {
++				setBusy(detailHost, false);
++				var asset = data.asset || {};
++				var section = el('section', { className: 'iv-section' });
++				section.appendChild(el('h2', { text: asset.name || tr('Asset') }));
++				section.appendChild(el('p', { className: 'iv-muted', text: tr('Stable key {key} · revision {revision} · status {status}', { key: asset.assetKey, revision: asset.revision, status: asset.status }) }));
++
++				var detailForm = el('form', { className: 'iv-form' });
++				detailForm.appendChild(el('h3', { text: tr('Asset details') }));
++				var detailFields = {
++					name: textInput('name', asset.name), assetTag: textInput('assetTag', asset.assetTag), serialNumber: textInput('serialNumber', asset.serialNumber),
++					acquiredOn: textInput('acquiredOn', asset.acquiredOn, 'date'), warrantyUntil: textInput('warrantyUntil', asset.warrantyUntil, 'date'),
++				};
++				Object.keys(detailFields).forEach(function (key) { detailForm.appendChild(field(tr(key), detailFields[key])); });
++				var desc = el('textarea', { className: 'iv-input', name: 'description', rows: 3 }); desc.value = asset.description || '';
++				detailForm.appendChild(field(tr('Description'), desc));
++				detailForm.appendChild(btn(tr('Save details'), { type: 'submit', primary: true, className: 'iv-btn iv-btn--primary' }));
++				detailForm.addEventListener('submit', function (event) {
++					event.preventDefault();
++					var fd = new FormData(detailForm);
++					api('PUT', keyUrl(ctx.urls.api.assetDetails, assetKey), {
++						expectedRevision: asset.revision,
++						name: fd.get('name'), assetTag: fd.get('assetTag'), serialNumber: fd.get('serialNumber'), description: fd.get('description'),
++						acquiredOn: fd.get('acquiredOn') || null, warrantyUntil: fd.get('warrantyUntil') || null,
++					}).then(function () { toast(tr('Asset details saved.')); loadAssets(assetKey); }).catch(function (err) { formError(detailForm, err); });
++				});
++				section.appendChild(detailForm);
++
++				var ownerForm = el('form', { className: 'iv-form' });
++				var owners = (asset.owners || []).map(function (owner) { return { ownerKind: owner.ownerKind, personId: owner.personId, companyName: owner.companyName, shareBps: owner.shareBps }; });
++				ownerForm.appendChild(el('h3', { text: tr('Ownership shares') }));
++				ownerForm.appendChild(jsonField(tr('Owners as JSON'), 'owners', owners, tr('Use ownerKind person with personId, or company with companyName. Shares must total 10000 basis points.')));
++				ownerForm.appendChild(btn(tr('Save ownership shares'), { type: 'submit', primary: true, className: 'iv-btn iv-btn--primary' }));
++				ownerForm.addEventListener('submit', function (event) {
++					event.preventDefault();
++					var body;
++					try { body = { expectedRevision: asset.revision, owners: parseJsonField(ownerForm, 'owners') }; } catch (err) { formError(ownerForm, err); return; }
++					api('PUT', keyUrl(ctx.urls.api.assetOwners, assetKey), body).then(function () { toast(tr('Ownership shares saved.')); loadAssets(assetKey); }).catch(function (err) { formError(ownerForm, err); });
++				});
++				section.appendChild(ownerForm);
++
++				var custodyForm = el('form', { className: 'iv-form' });
++				var custody = { kind: asset.custody.kind, personId: asset.custody.personId, companyName: asset.custody.companyName, locationId: asset.locationId };
++				custodyForm.appendChild(el('h3', { text: tr('Custody and location') }));
++				custodyForm.appendChild(jsonField(tr('Custody as JSON'), 'custody', custody, tr('Use kind unassigned, person, or company. Location must be active and visible to you.')));
++				custodyForm.appendChild(btn(tr('Save custody'), { type: 'submit', primary: true, className: 'iv-btn iv-btn--primary' }));
++				custodyForm.addEventListener('submit', function (event) {
++					event.preventDefault();
++					var body;
++					try { body = { expectedRevision: asset.revision, custody: parseJsonField(custodyForm, 'custody') }; } catch (err) { formError(custodyForm, err); return; }
++					api('PUT', keyUrl(ctx.urls.api.assetCustody, assetKey), body).then(function () { toast(tr('Custody saved.')); loadAssets(assetKey); }).catch(function (err) { formError(custodyForm, err); });
++				});
++				section.appendChild(custodyForm);
++
++				var statusForm = el('form', { className: 'iv-form' });
++				var status = el('select', { className: 'iv-input', name: 'status' });
++				['active', 'lost', 'retired'].forEach(function (value) { var option = el('option', { value: value, text: tr(value) }); if (value === asset.status) option.selected = true; status.appendChild(option); });
++				statusForm.appendChild(el('h3', { text: tr('Asset status') }));
++				statusForm.appendChild(field(tr('Status'), status));
++				statusForm.appendChild(btn(tr('Save status'), { type: 'submit', className: 'iv-btn' }));
++				statusForm.addEventListener('submit', function (event) {
++					event.preventDefault();
++					api('PUT', keyUrl(ctx.urls.api.assetStatus, assetKey), { expectedRevision: asset.revision, status: status.value })
++						.then(function () { toast(tr('Asset status saved.')); loadAssets(assetKey); }).catch(function (err) { formError(statusForm, err); });
++				});
++				section.appendChild(statusForm);
++
++				api('GET', keyUrl(ctx.urls.api.assetHistory, assetKey) + '?limit=50').then(function (history) {
++					var rows = Array.isArray(history.items) ? history.items : [];
++					var historySection = el('section', { className: 'iv-section' }, [el('h3', { text: tr('Asset history') })]);
++					if (!rows.length) historySection.appendChild(el('p', { className: 'iv-muted', text: tr('No asset history yet.') }));
++					rows.forEach(function (eventRow) {
++						historySection.appendChild(el('p', { className: 'iv-history-row', text: tr('Revision {revision} · {event} · {date} · {actor}', {
++							revision: eventRow.revision, event: eventRow.eventType, date: new Date(Number(eventRow.createdAt) * 1000).toLocaleString(), actor: eventRow.actorUid,
++						}) }));
++					});
++					if (history.nextBeforeId) historySection.appendChild(el('p', { className: 'iv-muted', text: tr('More history is available through the history API cursor.') }));
++					section.appendChild(historySection);
++				}).catch(function () {});
++				detailHost.appendChild(section);
++			}).catch(function (err) {
++				setBusy(detailHost, false);
++				detailHost.appendChild(loadErrorPanel(err.message, function () { loadAsset(assetKey); }));
++			});
++		}
++
++		loadAssets(null);
++	}
++
+ 	function renderPeople(ctx) {
+ 		var mount = ctx.mount;
+ 		setBusy(mount, true);
+@@ -9090,6 +9309,7 @@
+ 			case 'movements': renderMovements(ctx); break;
+ 			case 'reports': renderReports(ctx); break;
+ 			case 'people': renderPeople(ctx); break;
++			case 'assets': renderAssets(ctx); break;
+ 			case 'person-detail': renderPersonDetail(ctx); break;
+ 			case 'stocktake': renderStocktake(ctx); break;
+ 			case 'stocktake-new': renderStocktakeNewPage(ctx); break;
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -28,6 +28,7 @@
+ use OCA\InventoryCheck\Repair\ScrubStaleAclSubjects;
+ use OCA\InventoryCheck\Repair\UninstallDropTables;
+ use OCA\InventoryCheck\Service\AccessControlService;
++use OCA\InventoryCheck\Service\AssetService;
+ use OCA\InventoryCheck\Service\BalanceService;
+ use OCA\InventoryCheck\Service\Clock;
+ use OCA\InventoryCheck\Service\CsvExportService;
+@@ -228,6 +229,16 @@
+ 				$c->get(Clock::class),
+ 			);
+ 		});
++		$context->registerService(AssetService::class, static function ($c): AssetService {
++			return new AssetService(
++				$c->get(IDBConnection::class),
++				$c->get(AccessControlService::class),
++				$c->get(Clock::class),
++				$c->get(\OCA\InventoryCheck\Db\PersonMapper::class),
++				$c->get(LocationService::class),
++				$c->get(ILockingProvider::class),
++			);
++		});
+ 		$context->registerService(\OCA\InventoryCheck\Service\LoanService::class, static function ($c): \OCA\InventoryCheck\Service\LoanService {
+ 			return new \OCA\InventoryCheck\Service\LoanService(
+ 				$c->get(\OCA\InventoryCheck\Db\LoanMapper::class),
+--- /dev/null
++++ b/lib/Controller/AssetController.php
+@@ -0,0 +1,146 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\InventoryCheck\Controller;
++
++use OCA\InventoryCheck\AppInfo\Application;
++use OCA\InventoryCheck\Service\AccessControlService;
++use OCA\InventoryCheck\Service\AssetService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IRequest;
++
++/** Office-only serialized asset API. It never writes quantity-stock movements. */
++final class AssetController extends Controller
++{
++	public function __construct(
++		IRequest $request,
++		private readonly AssetService $assets,
++		private readonly AccessControlService $access,
++	) {
++		parent::__construct(Application::APP_ID, $request);
++	}
++
++	#[NoAdminRequired]
++	public function index(): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		$afterId = $this->request->getParam('afterId');
++		$status = $this->request->getParam('status');
++		return new JSONResponse($this->assets->list(
++			$uid,
++			(int)$this->request->getParam('limit', 50),
++			$afterId === null || $afterId === '' ? null : (int)$afterId,
++			$status === null || $status === '' ? null : (string)$status,
++		));
++	}
++
++	#[NoAdminRequired]
++	public function show(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse(['asset' => $this->assets->read($uid, $assetKey)]);
++	}
++
++	#[NoAdminRequired]
++	public function history(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		$beforeId = $this->request->getParam('beforeId');
++		return new JSONResponse($this->assets->history(
++			$uid,
++			$assetKey,
++			$beforeId === null || $beforeId === '' ? null : (int)$beforeId,
++			(int)$this->request->getParam('limit', 50),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function create(): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse(['asset' => $this->assets->create($uid, $this->createInput())], 201);
++	}
++
++	#[NoAdminRequired]
++	public function updateDetails(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse(['asset' => $this->assets->updateDetails(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('expectedRevision', 0),
++			$this->detailPatch(),
++		)]);
++	}
++
++	#[NoAdminRequired]
++	public function updateOwners(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		$owners = $this->request->getParam('owners', []);
++		return new JSONResponse(['asset' => $this->assets->setOwners(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('expectedRevision', 0),
++			is_array($owners) ? $owners : [],
++		)]);
++	}
++
++	#[NoAdminRequired]
++	public function updateCustody(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		$custody = $this->request->getParam('custody', []);
++		return new JSONResponse(['asset' => $this->assets->updateCustody(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('expectedRevision', 0),
++			is_array($custody) ? $custody : [],
++		)]);
++	}
++
++	#[NoAdminRequired]
++	public function updateStatus(string $assetKey): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		return new JSONResponse(['asset' => $this->assets->changeStatus(
++			$uid,
++			$assetKey,
++			(int)$this->request->getParam('expectedRevision', 0),
++			(string)$this->request->getParam('status', ''),
++		)]);
++	}
++
++	/** @return array<string,mixed> */
++	private function createInput(): array
++	{
++		$params = $this->request->getParams();
++		$input = [];
++		foreach (['name', 'assetTag', 'description', 'serialNumber', 'acquiredOn', 'warrantyUntil', 'owners', 'custody'] as $field) {
++			if (array_key_exists($field, $params)) {
++				$input[$field] = $params[$field];
++			}
++		}
++		return $input;
++	}
++
++	/** @return array<string,mixed> */
++	private function detailPatch(): array
++	{
++		$params = $this->request->getParams();
++		$patch = [];
++		foreach (['name', 'assetTag', 'description', 'serialNumber', 'acquiredOn', 'warrantyUntil'] as $field) {
++			if (array_key_exists($field, $params)) {
++				$patch[$field] = $params[$field];
++			}
++		}
++		return $patch;
++	}
++}
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -6,6 +6,7 @@
+ 
+ use OCA\InventoryCheck\AppInfo\Application;
+ use OCA\InventoryCheck\Service\AccessControlService;
++use OCA\InventoryCheck\Service\AssetService;
+ use OCA\InventoryCheck\Service\LicenseService;
+ use OCA\InventoryCheck\Service\LocationAclService;
+ use OCA\InventoryCheck\Service\LocationScanPolicy;
+@@ -41,6 +42,7 @@
+ 		private readonly SettingsSectionCatalog $settingsSections,
+ 		private readonly ProductLookupService $productLookup,
+ 		private readonly LicenseService $license,
++		private readonly AssetService $assets,
+ 		private readonly \OCA\InventoryCheck\ConfigTransfer\TransferReceiptStore $transferReceipts,
+ 	) {
+ 		parent::__construct(Application::APP_ID, $request);
+@@ -128,6 +130,19 @@
+ 		);
+ 	}
+ 
++	/** Serialized assets are office-only and require the additive 1022 schema. */
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function assets(): Response
++	{
++		$uid = $this->access->currentUserId();
++		$this->access->requireOffice($uid);
++		if (!$this->assets->supportsAssets()) {
++			return new NotFoundResponse();
++		}
++		return $this->page('assets', 'Assets', 'Serialized assets, ownership shares, custody, and history');
++	}
++
+ 	/** F2: person detail — open loans, history, erasure. */
+ 	#[NoAdminRequired]
+ 	#[NoCSRFRequired]
+@@ -279,6 +294,7 @@
+ 				'movements' => $this->urlGenerator->linkToRoute('inventorycheck.page.movements'),
+ 				'reports' => $this->urlGenerator->linkToRoute('inventorycheck.page.reports'),
+ 				'people' => $this->urlGenerator->linkToRoute('inventorycheck.page.people'),
++				'assets' => $this->urlGenerator->linkToRoute('inventorycheck.page.assets'),
+ 				'personDetail' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.page.person'),
+ 				'stocktake' => $this->urlGenerator->linkToRoute('inventorycheck.page.stocktake'),
+ 				'stocktakeNew' => $this->urlGenerator->linkToRoute('inventorycheck.page.stocktakeNew'),
+@@ -357,6 +373,14 @@
+ 				'licenseSeats' => $this->urlGenerator->linkToRoute('inventorycheck.license.seats'),
+ 				'licenseDevices' => $this->urlGenerator->linkToRoute('inventorycheck.license.devices'),
+ 				'personsSearch' => $this->urlGenerator->linkToRoute('inventorycheck.person.search'),
++				'assets' => $this->urlGenerator->linkToRoute('inventorycheck.asset.index'),
++				'assetCreate' => $this->urlGenerator->linkToRoute('inventorycheck.asset.create'),
++				'assetByKey' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.show', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetHistory' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.history', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetDetails' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateDetails', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetOwners' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateOwners', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetCustody' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateCustody', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetStatus' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateStatus', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
+ 				'persons' => $this->urlGenerator->linkToRoute('inventorycheck.person.create'),
+ 				'personById' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.person.show'),
+ 				'personLoans' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.person.loans'),
+--- /dev/null
++++ b/lib/Migration/Version1022Date20261210090000.php
+@@ -0,0 +1,110 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++declare(strict_types=1);
++
++namespace OCA\InventoryCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** P2 serialized asset registry, separate from quantity-tracked stock items. */
++class Version1022Date20261210090000 extends SimpleMigrationStep
++{
++	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++	{
++		/** @var ISchemaWrapper $schema */
++		$schema = $schemaClosure();
++
++		if (!$schema->hasTable('iv_assets')) {
++			$t = $schema->createTable('iv_assets');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('asset_key', Types::STRING, ['length' => 32, 'notnull' => true]);
++			$t->addColumn('asset_tag', Types::STRING, ['length' => 64, 'notnull' => false]);
++			$t->addColumn('name', Types::STRING, ['length' => 255, 'notnull' => true]);
++			$t->addColumn('description', Types::TEXT, ['notnull' => false]);
++			$t->addColumn('serial_number', Types::STRING, ['length' => 128, 'notnull' => false]);
++			$t->addColumn('acquired_on', Types::DATE, ['notnull' => false]);
++			$t->addColumn('warranty_until', Types::DATE, ['notnull' => false]);
++			$t->addColumn('status', Types::STRING, ['length' => 16, 'notnull' => true, 'default' => 'active']);
++			$t->addColumn('location_id', Types::BIGINT, ['notnull' => false]);
++			$t->addColumn('custodian_kind', Types::STRING, ['length' => 16, 'notnull' => true, 'default' => 'unassigned']);
++			$t->addColumn('custodian_person_id', Types::BIGINT, ['notnull' => false]);
++			$t->addColumn('custodian_company_name', Types::STRING, ['length' => 255, 'notnull' => false]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true, 'default' => 1]);
++			$t->addColumn('owner_revision', Types::INTEGER, ['notnull' => true, 'default' => 1]);
++			$t->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++			$t->addColumn('created_at', Types::INTEGER, ['notnull' => true, 'unsigned' => true]);
++			$t->addColumn('updated_at', Types::INTEGER, ['notnull' => true, 'unsigned' => true]);
++			$t->setPrimaryKey(['id'], 'iv_asset_pk');
++			$t->addUniqueIndex(['asset_key'], 'iv_asset_key_uq');
++			$t->addIndex(['status', 'id'], 'iv_asset_status_idx');
++			$t->addIndex(['location_id', 'status'], 'iv_asset_loc_idx');
++			$t->addForeignKeyConstraint($schema->getTable('iv_locations'), ['location_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_asset_loc_fk');
++			$t->addForeignKeyConstraint($schema->getTable('iv_persons'), ['custodian_person_id'], ['id'], ['onDelete' => 'SET NULL'], 'iv_asset_cust_p_fk');
++		}
++
++		// Only active assets reserve a tag. Historical retired/lost asset rows keep
++		// their original tag while this table enforces active uniqueness atomically.
++		if (!$schema->hasTable('iv_asset_tags')) {
++			$t = $schema->createTable('iv_asset_tags');
++			$t->addColumn('asset_tag', Types::STRING, ['length' => 64, 'notnull' => true]);
++			$t->addColumn('asset_id', Types::BIGINT, ['notnull' => true]);
++			$t->setPrimaryKey(['asset_tag'], 'iv_atag_pk');
++			$t->addUniqueIndex(['asset_id'], 'iv_atag_asset_uq');
++			$t->addForeignKeyConstraint($schema->getTable('iv_assets'), ['asset_id'], ['id'], ['onDelete' => 'CASCADE'], 'iv_atag_asset_fk');
++		}
++
++		if (!$schema->hasTable('iv_asset_owner_revs')) {
++			$t = $schema->createTable('iv_asset_owner_revs');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('asset_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++			$t->addColumn('actor_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++			$t->addColumn('created_at', Types::INTEGER, ['notnull' => true, 'unsigned' => true]);
++			$t->setPrimaryKey(['id'], 'iv_aor_pk');
++			$t->addUniqueIndex(['asset_id', 'revision'], 'iv_aor_rev_uq');
++			$t->addForeignKeyConstraint($schema->getTable('iv_assets'), ['asset_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_aor_asset_fk');
++		}
++
++		if (!$schema->hasTable('iv_asset_shares')) {
++			$t = $schema->createTable('iv_asset_shares');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('owner_revision_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('owner_key', Types::STRING, ['length' => 66, 'notnull' => true]);
++			$t->addColumn('owner_kind', Types::STRING, ['length' => 16, 'notnull' => true]);
++			$t->addColumn('person_id', Types::BIGINT, ['notnull' => false]);
++			$t->addColumn('company_name', Types::STRING, ['length' => 255, 'notnull' => false]);
++			$t->addColumn('share_bps', Types::INTEGER, ['notnull' => true]);
++			$t->setPrimaryKey(['id'], 'iv_as_pk');
++			$t->addUniqueIndex(['owner_revision_id', 'owner_key'], 'iv_as_owner_uq');
++			$t->addIndex(['person_id'], 'iv_as_person_idx');
++			$t->addForeignKeyConstraint($schema->getTable('iv_asset_owner_revs'), ['owner_revision_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_as_rev_fk');
++			$t->addForeignKeyConstraint($schema->getTable('iv_persons'), ['person_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_as_person_fk');
++		}
++
++		if (!$schema->hasTable('iv_asset_events')) {
++			$t = $schema->createTable('iv_asset_events');
++			$t->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++			$t->addColumn('asset_id', Types::BIGINT, ['notnull' => true]);
++			$t->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++			$t->addColumn('event_type', Types::STRING, ['length' => 24, 'notnull' => true]);
++			$t->addColumn('snapshot_json', Types::TEXT, ['notnull' => true]);
++			$t->addColumn('actor_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++			$t->addColumn('created_at', Types::INTEGER, ['notnull' => true, 'unsigned' => true]);
++			$t->setPrimaryKey(['id'], 'iv_aev_pk');
++			$t->addUniqueIndex(['asset_id', 'revision'], 'iv_aev_rev_uq');
++			$t->addIndex(['asset_id', 'id'], 'iv_aev_asset_idx');
++			$t->addForeignKeyConstraint($schema->getTable('iv_assets'), ['asset_id'], ['id'], ['onDelete' => 'RESTRICT'], 'iv_aev_asset_fk');
++		}
++
++		return $schema;
++	}
++}
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -21,6 +21,11 @@
+ {
+ 	/** @var list<string> */
+ 	public const EXPECTED_TABLES = [
++		'iv_asset_events',
++		'iv_asset_owner_revs',
++		'iv_asset_shares',
++		'iv_asset_tags',
++		'iv_assets',
+ 		'iv_balances',
+ 		'iv_cc_camp',
+ 		'iv_cc_line',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -45,6 +45,11 @@
+ 	 * Kept in sync by the DB-standards linter.
+ 	 */
+ 	public const TABLES = [
++		'iv_asset_events',
++		'iv_asset_owner_revs',
++		'iv_asset_shares',
++		'iv_asset_tags',
++		'iv_assets',
+ 		'iv_balances',
+ 		'iv_cc_camp',
+ 		'iv_cc_line',
+--- /dev/null
++++ b/lib/Service/AssetService.php
+@@ -0,0 +1,731 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++declare(strict_types=1);
++
++namespace OCA\InventoryCheck\Service;
++
++use OCA\InventoryCheck\Db\PersonMapper;
++use OCA\InventoryCheck\Db\UniqueViolation;
++use OCA\InventoryCheck\Exception\ConflictException;
++use OCA\InventoryCheck\Exception\NotFoundException;
++use OCA\InventoryCheck\Exception\ValidationException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\Lock\ILockingProvider;
++use OCP\Lock\LockedException;
++
++/** Durable serialized-asset registry; this service never changes stock counts. */
++final class AssetService
++{
++	private const STATUSES = ['active', 'lost', 'retired'];
++
++	public function __construct(
++		private readonly IDBConnection $db,
++		private readonly AccessControlService $access,
++		private readonly Clock $clock,
++		private readonly PersonMapper $people,
++		private readonly LocationService $locations,
++		private readonly ILockingProvider $locking,
++	) {
++	}
++
++	/** True only after the additive asset migration is applied. */
++	public function supportsAssets(): bool
++	{
++		foreach (['iv_assets', 'iv_asset_tags', 'iv_asset_owner_revs', 'iv_asset_shares', 'iv_asset_events'] as $table) {
++			if (!$this->db->tableExists($table)) {
++				return false;
++			}
++		}
++		return true;
++	}
++
++	/** @param array<string,mixed> $input */
++	public function previewCreate(string $actorUid, array $input): array
++	{
++		$this->assertAvailable($actorUid);
++		$details = $this->normaliseDetails($input, []);
++		$owners = $this->publicOwners($this->normaliseOwners($input['owners'] ?? null));
++		$custody = $this->normaliseCustody($input['custody'] ?? null);
++		$this->validateLocation($actorUid, $custody['locationId']);
++		return ['details' => $details, 'owners' => $owners, 'custody' => $custody];
++	}
++
++	/** @param array<string,mixed> $patch */
++	public function previewDetails(string $actorUid, string $assetKey, array $patch): array
++	{
++		$this->assertAvailable($actorUid);
++		$row = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $row);
++		return $this->normaliseDetails($patch, $row);
++	}
++
++	/** @param list<array<string,mixed>> $owners */
++	public function previewOwners(string $actorUid, array $owners): array
++	{
++		$this->assertAvailable($actorUid);
++		return $this->publicOwners($this->normaliseOwners($owners));
++	}
++
++	/** @param array<string,mixed> $custody */
++	public function previewCustody(string $actorUid, array $custody): array
++	{
++		$this->assertAvailable($actorUid);
++		$clean = $this->normaliseCustody($custody);
++		$this->validateLocation($actorUid, $clean['locationId']);
++		return $clean;
++	}
++
++	public function previewStatus(string $actorUid, string $assetKey, string $status): string
++	{
++		$this->assertAvailable($actorUid);
++		if (!in_array($status, self::STATUSES, true)) {
++			throw new ValidationException('invalid_status');
++		}
++		$row = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $row);
++		$from = (string)$row['status'];
++		$allowed = match ($from) {
++			'active' => ['lost', 'retired'],
++			'lost' => ['active', 'retired'],
++			default => [],
++		};
++		if ($from !== $status && !in_array($status, $allowed, true)) {
++			throw new ConflictException('asset_state_transition_invalid');
++		}
++		return $status;
++	}
++
++	/** @param array<string,mixed> $input */
++	public function create(string $actorUid, array $input): array
++	{
++		$this->assertAvailable($actorUid);
++		$details = $this->normaliseDetails($input, []);
++		$owners = $this->normaliseOwners($input['owners'] ?? null);
++		$custody = $this->normaliseCustody($input['custody'] ?? null);
++		$this->validateLocation($actorUid, $custody['locationId']);
++		$assetKey = bin2hex(random_bytes(16));
++		$now = $this->clock->now();
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
++		try {
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('iv_assets')->values([
++				'asset_key' => $qb->createNamedParameter($assetKey),
++				'asset_tag' => $this->param($qb, $details['assetTag']),
++				'name' => $qb->createNamedParameter($details['name']),
++				'description' => $this->param($qb, $details['description']),
++				'serial_number' => $this->param($qb, $details['serialNumber']),
++				'acquired_on' => $this->param($qb, $details['acquiredOn']),
++				'warranty_until' => $this->param($qb, $details['warrantyUntil']),
++				'status' => $qb->createNamedParameter('active'),
++				'location_id' => $this->param($qb, $custody['locationId']),
++				'custodian_kind' => $qb->createNamedParameter($custody['kind']),
++				'custodian_person_id' => $this->param($qb, $custody['personId']),
++				'custodian_company_name' => $this->param($qb, $custody['companyName']),
++				'revision' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT),
++				'owner_revision' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT),
++				'created_by' => $qb->createNamedParameter($actorUid),
++				'created_at' => $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT),
++				'updated_at' => $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT),
++			]);
++			$qb->executeStatement();
++			$id = (int)$this->db->lastInsertId('iv_assets');
++			if ($details['assetTag'] !== null) {
++				$this->reserveActiveTag($details['assetTag'], $id);
++			}
++			$this->insertOwnerRevision($id, 1, $actorUid, $now, $owners);
++			$row = $this->findById($id);
++			$snapshot = $this->shape($row);
++			$this->insertEvent($id, 1, 'created', ['before' => null, 'after' => $snapshot], $actorUid, $now);
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
++			return $snapshot;
++		} catch (\Throwable $e) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
++				$this->db->rollBack();
++			}
++			if (UniqueViolation::is($e)) {
++				throw new ConflictException('asset_tag_exists');
++			}
++			throw $e;
++		}
++	}
++
++	/** @return array{items:list<array<string,mixed>>,nextAfterId:?int} */
++	public function list(string $actorUid, int $limit = 50, ?int $afterId = null, ?string $status = null): array
++	{
++		$this->assertAvailable($actorUid);
++		$limit = max(1, min(100, $limit));
++		if ($afterId !== null && $afterId < 1) {
++			throw new ValidationException('invalid_cursor');
++		}
++		if ($status !== null && !in_array($status, self::STATUSES, true)) {
++			throw new ValidationException('invalid_status');
++		}
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_assets');
++		if ($afterId !== null) {
++			$qb->where($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)));
++		}
++		if ($status !== null) {
++			$qb->andWhere($qb->expr()->eq('status', $qb->createNamedParameter($status)));
++		}
++		$qb->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$rows = [];
++		while (($row = $result->fetch()) !== false) {
++			$rows[] = $row;
++		}
++		$result->closeCursor();
++		$hasMore = count($rows) > $limit;
++		if ($hasMore) {
++			array_pop($rows);
++		}
++		$items = [];
++		foreach ($rows as $row) {
++			try {
++				$this->assertAssetLocationAccess($actorUid, $row);
++				$items[] = $this->shape($row);
++			} catch (NotFoundException) {
++				// An inaccessible location is indistinguishable from an absent asset.
++			}
++		}
++		return ['items' => $items, 'nextAfterId' => $hasMore && $rows !== [] ? (int)$rows[count($rows) - 1]['id'] : null];
++	}
++
++	public function read(string $actorUid, string $assetKey): array
++	{
++		$this->assertAvailable($actorUid);
++		$row = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $row);
++		return $this->shape($row);
++	}
++
++	public function readById(string $actorUid, int $id): array
++	{
++		$this->assertAvailable($actorUid);
++		if ($id < 1) {
++			throw new NotFoundException('asset_not_found');
++		}
++		$row = $this->findById($id);
++		$this->assertAssetLocationAccess($actorUid, $row);
++		return $this->shape($row);
++	}
++
++	/** @param array<string,mixed> $patch */
++	public function updateDetails(string $actorUid, string $assetKey, int $expectedRevision, array $patch): array
++	{
++		$this->assertAvailable($actorUid);
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'details_updated', function (array $row) use ($patch): array {
++			$next = $this->normaliseDetails($patch, $row);
++			return [
++				'asset_tag' => $next['assetTag'], 'name' => $next['name'], 'description' => $next['description'],
++				'serial_number' => $next['serialNumber'], 'acquired_on' => $next['acquiredOn'], 'warranty_until' => $next['warrantyUntil'],
++			];
++		});
++	}
++
++	/** @param list<array<string,mixed>> $owners */
++	public function setOwners(string $actorUid, string $assetKey, int $expectedRevision, array $owners): array
++	{
++		$this->assertAvailable($actorUid);
++		$clean = $this->normaliseOwners($owners);
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'owners_changed', function (array $row) use ($clean, $actorUid): array {
++			$ownerRevision = (int)$row['owner_revision'] + 1;
++			$ownerRevisionId = $this->insertOwnerRevision((int)$row['id'], $ownerRevision, $actorUid, $this->clock->now(), $clean);
++			return ['owner_revision' => $ownerRevision, '_owner_revision_id' => $ownerRevisionId];
++		});
++	}
++
++	/** @param array<string,mixed> $custody */
++	public function updateCustody(string $actorUid, string $assetKey, int $expectedRevision, array $custody): array
++	{
++		$this->assertAvailable($actorUid);
++		$clean = $this->normaliseCustody($custody);
++		$this->validateLocation($actorUid, $clean['locationId']);
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'custody_changed', static fn (array $row): array => [
++			'location_id' => $clean['locationId'],
++			'custodian_kind' => $clean['kind'],
++			'custodian_person_id' => $clean['personId'],
++			'custodian_company_name' => $clean['companyName'],
++		]);
++	}
++
++	public function changeStatus(string $actorUid, string $assetKey, int $expectedRevision, string $status): array
++	{
++		$this->assertAvailable($actorUid);
++		if (!in_array($status, self::STATUSES, true)) {
++			throw new ValidationException('invalid_status');
++		}
++		return $this->mutate($actorUid, $assetKey, $expectedRevision, 'status_changed', static function (array $row) use ($status): array {
++			$from = (string)$row['status'];
++			$allowed = match ($from) {
++				'active' => ['lost', 'retired'],
++				'lost' => ['active', 'retired'],
++				'retired' => [],
++				default => [],
++			};
++			if ($from !== $status && !in_array($status, $allowed, true)) {
++				throw new ConflictException('asset_state_transition_invalid');
++			}
++			return ['status' => $status];
++		});
++	}
++
++	/** @return array{items:list<array<string,mixed>>,nextBeforeId:?int} */
++	public function history(string $actorUid, string $assetKey, ?int $beforeId = null, int $limit = 50): array
++	{
++		$this->assertAvailable($actorUid);
++		$asset = $this->findByKey($assetKey);
++		$this->assertAssetLocationAccess($actorUid, $asset);
++		$limit = max(1, min(100, $limit));
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id', 'revision', 'event_type', 'snapshot_json', 'actor_uid', 'created_at')
++			->from('iv_asset_events')->where($qb->expr()->eq('asset_id', $qb->createNamedParameter((int)$asset['id'], IQueryBuilder::PARAM_INT)));
++		if ($beforeId !== null) {
++			if ($beforeId < 1) {
++				throw new ValidationException('invalid_cursor');
++			}
++			$qb->andWhere($qb->expr()->lt('id', $qb->createNamedParameter($beforeId, IQueryBuilder::PARAM_INT)));
++		}
++		$qb->orderBy('id', 'DESC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$rows = [];
++		while (($row = $result->fetch()) !== false) {
++			$decoded = json_decode((string)$row['snapshot_json'], true);
++			$rows[] = [
++				'id' => (int)$row['id'], 'revision' => (int)$row['revision'], 'eventType' => (string)$row['event_type'],
++				'snapshot' => is_array($decoded) ? $decoded : [], 'actorUid' => (string)$row['actor_uid'], 'createdAt' => (int)$row['created_at'],
++			];
++		}
++		$result->closeCursor();
++		$hasMore = count($rows) > $limit;
++		if ($hasMore) {
++			array_pop($rows);
++		}
++		return ['items' => $rows, 'nextBeforeId' => $hasMore && $rows !== [] ? $rows[count($rows) - 1]['id'] : null];
++	}
++
++	/** @param callable(array<string,mixed>):array<string,mixed> $change */
++	private function mutate(string $actorUid, string $assetKey, int $expectedRevision, string $eventType, callable $change): array
++	{
++		if ($expectedRevision < 1) {
++			throw new ValidationException('invalid_revision');
++		}
++		return $this->withAssetLock($assetKey, function () use ($actorUid, $assetKey, $expectedRevision, $eventType, $change): array {
++			$ownsTransaction = !$this->db->inTransaction();
++			if ($ownsTransaction) {
++				$this->db->beginTransaction();
++			}
++			try {
++				$beforeRow = $this->findByKey($assetKey);
++				$this->assertAssetLocationAccess($actorUid, $beforeRow);
++				if ((int)$beforeRow['revision'] !== $expectedRevision) {
++					throw new ConflictException('asset_revision_conflict');
++				}
++				$before = $this->shape($beforeRow);
++				$delta = $change($beforeRow);
++				$ownerRevisionId = $delta['_owner_revision_id'] ?? null;
++				unset($delta['_owner_revision_id']);
++				$revision = $expectedRevision + 1;
++				$delta['revision'] = $revision;
++				$delta['updated_at'] = $this->clock->now();
++				$qb = $this->db->getQueryBuilder();
++				$qb->update('iv_assets');
++				foreach ($delta as $field => $value) {
++					$qb->set($field, $this->param($qb, $value));
++				}
++				$qb->where($qb->expr()->eq('id', $qb->createNamedParameter((int)$beforeRow['id'], IQueryBuilder::PARAM_INT)))
++					->andWhere($qb->expr()->eq('revision', $qb->createNamedParameter($expectedRevision, IQueryBuilder::PARAM_INT)));
++				if ($qb->executeStatement() !== 1) {
++					throw new ConflictException('asset_revision_conflict');
++				}
++				$afterRow = $this->findById((int)$beforeRow['id']);
++				$this->syncActiveTag((int)$beforeRow['id'], (string)$beforeRow['status'], $beforeRow['asset_tag'] === null ? null : (string)$beforeRow['asset_tag'], (string)$afterRow['status'], $afterRow['asset_tag'] === null ? null : (string)$afterRow['asset_tag']);
++				$after = $this->shape($afterRow);
++				$this->insertEvent((int)$beforeRow['id'], $revision, $eventType, ['before' => $before, 'after' => $after], $actorUid, (int)$afterRow['updated_at']);
++				if ($ownsTransaction) {
++					$this->db->commit();
++				}
++				return $after;
++			} catch (\Throwable $e) {
++				if ($ownsTransaction && $this->db->inTransaction()) {
++					$this->db->rollBack();
++				}
++				if (UniqueViolation::is($e)) {
++					throw new ConflictException('asset_tag_exists');
++				}
++				throw $e;
++			}
++		});
++	}
++
++	/** @param list<array<string,mixed>> $owners */
++	private function insertOwnerRevision(int $assetId, int $revision, string $actorUid, int $now, array $owners): int
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('iv_asset_owner_revs')->values([
++			'asset_id' => $qb->createNamedParameter($assetId, IQueryBuilder::PARAM_INT),
++			'revision' => $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT),
++			'actor_uid' => $qb->createNamedParameter($actorUid),
++			'created_at' => $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT),
++		]);
++		$qb->executeStatement();
++		$ownerRevisionId = (int)$this->db->lastInsertId('iv_asset_owner_revs');
++		foreach ($owners as $owner) {
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('iv_asset_shares')->values([
++				'owner_revision_id' => $qb->createNamedParameter($ownerRevisionId, IQueryBuilder::PARAM_INT),
++				'owner_key' => $qb->createNamedParameter($owner['ownerKey']),
++				'owner_kind' => $qb->createNamedParameter($owner['ownerKind']),
++				'person_id' => $this->param($qb, $owner['personId']),
++				'company_name' => $this->param($qb, $owner['companyName']),
++				'share_bps' => $qb->createNamedParameter($owner['shareBps'], IQueryBuilder::PARAM_INT),
++			]);
++			$qb->executeStatement();
++		}
++		return $ownerRevisionId;
++	}
++
++	private function insertEvent(int $assetId, int $revision, string $eventType, array $snapshot, string $actorUid, int $now): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('iv_asset_events')->values([
++			'asset_id' => $qb->createNamedParameter($assetId, IQueryBuilder::PARAM_INT),
++			'revision' => $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT),
++			'event_type' => $qb->createNamedParameter($eventType),
++			'snapshot_json' => $qb->createNamedParameter(json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)),
++			'actor_uid' => $qb->createNamedParameter($actorUid),
++			'created_at' => $qb->createNamedParameter($now, IQueryBuilder::PARAM_INT),
++		]);
++		$qb->executeStatement();
++	}
++
++	private function normaliseDetails(array $input, array $current): array
++	{
++		$name = array_key_exists('name', $input) ? trim((string)$input['name']) : (string)($current['name'] ?? '');
++		if ($name === '' || mb_strlen($name) > 255) {
++			throw new ValidationException('asset_name_invalid');
++		}
++		$tag = array_key_exists('assetTag', $input) ? $this->nullableText($input['assetTag'], 64) : ($current['asset_tag'] ?? null);
++		$description = array_key_exists('description', $input) ? $this->nullableText($input['description'], 4000) : ($current['description'] ?? null);
++		$serial = array_key_exists('serialNumber', $input) ? $this->nullableText($input['serialNumber'], 128) : ($current['serial_number'] ?? null);
++		$acquired = array_key_exists('acquiredOn', $input) ? $this->dateOrNull($input['acquiredOn'], 'acquiredOn') : ($current['acquired_on'] ?? null);
++		$warranty = array_key_exists('warrantyUntil', $input) ? $this->dateOrNull($input['warrantyUntil'], 'warrantyUntil') : ($current['warranty_until'] ?? null);
++		if ($acquired !== null && $warranty !== null && $warranty < $acquired) {
++			throw new ValidationException('warranty_before_acquisition');
++		}
++		return ['name' => $name, 'assetTag' => $tag, 'description' => $description, 'serialNumber' => $serial, 'acquiredOn' => $acquired, 'warrantyUntil' => $warranty];
++	}
++
++	/** @return list<array{ownerKey:string,ownerKind:string,personId:?int,companyName:?string,shareBps:int}> */
++	private function normaliseOwners(mixed $raw): array
++	{
++		if (!is_array($raw) || $raw === [] || count($raw) > 20) {
++			throw new ValidationException('owners_required');
++		}
++		$owners = [];
++		$total = 0;
++		foreach ($raw as $owner) {
++			if (!is_array($owner) || !is_string($owner['ownerKind'] ?? null) || !is_int($owner['shareBps'] ?? null)) {
++				throw new ValidationException('owner_share_invalid');
++			}
++			$kind = $owner['ownerKind'];
++			$share = $owner['shareBps'];
++			if ($share < 1 || $share > 10000) {
++				throw new ValidationException('owner_share_invalid');
++			}
++			if ($kind === 'person') {
++				$personId = $owner['personId'] ?? null;
++				if (!is_int($personId) || $personId < 1) {
++					throw new ValidationException('owner_person_invalid');
++				}
++				try {
++					$this->people->findById($personId);
++				} catch (\Throwable) {
++					throw new ValidationException('owner_person_invalid');
++				}
++				$key = 'P:' . $personId;
++				$entry = ['ownerKey' => $key, 'ownerKind' => 'person', 'personId' => $personId, 'companyName' => null, 'shareBps' => $share];
++			} elseif ($kind === 'company') {
++				$name = trim((string)($owner['companyName'] ?? ''));
++				if ($name === '' || mb_strlen($name) > 255) {
++					throw new ValidationException('owner_company_invalid');
++				}
++				$key = 'C:' . hash('sha256', mb_strtolower(preg_replace('/\s+/u', ' ', $name) ?? $name));
++				$entry = ['ownerKey' => $key, 'ownerKind' => 'company', 'personId' => null, 'companyName' => $name, 'shareBps' => $share];
++			} else {
++				throw new ValidationException('owner_kind_invalid');
++			}
++			if (isset($owners[$key])) {
++				throw new ValidationException('duplicate_owner_share');
++			}
++			$owners[$key] = $entry;
++			$total += $share;
++		}
++		if ($total !== 10000) {
++			throw new ValidationException('owner_shares_must_total_10000_bps');
++		}
++		return array_values($owners);
++	}
++
++	/** @return array{kind:string,personId:?int,companyName:?string,locationId:?int} */
++	private function normaliseCustody(mixed $raw): array
++	{
++		if (!is_array($raw)) {
++			throw new ValidationException('custody_required');
++		}
++		$kind = $raw['kind'] ?? null;
++		$locationId = $raw['locationId'] ?? null;
++		if ($locationId !== null && (!is_int($locationId) || $locationId < 1)) {
++			throw new ValidationException('location_invalid');
++		}
++		if ($kind === 'unassigned') {
++			if (($raw['personId'] ?? null) !== null || trim((string)($raw['companyName'] ?? '')) !== '') {
++				throw new ValidationException('custody_invalid');
++			}
++			return ['kind' => 'unassigned', 'personId' => null, 'companyName' => null, 'locationId' => $locationId];
++		}
++		if ($kind === 'person') {
++			$personId = $raw['personId'] ?? null;
++			if (!is_int($personId) || $personId < 1) {
++				throw new ValidationException('custodian_invalid');
++			}
++			try {
++				$this->people->findById($personId);
++			} catch (\Throwable) {
++				throw new ValidationException('custodian_invalid');
++			}
++			return ['kind' => 'person', 'personId' => $personId, 'companyName' => null, 'locationId' => $locationId];
++		}
++		if ($kind === 'company') {
++			$name = trim((string)($raw['companyName'] ?? ''));
++			if ($name === '' || mb_strlen($name) > 255) {
++				throw new ValidationException('custodian_invalid');
++			}
++			return ['kind' => 'company', 'personId' => null, 'companyName' => $name, 'locationId' => $locationId];
++		}
++		throw new ValidationException('custody_kind_invalid');
++	}
++
++	private function validateLocation(string $actorUid, ?int $locationId): void
++	{
++		if ($locationId === null) {
++			return;
++		}
++		$location = $this->locations->get($actorUid, $locationId);
++		if (($location['active'] ?? false) !== true) {
++			throw new ValidationException('location_inactive');
++		}
++	}
++
++	private function assertAssetLocationAccess(string $actorUid, array $row): void
++	{
++		if ($row['location_id'] === null) {
++			return;
++		}
++		$this->locations->get($actorUid, (int)$row['location_id']);
++	}
++
++	private function dateOrNull(mixed $value, string $field): ?string
++	{
++		if ($value === null || $value === '') {
++			return null;
++		}
++		if (!is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value) !== 1) {
++			throw new ValidationException('date_invalid_' . $field);
++		}
++		$date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
++		if ($date === false || $date->format('Y-m-d') !== $value || (int)$date->format('Y') < 1) {
++			throw new ValidationException('date_invalid_' . $field);
++		}
++		return $value;
++	}
++
++	private function nullableText(mixed $value, int $maxLength): ?string
++	{
++		if ($value === null || $value === '') {
++			return null;
++		}
++		if (!is_string($value)) {
++			throw new ValidationException('asset_field_invalid');
++		}
++		$value = trim($value);
++		if ($value === '') {
++			return null;
++		}
++		if (mb_strlen($value) > $maxLength) {
++			throw new ValidationException('asset_field_too_long');
++		}
++		return $value;
++	}
++
++	private function findByKey(string $assetKey): array
++	{
++		if (preg_match('/^[a-f0-9]{32}$/D', $assetKey) !== 1) {
++			throw new NotFoundException('asset_not_found');
++		}
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_assets')->where($qb->expr()->eq('asset_key', $qb->createNamedParameter($assetKey)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			throw new NotFoundException('asset_not_found');
++		}
++		return $row;
++	}
++
++	private function findById(int $id): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('iv_assets')->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)));
++		$result = $qb->executeQuery();
++		$row = $result->fetch();
++		$result->closeCursor();
++		if ($row === false) {
++			throw new NotFoundException('asset_not_found');
++		}
++		return $row;
++	}
++
++	private function shape(array $row): array
++	{
++		$owners = [];
++		$ownerRev = (int)$row['owner_revision'];
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('s.owner_kind', 's.person_id', 's.company_name', 's.share_bps')
++			->from('iv_asset_shares', 's')->innerJoin('s', 'iv_asset_owner_revs', 'r', $qb->expr()->eq('r.id', 's.owner_revision_id'))
++			->where($qb->expr()->eq('r.asset_id', $qb->createNamedParameter((int)$row['id'], IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('r.revision', $qb->createNamedParameter($ownerRev, IQueryBuilder::PARAM_INT)))
++			->orderBy('s.owner_key', 'ASC');
++		$result = $qb->executeQuery();
++		while (($owner = $result->fetch()) !== false) {
++			$owners[] = $this->shapeOwner($owner);
++		}
++		$result->closeCursor();
++		$custodian = ['kind' => (string)$row['custodian_kind'], 'personId' => $row['custodian_person_id'] === null ? null : (int)$row['custodian_person_id'], 'companyName' => $row['custodian_company_name'] === null ? null : (string)$row['custodian_company_name']];
++		if ($custodian['kind'] === 'person') {
++			$custodian['displayName'] = $this->personName((int)$custodian['personId']);
++		}
++		return [
++			'id' => (int)$row['id'], 'assetKey' => (string)$row['asset_key'], 'assetTag' => $row['asset_tag'] === null ? null : (string)$row['asset_tag'],
++			'name' => (string)$row['name'], 'description' => $row['description'] === null ? null : (string)$row['description'],
++			'serialNumber' => $row['serial_number'] === null ? null : (string)$row['serial_number'],
++			'acquiredOn' => $row['acquired_on'] === null ? null : (string)$row['acquired_on'],
++			'warrantyUntil' => $row['warranty_until'] === null ? null : (string)$row['warranty_until'],
++			'status' => (string)$row['status'], 'revision' => (int)$row['revision'], 'ownerRevision' => $ownerRev,
++			'owners' => $owners, 'custody' => $custodian,
++			'locationId' => $row['location_id'] === null ? null : (int)$row['location_id'],
++			'createdBy' => (string)$row['created_by'], 'createdAt' => (int)$row['created_at'], 'updatedAt' => (int)$row['updated_at'],
++		];
++	}
++
++	private function shapeOwner(array $row): array
++	{
++		$personId = $row['person_id'] === null ? null : (int)$row['person_id'];
++		return [
++			'ownerKind' => (string)$row['owner_kind'], 'personId' => $personId,
++			'companyName' => $row['company_name'] === null ? null : (string)$row['company_name'],
++			'displayName' => $personId === null ? (string)$row['company_name'] : $this->personName($personId),
++			'shareBps' => (int)$row['share_bps'],
++		];
++	}
++
++	private function personName(int $id): string
++	{
++		try {
++			return (string)$this->people->findById($id)->getDisplayName();
++		} catch (\Throwable) {
++			return 'Person #' . $id;
++		}
++	}
++
++	private function withAssetLock(string $assetKey, callable $callback): mixed
++	{
++		$lock = 'inventorycheck_asset_' . substr(hash('sha256', $assetKey), 0, 24);
++		$attempts = 0;
++		while (true) {
++			try {
++				$this->locking->acquireLock($lock, ILockingProvider::LOCK_EXCLUSIVE);
++				break;
++			} catch (LockedException) {
++				if (++$attempts >= 40) {
++					throw new ConflictException('asset_locked');
++				}
++				usleep(25000);
++			}
++		}
++		try {
++			return $callback();
++		} finally {
++			$this->locking->releaseLock($lock, ILockingProvider::LOCK_EXCLUSIVE);
++		}
++	}
++
++	private function param(IQueryBuilder $qb, mixed $value): mixed
++	{
++		if ($value === null) {
++			return $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL);
++		}
++		return $qb->createNamedParameter($value);
++	}
++
++	private function reserveActiveTag(string $tag, int $assetId): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('iv_asset_tags')->values([
++			'asset_tag' => $qb->createNamedParameter($tag),
++			'asset_id' => $qb->createNamedParameter($assetId, IQueryBuilder::PARAM_INT),
++		]);
++		$qb->executeStatement();
++	}
++
++	private function syncActiveTag(int $assetId, string $oldStatus, ?string $oldTag, string $newStatus, ?string $newTag): void
++	{
++		$oldReserved = $oldStatus === 'active' ? $oldTag : null;
++		$newReserved = $newStatus === 'active' ? $newTag : null;
++		if ($oldReserved === $newReserved) {
++			return;
++		}
++		if ($oldReserved !== null) {
++			$qb = $this->db->getQueryBuilder();
++			$qb->delete('iv_asset_tags')->where($qb->expr()->eq('asset_id', $qb->createNamedParameter($assetId, IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('asset_tag', $qb->createNamedParameter($oldReserved)));
++			$qb->executeStatement();
++		}
++		if ($newReserved !== null) {
++			$this->reserveActiveTag($newReserved, $assetId);
++		}
++	}
++
++	private function assertAvailable(string $actorUid): void
++	{
++		$this->access->requireOffice($actorUid);
++		if (!$this->supportsAssets()) {
++			throw new \OCA\InventoryCheck\Exception\ConflictException('asset_support_migration_pending');
++		}
++	}
++
++	/** @param list<array{ownerKey:string,ownerKind:string,personId:?int,companyName:?string,shareBps:int}> $owners
++	 *  @return list<array{ownerKind:string,personId:?int,companyName:?string,shareBps:int}>
++	 */
++	private function publicOwners(array $owners): array
++	{
++		return array_map(static fn (array $owner): array => [
++			'ownerKind' => $owner['ownerKind'],
++			'personId' => $owner['personId'],
++			'companyName' => $owner['companyName'],
++			'shareBps' => $owner['shareBps'],
++		], $owners);
++	}
++}
+--- a/lib/Service/LocationService.php
++++ b/lib/Service/LocationService.php
+@@ -242,6 +242,20 @@
+ 			if ($this->cycleCampaigns->countOpenForLocation($id) > 0) {
+ 				throw new ConflictException('location_in_open_stocktake');
+ 			}
++			if ($this->db->tableExists('iv_assets')) {
++				$qb = $this->db->getQueryBuilder();
++				$qb->select('id')->from('iv_assets')
++					->where($qb->expr()->eq('location_id', $qb->createNamedParameter($id, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)))
++					->setMaxResults(1);
++				$result = $qb->executeQuery();
++				try {
++					if ($result->fetchOne() !== false) {
++						throw new ConflictException('location_has_assets');
++					}
++				} finally {
++					$result->closeCursor();
++				}
++			}
+ 			// Orphaned grants/favourites would silently reattach to an
+ 			// unrelated location after InnoDB auto-increment id reuse.
+ 			$this->locationAcl->purgeLocation($id);
+--- /dev/null
++++ b/templates/assets.php
+@@ -0,0 +1,10 @@
++<?php
++declare(strict_types=1);
++/** @var array $_ */
++/** @var \OCP\IL10N $l */
++require __DIR__ . '/common/page-start.php';
++?>
++<div id="iv-page-root" class="iv-page-root" aria-busy="true">
++	<p class="iv-loading"><?php p($l->t('Loading…')); ?></p>
++</div>
++<?php require __DIR__ . '/common/page-end.php'; ?>
+--- a/templates/common/navigation.php
++++ b/templates/common/navigation.php
+@@ -59,6 +59,7 @@
+ $isMovements = $activeNavId === 'movements';
+ $isReports = $activeNavId === 'reports';
+ $isPeople = $activeNavId === 'people';
++$isAssets = $activeNavId === 'assets';
+ $isStocktake = $activeNavId === 'stocktake';
+ $isSettings = $activeNavId === 'settings';
+ ?>
+@@ -113,6 +114,14 @@
+ 				</a>
+ 			</li>
+ 			<?php if ($isOffice): ?>
++				<li class="<?php p($isAssets ? 'active' : ''); ?>">
++					<a <?php if ($isAssets): ?>aria-current="page"<?php endif; ?> href="<?php p((string)($navUrls['assets'] ?? '#')); ?>"
++						title="<?php p($l->t('Assets: Ownership and custody')); ?>"
++						aria-label="<?php p($l->t('Go to assets')); ?>">
++						<span class="iv-nav__icon" aria-hidden="true"><?php print_unescaped($ivNavIcon('inbox')); ?></span>
++						<?php $ivNavLabel($l->t('Assets'), $l->t('Ownership and custody')); ?>
++					</a>
++				</li>
+ 				<li class="<?php p($isReports ? 'active' : ''); ?>">
+ 					<a <?php if ($isReports): ?>aria-current="page"<?php endif; ?> href="<?php p((string)($navUrls['reports'] ?? '#')); ?>"
+ 						title="<?php p($l->t('Reports: value and untouched stock')); ?>"
+--- a/templates/common/page-start.php
++++ b/templates/common/page-start.php
+@@ -36,6 +36,7 @@
+ 
+ $pageIcons = [
+ 	'dashboard' => 'layout-grid',
++	'assets' => 'inbox',
+ 	'items' => 'list-checks',
+ 	'item-detail' => 'list-checks',
+ 	'locations' => 'map-pin',

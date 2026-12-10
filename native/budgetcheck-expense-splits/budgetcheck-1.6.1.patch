@@ -1,0 +1,2068 @@
+--- /dev/null
++++ b/lib/Service/ExpenseSplit.php
+@@ -0,0 +1,175 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++/** Exact allocation of one existing ledger expense; no ledger rows are created. */
++final class ExpenseSplit
++{
++    public const MAX_ALLOCATIONS = 20;
++    public const MAX_MINOR = 9_999_999_999_999;
++    public const MAX_BASIS_POINTS = 10_000;
++
++    /** @param list<array{beneficiaryId:string,kind:string,basisPoints:?int,amountMinor:int,debtWorkspaceId:int,includedInExistingDebtId:?int}> $allocations */
++    private function __construct(
++        private readonly string $payerId,
++        private readonly string $scope,
++        private readonly string $method,
++        private readonly array $allocations,
++    ) {
++    }
++
++    /** @param list<array<string,mixed>> $inputAllocations */
++    public static function prepare(int $totalMinor, int $expenseWorkspaceId, string $payerId, string $scope, string $method, array $inputAllocations): self
++    {
++        if ($totalMinor < 1 || $totalMinor > self::MAX_MINOR || $expenseWorkspaceId < 1) {
++            throw new \InvalidArgumentException('The booked expense amount is outside the supported range.');
++        }
++        $payerId = self::uid($payerId);
++        if (!in_array($scope, ['personal', 'common', 'mixed'], true)) {
++            throw new \InvalidArgumentException('Choose personal, common or mixed for the expense split.');
++        }
++        if (!in_array($method, ['amounts', 'basis_points'], true)) {
++            throw new \InvalidArgumentException('Choose exact amounts or basis-point shares.');
++        }
++        if ($inputAllocations === [] || count($inputAllocations) > self::MAX_ALLOCATIONS) {
++            throw new \InvalidArgumentException('Provide between 1 and ' . self::MAX_ALLOCATIONS . ' expense allocations.');
++        }
++        $allocations = [];
++        $unique = [];
++        $basisTotal = 0;
++        $amountTotal = 0;
++        foreach ($inputAllocations as $row) {
++            if (!is_array($row)) {
++                throw new \InvalidArgumentException('Every expense allocation must be an object.');
++            }
++            $beneficiaryId = self::uid((string)($row['beneficiaryId'] ?? ''));
++            $kind = (string)($row['kind'] ?? '');
++            if (!in_array($kind, ['personal', 'common'], true)) {
++                throw new \InvalidArgumentException('Every allocation must be personal or common.');
++            }
++            $key = $beneficiaryId . "\0" . $kind;
++            if (isset($unique[$key])) {
++                throw new \InvalidArgumentException('A beneficiary may have only one allocation of each kind.');
++            }
++            $unique[$key] = true;
++            $debtWorkspaceId = $row['debtWorkspaceId'] ?? $expenseWorkspaceId;
++            if (!is_int($debtWorkspaceId) || $debtWorkspaceId < 1) {
++                throw new \InvalidArgumentException('debtWorkspaceId must be a positive workspace id.');
++            }
++            $includedDebtId = $row['includedInExistingDebtId'] ?? null;
++            if ($includedDebtId !== null && (!is_int($includedDebtId) || $includedDebtId < 1)) {
++                throw new \InvalidArgumentException('includedInExistingDebtId must be a positive debt id.');
++            }
++            if ($beneficiaryId === $payerId && ($includedDebtId !== null || $debtWorkspaceId !== $expenseWorkspaceId)) {
++                throw new \InvalidArgumentException('The payer share cannot point to an obligation.');
++            }
++            if ($method === 'amounts') {
++                if (!array_key_exists('amountMinor', $row) || !is_int($row['amountMinor'])
++                    || $row['amountMinor'] < 1 || $row['amountMinor'] > self::MAX_MINOR
++                    || array_key_exists('basisPoints', $row)) {
++                    throw new \InvalidArgumentException('Amount splits require a positive exact amountMinor for every allocation.');
++                }
++                $amount = $row['amountMinor'];
++                $basisPoints = null;
++                $amountTotal += $amount;
++            } else {
++                if (!array_key_exists('basisPoints', $row) || !is_int($row['basisPoints'])
++                    || $row['basisPoints'] < 1 || $row['basisPoints'] > self::MAX_BASIS_POINTS
++                    || array_key_exists('amountMinor', $row)) {
++                    throw new \InvalidArgumentException('Basis-point splits require basisPoints from 1 to 10000 for every allocation.');
++                }
++                $basisPoints = $row['basisPoints'];
++                $basisTotal += $basisPoints;
++                $amount = 0;
++            }
++            $allocations[] = [
++                'beneficiaryId' => $beneficiaryId,
++                'kind' => $kind,
++                'basisPoints' => $basisPoints,
++                'amountMinor' => $amount,
++                'debtWorkspaceId' => $debtWorkspaceId,
++                'includedInExistingDebtId' => $includedDebtId,
++            ];
++        }
++        usort($allocations, static fn (array $a, array $b): int =>
++            strcmp($a['beneficiaryId'], $b['beneficiaryId']) ?: strcmp($a['kind'], $b['kind']));
++        if ($method === 'amounts') {
++            if ($amountTotal !== $totalMinor) {
++                throw new \InvalidArgumentException('Expense allocations must sum exactly to the booked amount.');
++            }
++        } else {
++            if ($basisTotal !== self::MAX_BASIS_POINTS) {
++                throw new \InvalidArgumentException('Basis-point shares must sum exactly to 10000.');
++            }
++            self::allocateRemainder($allocations, $totalMinor);
++        }
++        self::assertScope($allocations, $scope);
++        return new self($payerId, $scope, $method, $allocations);
++    }
++
++    public function payerId(): string { return $this->payerId; }
++    public function scope(): string { return $this->scope; }
++    public function method(): string { return $this->method; }
++    /** @return list<array{beneficiaryId:string,kind:string,basisPoints:?int,amountMinor:int,debtWorkspaceId:int,includedInExistingDebtId:?int}> */
++    public function allocations(): array { return $this->allocations; }
++
++    public function payloadHash(): string
++    {
++        return hash('sha256', json_encode([
++            'payerId' => $this->payerId, 'scope' => $this->scope, 'method' => $this->method,
++            'allocations' => $this->allocations,
++        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++    }
++
++    private static function assertScope(array $allocations, string $scope): void
++    {
++        $kinds = array_values(array_unique(array_column($allocations, 'kind')));
++        if ($scope === 'personal' && (count($allocations) !== 1 || $kinds !== ['personal'])) {
++            throw new \InvalidArgumentException('A personal expense needs one personal beneficiary allocation.');
++        }
++        if ($scope === 'common' && (count($allocations) < 2 || $kinds !== ['common'])) {
++            throw new \InvalidArgumentException('A common expense needs at least two common beneficiary allocations.');
++        }
++        if ($scope === 'mixed' && count($kinds) !== 2) {
++            throw new \InvalidArgumentException('A mixed expense needs both personal and common allocations.');
++        }
++    }
++
++    /** Largest remainder; ties break by beneficiary id, then allocation kind. */
++    private static function allocateRemainder(array &$allocations, int $totalMinor): void
++    {
++        $remaining = $totalMinor;
++        foreach ($allocations as &$allocation) {
++            $numerator = $totalMinor * (int)$allocation['basisPoints'];
++            $allocation['amountMinor'] = intdiv($numerator, self::MAX_BASIS_POINTS);
++            $allocation['_remainder'] = $numerator % self::MAX_BASIS_POINTS;
++            $remaining -= $allocation['amountMinor'];
++        }
++        unset($allocation);
++        $order = array_keys($allocations);
++        usort($order, static fn (int $a, int $b): int =>
++            ($allocations[$b]['_remainder'] <=> $allocations[$a]['_remainder'])
++            ?: strcmp($allocations[$a]['beneficiaryId'], $allocations[$b]['beneficiaryId'])
++            ?: strcmp($allocations[$a]['kind'], $allocations[$b]['kind']));
++        for ($i = 0; $i < $remaining; $i++) {
++            $allocations[$order[$i]]['amountMinor']++;
++        }
++        foreach ($allocations as &$allocation) { unset($allocation['_remainder']); }
++        unset($allocation);
++    }
++
++    private static function uid(string $value): string
++    {
++        $value = trim($value);
++        if ($value === '' || mb_strlen($value) > 64 || preg_match('/[\p{Cc}\p{Cf}]/u', $value) === 1) {
++            throw new \InvalidArgumentException('Use a valid BudgetCheck workspace member id.');
++        }
++        return $value;
++    }
++}
+--- /dev/null
++++ b/lib/Service/ExpenseSplitService.php
+@@ -0,0 +1,536 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IUserManager;
++
++/** Manager-authorized classification of an existing booked expense into partner shares. */
++final class ExpenseSplitService
++{
++    private const SPLITS = 'bc_tx_split_sets';
++    private const ALLOCS = 'bc_tx_split_allocs';
++    private const DEBTS = 'bc_internal_debts';
++
++    public function __construct(
++        private readonly IDBConnection $db,
++        private readonly AccessControlService $access,
++        private readonly WorkspaceService $workspaces,
++        private readonly TransactionService $transactions,
++        private readonly InternalDebtService $debts,
++        private readonly AuditLogService $audit,
++        private readonly IUserManager $users,
++    ) {
++    }
++
++    /**
++     * Classify one already-booked expense. A non-payer allocation creates a native debt unless it
++     * explicitly maps to an already-reviewed opening balance. That mapping is documentary only.
++     * @param list<array<string,mixed>> $allocations
++     * @return array<string,mixed>
++     */
++    public function classifyForWorkspace(int $workspaceId, int $transactionId, string $actorUid, int $expectedVersion,
++        string $payerUid, string $scope, string $method, array $allocations, string $expectedSnapshotHash): array
++    {
++        $preview = $this->buildClassificationPreview($workspaceId, $transactionId, $actorUid, $expectedVersion, $payerUid, $scope, $method, $allocations);
++        if (!hash_equals((string)$preview['snapshotHash'], $expectedSnapshotHash)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense split preview changed; preview it again.');
++        }
++        $expenseWorkspace = $this->ensureManager($workspaceId, $actorUid, true);
++        if (!$this->debts->supportsInternalDebts() || !$this->db->tableExists(self::SPLITS) || !$this->db->tableExists(self::ALLOCS)) {
++            throw new \RuntimeException('Expense split storage is unavailable.');
++        }
++        if ($transactionId < 1 || $expectedVersion < 1) {
++            throw new \InvalidArgumentException('A transaction id and its current version are required.');
++        }
++        $ownerWorkspaceId = $this->transactions->ownerWorkspaceId($transactionId);
++        if ($ownerWorkspaceId !== $workspaceId) {
++            throw new AccessDeniedException();
++        }
++        $tx = $this->transactions->loadHydrated($transactionId, (string)$expenseWorkspace['currencyCode']);
++        if (($tx['deletedAt'] ?? null) !== null || (bool)$tx['isPlanned'] || $tx['direction'] !== TransactionService::DIRECTION_EXPENSE) {
++            throw new \InvalidArgumentException('Only a live, booked expense can be classified.');
++        }
++        if ((int)$tx['version'] !== $expectedVersion) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense changed; reload it before classifying.');
++        }
++        $minor = (int)($tx['amount']['minor'] ?? 0);
++        $split = ExpenseSplit::prepare($minor, $workspaceId, $payerUid, $scope, $method, $allocations);
++        $closedMonth = (bool)($tx['isMonthClosed'] ?? false);
++        if ($closedMonth && !$this->isReadOnlyInclusion($split)) {
++            throw new AccessDeniedException();
++        }
++        $debtWorkspaceIds = [$workspaceId];
++        foreach ($split->allocations() as $allocation) {
++            if ($allocation['beneficiaryId'] !== $split->payerId()) {
++                $debtWorkspaceIds[] = $allocation['debtWorkspaceId'];
++            }
++        }
++        $debtWorkspaceIds = array_values(array_unique($debtWorkspaceIds));
++        sort($debtWorkspaceIds, SORT_NUMERIC);
++        $workspaces = [];
++        foreach ($debtWorkspaceIds as $debtWorkspaceId) {
++            $workspaces[$debtWorkspaceId] = $debtWorkspaceId === $workspaceId
++                ? $expenseWorkspace : $this->ensureManager($debtWorkspaceId, $actorUid, true);
++            if ($workspaces[$debtWorkspaceId]['currencyCode'] !== $expenseWorkspace['currencyCode']
++                || (int)$workspaces[$debtWorkspaceId]['currencyDecimals'] !== (int)$expenseWorkspace['currencyDecimals']) {
++                throw new \InvalidArgumentException('The expense and obligation workspaces must use the same currency.');
++            }
++        }
++        foreach ($split->allocations() as $allocation) {
++            $this->assertParticipant($workspaceId, $allocation['beneficiaryId']);
++            if ($allocation['beneficiaryId'] !== $split->payerId()) {
++                if ($allocation['includedInExistingDebtId'] === null && $allocation['debtWorkspaceId'] !== $workspaceId) {
++                    throw new \InvalidArgumentException('New obligations must stay in the expense workspace; external workspaces are supported for explicit opening-balance inclusion.');
++                }
++                $this->assertParticipant($allocation['debtWorkspaceId'], $allocation['beneficiaryId']);
++                $this->assertParticipant($allocation['debtWorkspaceId'], $split->payerId());
++            }
++        }
++        return $this->atomic($debtWorkspaceIds, function () use ($workspaceId, $transactionId, $actorUid, $expectedVersion, $expectedSnapshotHash,
++            $split, $expenseWorkspace, $workspaces, $tx, $allocations): array {
++            $lockedPreview = $this->buildClassificationPreview($workspaceId, $transactionId, $actorUid, $expectedVersion,
++                $split->payerId(), $split->scope(), $split->method(), $allocations);
++            if (!hash_equals((string)$lockedPreview['snapshotHash'], $expectedSnapshotHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense split changed after preview; preview it again.');
++            }
++            $this->ensureManager($workspaceId, $actorUid, true);
++            foreach ($workspaces as $id => $_workspace) {
++                if ($id !== $workspaceId) { $this->ensureManager((int)$id, $actorUid, true); }
++            }
++            $fresh = $this->transactions->loadHydrated($transactionId, (string)$expenseWorkspace['currencyCode']);
++            if ((int)$fresh['version'] !== $expectedVersion || (bool)$fresh['isPlanned']
++                || $fresh['direction'] !== TransactionService::DIRECTION_EXPENSE || ($fresh['deletedAt'] ?? null) !== null
++                || (int)($fresh['amount']['minor'] ?? 0) !== (int)($tx['amount']['minor'] ?? 0)
++                || ((bool)($fresh['isMonthClosed'] ?? false) && !$this->isReadOnlyInclusion($split))) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense changed or its month closed; reload it.');
++            }
++            $existing = $this->findSplit($workspaceId, $transactionId);
++            if ($existing !== null) {
++                if (!hash_equals((string)$existing['payload_hash'], $split->payloadHash())
++                    || (int)$existing['expense_version'] !== $expectedVersion) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This expense already has a different split.');
++                }
++                return $this->readSplit((int)$existing['id'], $actorUid, true, $split->payerId());
++            }
++            $splitId = $this->insert(self::SPLITS, [
++                'workspace_id' => $workspaceId, 'transaction_id' => $transactionId,
++                'expense_version' => $expectedVersion, 'payer_uid' => $split->payerId(),
++                'expense_scope' => $split->scope(), 'split_method' => $split->method(),
++                'payload_hash' => $split->payloadHash(), 'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++            ]);
++            foreach ($split->allocations() as $allocation) {
++                $allocId = $this->insert(self::ALLOCS, [
++                    'workspace_id' => $workspaceId, 'split_id' => $splitId,
++                    'beneficiary_uid' => $allocation['beneficiaryId'], 'allocation_kind' => $allocation['kind'],
++                    'basis_points' => $allocation['basisPoints'], 'amount_minor' => $allocation['amountMinor'],
++                    'debt_workspace_id' => $allocation['debtWorkspaceId'],
++                    'included_debt_id' => $allocation['includedInExistingDebtId'],
++                    'obligation_debt_id' => null, 'created_at' => $this->utcNow(),
++                ]);
++                if ($allocation['beneficiaryId'] === $split->payerId() || $allocation['amountMinor'] === 0) { continue; }
++                $debtWorkspaceId = $allocation['debtWorkspaceId'];
++                if ($allocation['includedInExistingDebtId'] !== null) {
++                    $this->assertIncludedDebt($debtWorkspaceId, $allocation['includedInExistingDebtId'],
++                        $allocation['beneficiaryId'], $split->payerId(), $allocation['amountMinor']);
++                    continue;
++                }
++                $created = $this->debts->createForWorkspace($debtWorkspaceId, $actorUid, [
++                    'title' => mb_substr('Expense: ' . (string)$fresh['title'], 0, 200),
++                    'debtorId' => $allocation['beneficiaryId'], 'creditorId' => $split->payerId(),
++                    'amountMinor' => $allocation['amountMinor'], 'incurredOn' => (string)$fresh['bookingDate'],
++                ]);
++                $debtId = (int)$created['id'];
++                $this->updateDebtOrigin($debtWorkspaceId, $debtId, $allocId);
++                $this->setObligationDebt($allocId, $debtId);
++            }
++            $this->audit->record($actorUid, 'transaction_expense_split_classified', 'transaction', (string)$transactionId,
++                ['splitId' => $splitId, 'allocationCount' => count($split->allocations()), 'scope' => $split->scope()], $workspaceId);
++            return $this->readSplit($splitId, $actorUid, true, $split->payerId());
++        });
++    }
++
++    /** Read-only, fully normalized classification preview suitable for a confirmed write. */
++    public function previewClassification(int $workspaceId, int $transactionId, string $actorUid, int $expectedVersion,
++        string $payerUid, string $scope, string $method, array $allocations): array
++    {
++        return $this->buildClassificationPreview($workspaceId, $transactionId, $actorUid, $expectedVersion,
++            $payerUid, $scope, $method, $allocations);
++    }
++
++    /** Mark a reviewed debt as the explicit opening balance without changing its ledger balance. */
++    public function markOpeningBalance(int $debtWorkspaceId, int $debtId, string $actorUid, string $reason, string $expectedSnapshotHash): array
++    {
++        $reason = trim($reason);
++        if ($reason === '' || mb_strlen($reason) > 500 || preg_match('/[\p{Cc}\p{Cf}]/u', $reason) === 1) {
++            throw new \InvalidArgumentException('A short review reason is required.');
++        }
++        $preview = $this->previewOpeningBalance($debtWorkspaceId, $debtId, $actorUid);
++        if (!hash_equals((string)$preview['snapshotHash'], $expectedSnapshotHash)
++            && $preview['originKind'] !== 'opening_balance') {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The debt preview changed; preview it again.');
++        }
++        $this->ensureManager($debtWorkspaceId, $actorUid, true);
++        return $this->atomic([$debtWorkspaceId], function () use ($debtWorkspaceId, $debtId, $actorUid, $reason, $expectedSnapshotHash): array {
++            $freshPreview = $this->previewOpeningBalance($debtWorkspaceId, $debtId, $actorUid);
++            if (!hash_equals((string)$freshPreview['snapshotHash'], $expectedSnapshotHash)
++                && $freshPreview['originKind'] !== 'opening_balance') {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The debt changed after preview; preview it again.');
++            }
++            $this->ensureManager($debtWorkspaceId, $actorUid, true);
++            $debt = $this->loadDebt($debtWorkspaceId, $debtId);
++            if ($debt['origin_kind'] === 'opening_balance') {
++                return ['debtId' => $debtId, 'workspaceId' => $debtWorkspaceId, 'originKind' => 'opening_balance', 'changed' => false];
++            }
++            if ($debt['origin_kind'] === 'expense_allocation' || $debt['source_split_alloc_id'] !== null || $debt['cancelled_at'] !== null) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This debt cannot be designated as an opening balance.');
++            }
++            $qb = $this->db->getQueryBuilder();
++            $qb->select('id')->from(self::DEBTS)
++                ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($debtWorkspaceId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->eq('origin_kind', $qb->createNamedParameter('opening_balance')))
++                ->setMaxResults(1);
++            $result = $qb->executeQuery();
++            try { $other = $result->fetch(); } finally { $result->closeCursor(); }
++            if ($other !== false) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This workspace already has a designated opening balance.');
++            }
++            $update = $this->db->getQueryBuilder();
++            $update->update(self::DEBTS)->set('origin_kind', $update->createNamedParameter('opening_balance'))
++                ->where($update->expr()->eq('workspace_id', $update->createNamedParameter($debtWorkspaceId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($update->expr()->eq('id', $update->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))
++                ->andWhere($update->expr()->eq('origin_kind', $update->createNamedParameter((string)$debt['origin_kind'])));
++            if ($update->executeStatement() !== 1) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The debt changed; reload and try again.');
++            }
++            $this->audit->record($actorUid, 'internal_debt_marked_opening_balance', 'internal_debt', (string)$debtId,
++                ['reason' => $reason, 'amountMinor' => (int)$debt['amount_minor']], $debtWorkspaceId);
++            return ['debtId' => $debtId, 'workspaceId' => $debtWorkspaceId, 'originKind' => 'opening_balance', 'changed' => true];
++        });
++    }
++
++    /** Review an existing debt before explicitly designating it as the workspace opening balance. */
++    public function previewOpeningBalance(int $debtWorkspaceId, int $debtId, string $actorUid): array
++    {
++        $workspace = $this->ensureManager($debtWorkspaceId, $actorUid, true);
++        $debt = $this->loadDebt($debtWorkspaceId, $debtId);
++        if ($debt['origin_kind'] !== 'opening_balance'
++            && ($debt['origin_kind'] === 'expense_allocation' || $debt['source_split_alloc_id'] !== null || $debt['cancelled_at'] !== null)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This debt cannot be designated as an opening balance.');
++        }
++        $payload = [
++            'workspaceId' => $debtWorkspaceId, 'debtId' => $debtId,
++            'currencyCode' => (string)$debt['currency_code'], 'currencyDecimals' => (int)$debt['currency_decimals'],
++            'debtorId' => (string)$debt['debtor_uid'], 'creditorId' => (string)$debt['creditor_uid'],
++            'amountMinor' => (int)$debt['amount_minor'], 'settledMinor' => (int)$debt['settled_minor'],
++            'originKind' => (string)$debt['origin_kind'], 'cancelledAt' => $debt['cancelled_at'],
++            'workspaceCurrencyCode' => (string)$workspace['currencyCode'],
++        ];
++        $payload['snapshotHash'] = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++        return $payload;
++    }
++
++    /** Member-visible split. A debt link is omitted unless this actor can read that debt record. */
++    public function readForTransaction(int $workspaceId, int $transactionId, string $actorUid): array
++    {
++        $this->ensureMember($workspaceId, $actorUid);
++        $split = $this->findSplit($workspaceId, $transactionId);
++        if ($split === null) { return ['classified' => false, 'transactionId' => $transactionId]; }
++        if ($split['payer_uid'] !== $actorUid) {
++            $visible = false;
++            foreach ($this->allocations((int)$split['id']) as $row) {
++                if ($row['beneficiary_uid'] === $actorUid) { $visible = true; break; }
++            }
++            if (!$visible && $this->access->role($workspaceId, $actorUid) !== AccessControlService::ROLE_MANAGER) {
++                throw new AccessDeniedException();
++            }
++        }
++        return ['classified' => true] + $this->readSplit((int)$split['id'], $actorUid,
++            $this->access->role($workspaceId, $actorUid) === AccessControlService::ROLE_MANAGER, (string)$split['payer_uid']);
++    }
++
++    private function readSplit(int $splitId, string $actorUid, bool $manager, string $payerUid): array
++    {
++        $head = $this->loadSplit($splitId);
++        $rows = $this->allocations($splitId);
++        $visible = [];
++        foreach ($rows as $row) {
++            if (!$manager && $payerUid !== $actorUid && $row['beneficiary_uid'] !== $actorUid) { continue; }
++            $item = [
++                'beneficiaryId' => (string)$row['beneficiary_uid'], 'kind' => (string)$row['allocation_kind'],
++                'basisPoints' => $row['basis_points'] === null ? null : (int)$row['basis_points'],
++                'amountMinor' => (int)$row['amount_minor'],
++            ];
++            if ($row['obligation_debt_id'] !== null || $row['included_debt_id'] !== null) {
++                $debtId = $row['obligation_debt_id'] !== null ? (int)$row['obligation_debt_id'] : (int)$row['included_debt_id'];
++                if ($this->canReadDebt((int)$row['debt_workspace_id'], $debtId, $actorUid)) {
++                    $item['debtWorkspaceId'] = (int)$row['debt_workspace_id'];
++                    $item['debtId'] = $debtId;
++                    $item['debtDisposition'] = $row['included_debt_id'] !== null ? 'included_opening_balance' : 'created_obligation';
++                }
++            }
++            $visible[] = $item;
++        }
++        return [
++            'classified' => true, 'splitId' => (int)$head['id'], 'workspaceId' => (int)$head['workspace_id'],
++            'transactionId' => (int)$head['transaction_id'], 'transactionVersion' => (int)$head['expense_version'],
++            'payerId' => (string)$head['payer_uid'], 'scope' => (string)$head['expense_scope'],
++            'method' => (string)$head['split_method'], 'allocations' => $visible,
++            'bookedHasPaymentEvidence' => false,
++        ];
++    }
++
++    /** @param list<array<string,mixed>> $allocations @return array<string,mixed> */
++    private function buildClassificationPreview(int $workspaceId, int $transactionId, string $actorUid, int $expectedVersion,
++        string $payerUid, string $scope, string $method, array $allocations): array
++    {
++        $expenseWorkspace = $this->ensureManager($workspaceId, $actorUid, true);
++        if (!$this->debts->supportsInternalDebts() || !$this->db->tableExists(self::SPLITS) || !$this->db->tableExists(self::ALLOCS)) {
++            throw new \RuntimeException('Expense split storage is unavailable.');
++        }
++        if ($transactionId < 1 || $expectedVersion < 1 || $this->transactions->ownerWorkspaceId($transactionId) !== $workspaceId) {
++            throw new AccessDeniedException();
++        }
++        $tx = $this->transactions->loadHydrated($transactionId, (string)$expenseWorkspace['currencyCode']);
++        if (($tx['deletedAt'] ?? null) !== null || (bool)$tx['isPlanned'] || $tx['direction'] !== TransactionService::DIRECTION_EXPENSE) {
++            throw new \InvalidArgumentException('Only a live, booked expense can be classified.');
++        }
++        if ((int)$tx['version'] !== $expectedVersion) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense changed; reload it before classifying.');
++        }
++        $split = ExpenseSplit::prepare((int)($tx['amount']['minor'] ?? 0), $workspaceId, $payerUid, $scope, $method, $allocations);
++        if ((bool)($tx['isMonthClosed'] ?? false) && !$this->isReadOnlyInclusion($split)) {
++            throw new AccessDeniedException();
++        }
++        $ids = [$workspaceId];
++        foreach ($split->allocations() as $allocation) { if ($allocation['beneficiaryId'] !== $split->payerId()) { $ids[] = $allocation['debtWorkspaceId']; } }
++        $ids = array_values(array_unique($ids)); sort($ids, SORT_NUMERIC);
++        $workspaceRows = [];
++        foreach ($ids as $id) {
++            $workspaceRows[$id] = $id === $workspaceId ? $expenseWorkspace : $this->ensureManager($id, $actorUid, true);
++            if ($workspaceRows[$id]['currencyCode'] !== $expenseWorkspace['currencyCode']
++                || (int)$workspaceRows[$id]['currencyDecimals'] !== (int)$expenseWorkspace['currencyDecimals']) {
++                throw new \InvalidArgumentException('The expense and obligation workspaces must use the same currency.');
++            }
++        }
++        foreach ($split->allocations() as $allocation) {
++            $this->assertParticipant($workspaceId, $allocation['beneficiaryId']);
++            if ($allocation['beneficiaryId'] !== $split->payerId()) {
++                if ($allocation['includedInExistingDebtId'] === null && $allocation['debtWorkspaceId'] !== $workspaceId) {
++                    throw new \InvalidArgumentException('New obligations must stay in the expense workspace; external workspaces are supported for explicit opening-balance inclusion.');
++                }
++                $this->assertParticipant($allocation['debtWorkspaceId'], $allocation['beneficiaryId']);
++                $this->assertParticipant($allocation['debtWorkspaceId'], $split->payerId());
++            }
++        }
++        $opening = []; $openingTotals = [];
++        foreach ($split->allocations() as $allocation) {
++            $debtId = $allocation['includedInExistingDebtId'];
++            if ($debtId === null || $allocation['beneficiaryId'] === $split->payerId()) { continue; }
++            $debtWs = $allocation['debtWorkspaceId'];
++            $debt = $this->loadDebt($debtWs, $debtId);
++            if ($debt['origin_kind'] !== 'opening_balance' || $debt['cancelled_at'] !== null
++                || $debt['debtor_uid'] !== $allocation['beneficiaryId'] || $debt['creditor_uid'] !== $split->payerId()
++                || $debt['currency_code'] !== $expenseWorkspace['currencyCode']
++                || (int)$debt['currency_decimals'] !== (int)$expenseWorkspace['currencyDecimals']) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Only the reviewed matching opening balance can be included.');
++            }
++            $key = $debtWs . ':' . $debtId;
++            $openingTotals[$key] = ($openingTotals[$key] ?? 0) + $allocation['amountMinor'];
++            $opening[$key] = ['workspaceId' => $debtWs, 'debtId' => $debtId, 'originKind' => $debt['origin_kind'],
++                'debtorId' => $debt['debtor_uid'], 'creditorId' => $debt['creditor_uid'],
++                'amountMinor' => (int)$debt['amount_minor'], 'settledMinor' => (int)$debt['settled_minor'],
++                'currencyCode' => (string)$debt['currency_code'], 'currencyDecimals' => (int)$debt['currency_decimals']];
++        }
++        foreach ($openingTotals as $key => $addition) {
++            $debt = $opening[$key];
++            $qb = $this->db->getQueryBuilder();
++            $qb->selectAlias($qb->createFunction('COALESCE(SUM(amount_minor), 0)'), 'mapped_minor')->from(self::ALLOCS)
++                ->where($qb->expr()->eq('debt_workspace_id', $qb->createNamedParameter($debt['workspaceId'], IQueryBuilder::PARAM_INT)))
++                ->andWhere($qb->expr()->eq('included_debt_id', $qb->createNamedParameter($debt['debtId'], IQueryBuilder::PARAM_INT)));
++            $result = $qb->executeQuery(); try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++            if ((int)($row['mapped_minor'] ?? 0) + $addition > $debt['amountMinor']) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Included allocations cannot exceed the opening balance amount.');
++            }
++        }
++        $public = [
++            'workspaceId' => $workspaceId, 'transactionId' => $transactionId, 'transactionVersion' => $expectedVersion,
++            'payerId' => $split->payerId(), 'scope' => $split->scope(), 'method' => $split->method(),
++            'allocations' => $split->allocations(), 'amountMinor' => (int)$tx['amount']['minor'],
++            'bookingDate' => (string)$tx['bookingDate'], 'title' => (string)$tx['title'],
++            'direction' => (string)$tx['direction'], 'isPlanned' => (bool)$tx['isPlanned'],
++            'isMonthClosed' => (bool)($tx['isMonthClosed'] ?? false), 'deletedAt' => $tx['deletedAt'] ?? null,
++            'currencyCode' => (string)$expenseWorkspace['currencyCode'],
++            'currencyDecimals' => (int)$expenseWorkspace['currencyDecimals'],
++            'obligationWorkspaceIds' => $ids, 'openingBalances' => array_values($opening),
++            'splitPayloadHash' => $split->payloadHash(),
++        ];
++        $public['snapshotHash'] = hash('sha256', json_encode($public, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++        return $public;
++    }
++
++    private function canReadDebt(int $workspaceId, int $debtId, string $actorUid): bool
++    {
++        try {
++            $role = $this->access->role($workspaceId, $actorUid);
++            if ($role === null || !$this->access->canUseApp($actorUid)) { return false; }
++            $row = $this->loadDebt($workspaceId, $debtId);
++            return $role === AccessControlService::ROLE_MANAGER
++                || in_array($actorUid, [(string)$row['debtor_uid'], (string)$row['creditor_uid']], true);
++        } catch (\Throwable) {
++            return false;
++        }
++    }
++
++    private function isReadOnlyInclusion(ExpenseSplit $split): bool
++    {
++        foreach ($split->allocations() as $allocation) {
++            if ($allocation['beneficiaryId'] !== $split->payerId() && $allocation['includedInExistingDebtId'] === null) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    private function assertIncludedDebt(int $workspaceId, int $debtId, string $debtorUid, string $creditorUid, int $amountMinor): void
++    {
++        $debt = $this->loadDebt($workspaceId, $debtId);
++        if ($debt['origin_kind'] !== 'opening_balance' || $debt['cancelled_at'] !== null
++            || $debt['debtor_uid'] !== $debtorUid || $debt['creditor_uid'] !== $creditorUid) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Only the reviewed matching opening balance can be included.');
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->selectAlias($qb->createFunction('COALESCE(SUM(amount_minor), 0)'), 'mapped_minor')->from(self::ALLOCS)
++            ->where($qb->expr()->eq('debt_workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('included_debt_id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $mapped = $result->fetch(); } finally { $result->closeCursor(); }
++        if ((int)($mapped['mapped_minor'] ?? 0) + $amountMinor > (int)$debt['amount_minor']) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Included allocations cannot exceed the opening balance amount.');
++        }
++    }
++
++    private function updateDebtOrigin(int $workspaceId, int $debtId, int $allocationId): void
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->update(self::DEBTS)
++            ->set('origin_kind', $qb->createNamedParameter('expense_allocation'))
++            ->set('source_split_alloc_id', $qb->createNamedParameter($allocationId, IQueryBuilder::PARAM_INT))
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('origin_kind', $qb->createNamedParameter('manual')));
++        if ($qb->executeStatement() !== 1) { throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The new obligation could not be linked to its split.'); }
++    }
++
++    private function setObligationDebt(int $allocationId, int $debtId): void
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->update(self::ALLOCS)->set('obligation_debt_id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT))
++            ->where($qb->expr()->eq('id', $qb->createNamedParameter($allocationId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->isNull('obligation_debt_id'));
++        if ($qb->executeStatement() !== 1) { throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The allocation link changed unexpectedly.'); }
++    }
++
++    private function ensureManager(int $workspaceId, string $actorUid, bool $write): array
++    {
++        if ($workspaceId < 1 || $actorUid === '' || !$this->access->canUseApp($actorUid)) { throw new AccessDeniedException(); }
++        $this->access->ensureMinimumRole($workspaceId, $actorUid, AccessControlService::ROLE_MANAGER);
++        $workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++        if ($write && (!(bool)$workspace['isActive'] || (bool)$workspace['isClosed'])) { throw new AccessDeniedException(); }
++        return $workspace;
++    }
++
++    private function ensureMember(int $workspaceId, string $actorUid): void
++    {
++        if ($workspaceId < 1 || !$this->access->canUseApp($actorUid) || $this->access->role($workspaceId, $actorUid) === null) {
++            throw new AccessDeniedException();
++        }
++    }
++
++    private function assertParticipant(int $workspaceId, string $uid): void
++    {
++        $this->access->ensureMembership($workspaceId, $uid);
++        $user = $this->users->get($uid);
++        if (!$this->access->canUseApp($uid) || $user === null || !$user->isEnabled() || $user->getUID() !== $uid) {
++            throw new \InvalidArgumentException('Every payer and beneficiary must be an active workspace member.');
++        }
++    }
++
++    private function atomic(array $workspaceIds, callable $operation): mixed
++    {
++        $ids = array_values(array_unique(array_map('intval', $workspaceIds)));
++        sort($ids, SORT_NUMERIC);
++        $this->db->beginTransaction();
++        try {
++            foreach ($ids as $id) { WorkspaceRowLock::acquire($this->db, $id); }
++            $result = $operation();
++            $this->db->commit();
++            return $result;
++        } catch (\Throwable $e) {
++            $this->db->rollBack();
++            throw $e;
++        }
++    }
++
++    private function findSplit(int $workspaceId, int $transactionId): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $cursor = $qb->select('*')->from(self::SPLITS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('transaction_id', $qb->createNamedParameter($transactionId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $cursor->fetch(); } finally { $cursor->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function loadSplit(int $splitId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $cursor = $qb->select('*')->from(self::SPLITS)->where($qb->expr()->eq('id', $qb->createNamedParameter($splitId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $cursor->fetch(); } finally { $cursor->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function allocations(int $splitId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $cursor = $qb->select('*')->from(self::ALLOCS)
++            ->where($qb->expr()->eq('split_id', $qb->createNamedParameter($splitId, IQueryBuilder::PARAM_INT)))
++            ->orderBy('id', 'ASC')->executeQuery();
++        try { return $cursor->fetchAll(); } finally { $cursor->closeCursor(); }
++    }
++
++    private function loadDebt(int $workspaceId, int $debtId): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $cursor = $qb->select('*')->from(self::DEBTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))->executeQuery();
++        try { $row = $cursor->fetch(); } finally { $cursor->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function insert(string $table, array $values): int
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->insert($table);
++        foreach ($values as $column => $value) {
++            $type = match (true) { is_int($value) => IQueryBuilder::PARAM_INT, $value === null => IQueryBuilder::PARAM_NULL, default => IQueryBuilder::PARAM_STR };
++            $qb->setValue($column, $qb->createNamedParameter($value, $type));
++        }
++        $qb->executeStatement();
++        return (int)$this->db->lastInsertId($table);
++    }
++
++    private function utcNow(): string { return gmdate('Y-m-d H:i:s'); }
++}
+--- /dev/null
++++ b/lib/Migration/Version1030Date20261209110000.php
+@@ -0,0 +1,90 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Explicit partner allocations for existing BudgetCheck expense rows. */
++final class Version1030Date20261209110000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        /** @var ISchemaWrapper $schema */
++        $schema = $schemaClosure();
++
++        if (!$schema->hasTable('bc_tx_split_sets')) {
++            $table = $schema->createTable('bc_tx_split_sets');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('transaction_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('expense_version', Types::INTEGER, ['notnull' => true]);
++            $table->addColumn('payer_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('expense_scope', Types::STRING, ['length' => 8, 'notnull' => true]);
++            $table->addColumn('split_method', Types::STRING, ['length' => 12, 'notnull' => true]);
++            $table->addColumn('payload_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_txsplit_pk');
++            $table->addUniqueIndex(['workspace_id', 'transaction_id'], 'bc_txsplit_tx_uidx');
++            $table->addIndex(['workspace_id', 'id'], 'bc_txsplit_ws_id_idx');
++        }
++
++        if (!$schema->hasTable('bc_tx_split_allocs')) {
++            $table = $schema->createTable('bc_tx_split_allocs');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('split_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('beneficiary_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('allocation_kind', Types::STRING, ['length' => 8, 'notnull' => true]);
++            $table->addColumn('basis_points', Types::INTEGER, ['notnull' => false]);
++            $table->addColumn('amount_minor', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('debt_workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('included_debt_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('obligation_debt_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_txsplit_alloc_pk');
++            $table->addUniqueIndex(['split_id', 'beneficiary_uid', 'allocation_kind'], 'bc_txsplit_alloc_uidx');
++            $table->addIndex(['workspace_id', 'split_id'], 'bc_txsplit_alloc_split_idx');
++            $table->addIndex(['workspace_id', 'beneficiary_uid'], 'bc_txsplit_alloc_ben_idx');
++            $table->addIndex(['debt_workspace_id', 'included_debt_id'], 'bc_txsplit_alloc_debt_idx');
++            $table->addIndex(['debt_workspace_id', 'obligation_debt_id'], 'bc_txsplit_alloc_oblig_idx');
++        }
++
++        if ($schema->hasTable('bc_internal_debts')) {
++            $table = $schema->getTable('bc_internal_debts');
++            if (!$table->hasColumn('origin_kind')) {
++                $table->addColumn('origin_kind', Types::STRING, ['length' => 24, 'notnull' => true, 'default' => 'manual']);
++            }
++            if (!$table->hasColumn('source_split_alloc_id')) {
++                $table->addColumn('source_split_alloc_id', Types::BIGINT, ['notnull' => false]);
++            }
++            if (!$table->hasIndex('bc_indebt_src_alloc_uidx')) {
++                $table->addUniqueIndex(['source_split_alloc_id'], 'bc_indebt_src_alloc_uidx');
++            }
++        }
++        return $schema;
++    }
++
++    public function postSchemaChange(IOutput $output, Closure $schemaClosure, array $options): void
++    {
++        if (!$this->db->tableExists('bc_internal_debts')) {
++            return;
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->update('bc_internal_debts')
++            ->set('origin_kind', $qb->createNamedParameter('legacy_import'))
++            ->where($qb->expr()->isNotNull('legacy_mcp_id'))
++            ->andWhere($qb->expr()->eq('origin_kind', $qb->createNamedParameter('manual')));
++        $qb->executeStatement();
++    }
++}
+--- a/lib/Service/InternalDebtService.php
++++ b/lib/Service/InternalDebtService.php
+@@ -360,7 +360,7 @@
+                 'cancelled_by' => $legacy['cancelledBy'],
+                 'cancelled_at' => $legacy['cancelledAt'] === null ? null : $this->timestamp((int)$legacy['cancelledAt']),
+                 'cancel_reason' => $legacy['cancelReason'], 'legacy_mcp_id' => $legacyId,
+-                'legacy_mcp_hash' => $this->legacyHash($legacy),
++                'legacy_mcp_hash' => $this->legacyHash($legacy), 'origin_kind' => 'legacy_import',
+             ]);
+             $settlementMap = [];
+             foreach ($legacy['settlements'] as $item) {
+--- a/lib/Service/TransactionService.php
++++ b/lib/Service/TransactionService.php
+@@ -838,6 +838,7 @@
+ 		$this->db->beginTransaction();
+ 		try {
+ 			WorkspaceRowLock::acquire($this->db, (int)$workspace['id']);
++			$this->assertSplitMutationAllowed((int)$workspace['id'], $transactionId, $updates, false);
+ 			if ($this->monthIsClosed((int)$workspace['id'], $currentYm)) {
+ 				throw new \InvalidArgumentException($closedEditMessage);
+ 			}
+@@ -905,6 +906,7 @@
+ 		$this->db->beginTransaction();
+ 		try {
+ 			WorkspaceRowLock::acquire($this->db, (int)$workspace['id']);
++			$this->assertSplitMutationAllowed((int)$workspace['id'], $transactionId, [], true);
+ 			if ($this->monthIsClosed($workspace['id'], $ym)) {
+ 				throw new \InvalidArgumentException($closedDeleteMessage);
+ 			}
+@@ -1143,6 +1145,28 @@
+ 			$tx['hasAttachments'] = $count > 0;
+ 			return $tx;
+ 		}, $transactions);
++	}
++
++	/** Keep a confirmed partner split aligned with its booked transaction. */
++	private function assertSplitMutationAllowed(int $workspaceId, int $transactionId, array $updates, bool $delete): void
++	{
++		if (!$delete && array_intersect(['direction', 'amount_minor', 'booking_date', 'is_planned'], array_keys($updates)) === []) {
++			return;
++		}
++		if (!$this->db->tableExists('bc_tx_split_sets')) {
++			return;
++		}
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('id')->from('bc_tx_split_sets')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->eq('transaction_id', $qb->createNamedParameter($transactionId, \PDO::PARAM_INT)))
++			->setMaxResults(1);
++		$result = $qb->executeQuery();
++		try { $split = $result->fetch(); } finally { $result->closeCursor(); }
++		if ($split !== false) {
++			throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT,
++				'Delete or edit of amount, direction, date, and booked state is blocked while this expense has a confirmed partner split.');
++		}
+ 	}
+ 
+ 	protected function loadRow(int $transactionId): ?array
+--- a/lib/Service/ExpenseSplitService.php
++++ b/lib/Service/ExpenseSplitService.php
+@@ -32,6 +32,13 @@
+     ) {
+     }
+ 
++    public function supportsExpenseSplits(): bool
++    {
++        return $this->debts->supportsInternalDebts()
++            && $this->db->tableExists(self::SPLITS)
++            && $this->db->tableExists(self::ALLOCS);
++    }
++
+     /**
+      * Classify one already-booked expense. A non-payer allocation creates a native debt unless it
+      * explicitly maps to an already-reviewed opening balance. That mapping is documentary only.
+@@ -41,12 +48,8 @@
+     public function classifyForWorkspace(int $workspaceId, int $transactionId, string $actorUid, int $expectedVersion,
+         string $payerUid, string $scope, string $method, array $allocations, string $expectedSnapshotHash): array
+     {
+-        $preview = $this->buildClassificationPreview($workspaceId, $transactionId, $actorUid, $expectedVersion, $payerUid, $scope, $method, $allocations);
+-        if (!hash_equals((string)$preview['snapshotHash'], $expectedSnapshotHash)) {
+-            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense split preview changed; preview it again.');
+-        }
+-        $expenseWorkspace = $this->ensureManager($workspaceId, $actorUid, true);
+-        if (!$this->debts->supportsInternalDebts() || !$this->db->tableExists(self::SPLITS) || !$this->db->tableExists(self::ALLOCS)) {
++        $expenseWorkspace = $this->ensureManager($workspaceId, $actorUid, false);
++        if (!$this->supportsExpenseSplits()) {
+             throw new \RuntimeException('Expense split storage is unavailable.');
+         }
+         if ($transactionId < 1 || $expectedVersion < 1) {
+@@ -65,6 +68,13 @@
+         }
+         $minor = (int)($tx['amount']['minor'] ?? 0);
+         $split = ExpenseSplit::prepare($minor, $workspaceId, $payerUid, $scope, $method, $allocations);
++        $replay = $this->replayExisting($workspaceId, $transactionId, $actorUid, $expectedVersion, $split);
++        if ($replay !== null) { return $replay; }
++        $preview = $this->buildClassificationPreview($workspaceId, $transactionId, $actorUid, $expectedVersion,
++            $split->payerId(), $split->scope(), $split->method(), $allocations);
++        if (!hash_equals((string)$preview['snapshotHash'], $expectedSnapshotHash)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense split preview changed; preview it again.');
++        }
+         $closedMonth = (bool)($tx['isMonthClosed'] ?? false);
+         if ($closedMonth && !$this->isReadOnlyInclusion($split)) {
+             throw new AccessDeniedException();
+@@ -98,6 +108,8 @@
+         }
+         return $this->atomic($debtWorkspaceIds, function () use ($workspaceId, $transactionId, $actorUid, $expectedVersion, $expectedSnapshotHash,
+             $split, $expenseWorkspace, $workspaces, $tx, $allocations): array {
++            $replay = $this->replayExisting($workspaceId, $transactionId, $actorUid, $expectedVersion, $split);
++            if ($replay !== null) { return $replay; }
+             $lockedPreview = $this->buildClassificationPreview($workspaceId, $transactionId, $actorUid, $expectedVersion,
+                 $split->payerId(), $split->scope(), $split->method(), $allocations);
+             if (!hash_equals((string)$lockedPreview['snapshotHash'], $expectedSnapshotHash)) {
+@@ -126,7 +138,8 @@
+                 'workspace_id' => $workspaceId, 'transaction_id' => $transactionId,
+                 'expense_version' => $expectedVersion, 'payer_uid' => $split->payerId(),
+                 'expense_scope' => $split->scope(), 'split_method' => $split->method(),
+-                'payload_hash' => $split->payloadHash(), 'created_by' => $actorUid, 'created_at' => $this->utcNow(),
++                'payload_hash' => $split->payloadHash(), 'snapshot_hash' => $expectedSnapshotHash,
++                'created_by' => $actorUid, 'created_at' => $this->utcNow(),
+             ]);
+             foreach ($split->allocations() as $allocation) {
+                 $allocId = $this->insert(self::ALLOCS, [
+@@ -135,7 +148,11 @@
+                     'basis_points' => $allocation['basisPoints'], 'amount_minor' => $allocation['amountMinor'],
+                     'debt_workspace_id' => $allocation['debtWorkspaceId'],
+                     'included_debt_id' => $allocation['includedInExistingDebtId'],
+-                    'obligation_debt_id' => null, 'created_at' => $this->utcNow(),
++                    'obligation_debt_id' => null,
++                    'debt_disposition' => $allocation['includedInExistingDebtId'] !== null
++                        ? 'included_opening_balance'
++                        : ($allocation['beneficiaryId'] === $split->payerId() || $allocation['amountMinor'] === 0 ? 'no_obligation' : 'created_obligation'),
++                    'created_at' => $this->utcNow(),
+                 ]);
+                 if ($allocation['beneficiaryId'] === $split->payerId() || $allocation['amountMinor'] === 0) { continue; }
+                 $debtWorkspaceId = $allocation['debtWorkspaceId'];
+@@ -179,18 +196,20 @@
+             && $preview['originKind'] !== 'opening_balance') {
+             throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The debt preview changed; preview it again.');
+         }
+-        $this->ensureManager($debtWorkspaceId, $actorUid, true);
++        if ($preview['originKind'] !== 'opening_balance') {
++            $this->ensureManager($debtWorkspaceId, $actorUid, true);
++        }
+         return $this->atomic([$debtWorkspaceId], function () use ($debtWorkspaceId, $debtId, $actorUid, $reason, $expectedSnapshotHash): array {
+             $freshPreview = $this->previewOpeningBalance($debtWorkspaceId, $debtId, $actorUid);
+             if (!hash_equals((string)$freshPreview['snapshotHash'], $expectedSnapshotHash)
+                 && $freshPreview['originKind'] !== 'opening_balance') {
+                 throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The debt changed after preview; preview it again.');
+             }
+-            $this->ensureManager($debtWorkspaceId, $actorUid, true);
+             $debt = $this->loadDebt($debtWorkspaceId, $debtId);
+             if ($debt['origin_kind'] === 'opening_balance') {
+                 return ['debtId' => $debtId, 'workspaceId' => $debtWorkspaceId, 'originKind' => 'opening_balance', 'changed' => false];
+             }
++            $this->ensureManager($debtWorkspaceId, $actorUid, true);
+             if ($debt['origin_kind'] === 'expense_allocation' || $debt['source_split_alloc_id'] !== null || $debt['cancelled_at'] !== null) {
+                 throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This debt cannot be designated as an opening balance.');
+             }
+@@ -221,10 +240,11 @@
+     /** Review an existing debt before explicitly designating it as the workspace opening balance. */
+     public function previewOpeningBalance(int $debtWorkspaceId, int $debtId, string $actorUid): array
+     {
+-        $workspace = $this->ensureManager($debtWorkspaceId, $actorUid, true);
++        $workspace = $this->ensureManager($debtWorkspaceId, $actorUid, false);
+         $debt = $this->loadDebt($debtWorkspaceId, $debtId);
+         if ($debt['origin_kind'] !== 'opening_balance'
+-            && ($debt['origin_kind'] === 'expense_allocation' || $debt['source_split_alloc_id'] !== null || $debt['cancelled_at'] !== null)) {
++            && (!in_array($debt['origin_kind'], ['manual', 'legacy_import'], true)
++                || $debt['source_split_alloc_id'] !== null || $debt['cancelled_at'] !== null)) {
+             throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This debt cannot be designated as an opening balance.');
+         }
+         $payload = [
+@@ -242,6 +262,9 @@
+     /** Member-visible split. A debt link is omitted unless this actor can read that debt record. */
+     public function readForTransaction(int $workspaceId, int $transactionId, string $actorUid): array
+     {
++        if (!$this->supportsExpenseSplits() || $transactionId < 1) {
++            throw new \RuntimeException('Expense split storage is unavailable.');
++        }
+         $this->ensureMember($workspaceId, $actorUid);
+         $split = $this->findSplit($workspaceId, $transactionId);
+         if ($split === null) { return ['classified' => false, 'transactionId' => $transactionId]; }
+@@ -270,12 +293,14 @@
+                 'basisPoints' => $row['basis_points'] === null ? null : (int)$row['basis_points'],
+                 'amountMinor' => (int)$row['amount_minor'],
+             ];
+-            if ($row['obligation_debt_id'] !== null || $row['included_debt_id'] !== null) {
++            if ($row['debt_disposition'] === 'opening_balance_reference_removed') {
++                $item['debtDisposition'] = 'opening_balance_reference_removed';
++            } elseif ($row['obligation_debt_id'] !== null || $row['included_debt_id'] !== null) {
+                 $debtId = $row['obligation_debt_id'] !== null ? (int)$row['obligation_debt_id'] : (int)$row['included_debt_id'];
+                 if ($this->canReadDebt((int)$row['debt_workspace_id'], $debtId, $actorUid)) {
+                     $item['debtWorkspaceId'] = (int)$row['debt_workspace_id'];
+                     $item['debtId'] = $debtId;
+-                    $item['debtDisposition'] = $row['included_debt_id'] !== null ? 'included_opening_balance' : 'created_obligation';
++                    $item['debtDisposition'] = (string)$row['debt_disposition'];
+                 }
+             }
+             $visible[] = $item;
+@@ -294,7 +319,7 @@
+         string $payerUid, string $scope, string $method, array $allocations): array
+     {
+         $expenseWorkspace = $this->ensureManager($workspaceId, $actorUid, true);
+-        if (!$this->debts->supportsInternalDebts() || !$this->db->tableExists(self::SPLITS) || !$this->db->tableExists(self::ALLOCS)) {
++        if (!$this->supportsExpenseSplits()) {
+             throw new \RuntimeException('Expense split storage is unavailable.');
+         }
+         if ($transactionId < 1 || $expectedVersion < 1 || $this->transactions->ownerWorkspaceId($transactionId) !== $workspaceId) {
+@@ -308,6 +333,11 @@
+             throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The expense changed; reload it before classifying.');
+         }
+         $split = ExpenseSplit::prepare((int)($tx['amount']['minor'] ?? 0), $workspaceId, $payerUid, $scope, $method, $allocations);
++        $existingSplit = $this->findSplit($workspaceId, $transactionId);
++        if ($existingSplit !== null && (!hash_equals((string)$existingSplit['payload_hash'], $split->payloadHash())
++            || (int)$existingSplit['expense_version'] !== $expectedVersion)) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This expense already has a different split.');
++        }
+         if ((bool)($tx['isMonthClosed'] ?? false) && !$this->isReadOnlyInclusion($split)) {
+             throw new AccessDeniedException();
+         }
+@@ -357,6 +387,9 @@
+             $qb->selectAlias($qb->createFunction('COALESCE(SUM(amount_minor), 0)'), 'mapped_minor')->from(self::ALLOCS)
+                 ->where($qb->expr()->eq('debt_workspace_id', $qb->createNamedParameter($debt['workspaceId'], IQueryBuilder::PARAM_INT)))
+                 ->andWhere($qb->expr()->eq('included_debt_id', $qb->createNamedParameter($debt['debtId'], IQueryBuilder::PARAM_INT)));
++            if ($existingSplit !== null) {
++                $qb->andWhere($qb->expr()->neq('split_id', $qb->createNamedParameter((int)$existingSplit['id'], IQueryBuilder::PARAM_INT)));
++            }
+             $result = $qb->executeQuery(); try { $row = $result->fetch(); } finally { $result->closeCursor(); }
+             if ((int)($row['mapped_minor'] ?? 0) + $addition > $debt['amountMinor']) {
+                 throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Included allocations cannot exceed the opening balance amount.');
+@@ -372,7 +405,7 @@
+             'currencyCode' => (string)$expenseWorkspace['currencyCode'],
+             'currencyDecimals' => (int)$expenseWorkspace['currencyDecimals'],
+             'obligationWorkspaceIds' => $ids, 'openingBalances' => array_values($opening),
+-            'splitPayloadHash' => $split->payloadHash(),
++            'splitPayloadHash' => $split->payloadHash(), 'bookedHasPaymentEvidence' => false,
+         ];
+         $public['snapshotHash'] = hash('sha256', json_encode($public, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+         return $public;
+@@ -481,6 +514,24 @@
+         }
+     }
+ 
++    private function replayExisting(int $workspaceId, int $transactionId, string $actorUid, int $expectedVersion,
++        ExpenseSplit $split): ?array
++    {
++        $existing = $this->findSplit($workspaceId, $transactionId);
++        if ($existing === null) { return null; }
++        if (!hash_equals((string)$existing['payload_hash'], $split->payloadHash())
++            || (int)$existing['expense_version'] !== $expectedVersion) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This expense already has a different split.');
++        }
++        foreach ($this->allocations((int)$existing['id']) as $row) {
++            if ($row['included_debt_id'] !== null && (int)$row['debt_workspace_id'] !== $workspaceId) {
++                // Replay is read-only, so a closed but still accessible workspace is sufficient.
++                $this->ensureManager((int)$row['debt_workspace_id'], $actorUid, false);
++            }
++        }
++        return $this->readSplit((int)$existing['id'], $actorUid, true, $split->payerId());
++    }
++
+     private function findSplit(int $workspaceId, int $transactionId): ?array
+     {
+         $qb = $this->db->getQueryBuilder();
+--- /dev/null
++++ b/lib/Controller/ExpenseSplitController.php
+@@ -0,0 +1,140 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\ExpenseSplitService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++/** Authenticated native API for explicit allocations on booked expenses. */
++final class ExpenseSplitController extends Controller
++{
++    public function __construct(
++        string $appName,
++        IRequest $request,
++        private readonly ExpenseSplitService $splits,
++        private readonly AccessControlService $access,
++        private readonly IL10N $l10n,
++    ) {
++        parent::__construct($appName, $request);
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function read(int $workspaceId, int $transactionId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->splits->readForTransaction($workspaceId, $transactionId, $uid));
++    }
++
++    #[NoAdminRequired]
++    public function previewClassification(int $workspaceId, int $transactionId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->splits->previewClassification(
++            $workspaceId, $transactionId, $uid, $this->positiveInt('expectedVersion'),
++            $this->text('payerUid'), $this->text('scope'), $this->text('method'), $this->allocations(),
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function classify(int $workspaceId, int $transactionId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->splits->classifyForWorkspace(
++            $workspaceId, $transactionId, $uid, $this->positiveInt('expectedVersion'),
++            $this->text('payerUid'), $this->text('scope'), $this->text('method'), $this->allocations(),
++            $this->snapshotHash(),
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function previewOpeningBalance(int $workspaceId, int $debtId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->splits->previewOpeningBalance($workspaceId, $debtId, $uid));
++    }
++
++    #[NoAdminRequired]
++    public function markOpeningBalance(int $workspaceId, int $debtId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->splits->markOpeningBalance(
++            $workspaceId, $debtId, $uid, $this->text('reason'), $this->snapshotHash(),
++        ));
++    }
++
++    /** @param callable(string):array<string,mixed> $action */
++    private function respond(callable $action): JSONResponse
++    {
++        try {
++            return new JSONResponse($action($this->access->currentUserId()));
++        } catch (NotAuthenticatedException) {
++            return $this->error('not_authenticated', $this->l10n->t('Log in to continue.'), 401);
++        } catch (AccessDeniedException) {
++            return $this->error('access_denied', $this->l10n->t('This expense split operation is not available to you.'), 403);
++        } catch (ConflictException $error) {
++            return $this->error($error->getErrorCode(), $this->l10n->t($error->getMessage()), 409);
++        } catch (\InvalidArgumentException $error) {
++            return $this->error('invalid_input', $this->l10n->t($error->getMessage()), 400);
++        } catch (\RuntimeException $error) {
++            return $this->error('expense_split_unavailable', $this->l10n->t($error->getMessage()), 503);
++        }
++    }
++
++    private function error(string $code, string $message, int $status): JSONResponse
++    {
++        return new JSONResponse(['error' => $code, 'message' => $message], $status);
++    }
++
++    private function text(string $key): string
++    {
++        $value = $this->request->getParam($key);
++        if (!is_string($value)) { throw new \InvalidArgumentException('Enter a valid text value.'); }
++        return $value;
++    }
++
++    private function positiveInt(string $key): int
++    {
++        $value = $this->request->getParam($key);
++        if (!is_int($value) || $value < 1) { throw new \InvalidArgumentException('Enter a positive integer value.'); }
++        return $value;
++    }
++
++    private function snapshotHash(): string
++    {
++        $hash = $this->text('expectedSnapshotHash');
++        if (preg_match('/^[a-f0-9]{64}$/D', $hash) !== 1) {
++            throw new \InvalidArgumentException('A valid expectedSnapshotHash from the latest preview is required.');
++        }
++        return $hash;
++    }
++
++    /** @return list<array<string,mixed>> */
++    private function allocations(): array
++    {
++        $rows = $this->request->getParam('allocations');
++        if (!is_array($rows) || !array_is_list($rows)) {
++            throw new \InvalidArgumentException('allocations must be a list.');
++        }
++        foreach ($rows as $row) {
++            if (!is_array($row) || array_is_list($row)) {
++                throw new \InvalidArgumentException('Every allocation must be an object.');
++            }
++            $allowed = ['beneficiaryId', 'kind', 'amountMinor', 'basisPoints', 'debtWorkspaceId', 'includedInExistingDebtId'];
++            if (array_diff(array_keys($row), $allowed) !== []) {
++                throw new \InvalidArgumentException('An allocation contains an unsupported field.');
++            }
++        }
++        return $rows;
++    }
++}
+--- a/lib/Migration/Version1030Date20261209110000.php
++++ b/lib/Migration/Version1030Date20261209110000.php
+@@ -32,6 +32,7 @@
+             $table->addColumn('expense_scope', Types::STRING, ['length' => 8, 'notnull' => true]);
+             $table->addColumn('split_method', Types::STRING, ['length' => 12, 'notnull' => true]);
+             $table->addColumn('payload_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('snapshot_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
+             $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
+             $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
+             $table->setPrimaryKey(['id'], 'bc_txsplit_pk');
+@@ -51,6 +52,7 @@
+             $table->addColumn('debt_workspace_id', Types::BIGINT, ['notnull' => true]);
+             $table->addColumn('included_debt_id', Types::BIGINT, ['notnull' => false]);
+             $table->addColumn('obligation_debt_id', Types::BIGINT, ['notnull' => false]);
++            $table->addColumn('debt_disposition', Types::STRING, ['length' => 40, 'notnull' => true, 'default' => 'no_obligation']);
+             $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
+             $table->setPrimaryKey(['id'], 'bc_txsplit_alloc_pk');
+             $table->addUniqueIndex(['split_id', 'beneficiary_uid', 'allocation_kind'], 'bc_txsplit_alloc_uidx');
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -30,6 +30,7 @@
+ use OCA\BudgetCheck\Service\HouseholdYearlyExportService;
+ use OCA\BudgetCheck\Service\ImportPreferencesService;
+ use OCA\BudgetCheck\Service\InternalDebtService;
++use OCA\BudgetCheck\Service\ExpenseSplitService;
+ use OCA\BudgetCheck\Service\SummaryViewPreferencesService;
+ use OCA\BudgetCheck\Service\LocaleFormatService;
+ use OCA\BudgetCheck\Service\CurrencyCatalog;
+@@ -189,6 +190,18 @@
+ 			);
+ 		});
+ 
++		$context->registerService(ExpenseSplitService::class, function ($c): ExpenseSplitService {
++			return new ExpenseSplitService(
++				$c->query(\OCP\IDBConnection::class),
++				$c->query(AccessControlService::class),
++				$c->query(WorkspaceService::class),
++				$c->query(TransactionService::class),
++				$c->query(InternalDebtService::class),
++				$c->query(AuditLogService::class),
++				$c->query(\OCP\IUserManager::class),
++			);
++		});
++
+ 		$context->registerService(WorkspaceService::class, function ($c): WorkspaceService {
+ 			return new WorkspaceService(
+ 				$c->query(\OCP\IDBConnection::class),
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -69,6 +69,11 @@
+ 		['name' => 'internal_debt_api#settle', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/settlements', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
+ 		['name' => 'internal_debt_api#reverse', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/settlements/{settlementId}/reverse', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+', 'settlementId' => '\\d+']],
+ 		['name' => 'internal_debt_api#cancel', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/cancel', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
++		['name' => 'expense_split#read', 'url' => '/api/workspaces/{workspaceId}/transactions/{transactionId}/expense-split', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'transactionId' => '\\d+']],
++		['name' => 'expense_split#previewClassification', 'url' => '/api/workspaces/{workspaceId}/transactions/{transactionId}/expense-split/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'transactionId' => '\\d+']],
++		['name' => 'expense_split#classify', 'url' => '/api/workspaces/{workspaceId}/transactions/{transactionId}/expense-split', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'transactionId' => '\\d+']],
++		['name' => 'expense_split#previewOpeningBalance', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/opening-balance/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
++		['name' => 'expense_split#markOpeningBalance', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/opening-balance', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
+ 
+ 		// Transactions
+ 		['name' => 'api#listTransactions',   'url' => '/api/transactions',                 'verb' => 'GET'],
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -33,6 +33,8 @@
+ 		'bc_savings_targets',
+ 		'bc_transactions',
+ 		'bc_tx_attachments',
++		'bc_tx_split_allocs',
++		'bc_tx_split_sets',
+ 		'bc_workspace_groups',
+ 		'bc_workspace_members',
+ 		'bc_workspaces',
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -38,6 +38,8 @@
+ 		'bc_savings_targets',
+ 		'bc_transactions',
+ 		'bc_tx_attachments',
++		'bc_tx_split_allocs',
++		'bc_tx_split_sets',
+ 		'bc_workspace_groups',
+ 		'bc_workspace_members',
+ 		'bc_workspaces',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -63,6 +63,8 @@
+ 		'bc_savings_targets',
+ 		'bc_transactions',
+ 		'bc_tx_attachments',
++		'bc_tx_split_allocs',
++		'bc_tx_split_sets',
+ 		'bc_workspace_groups',
+ 		'bc_workspace_members',
+ 		'bc_workspaces',
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -5,6 +5,7 @@
+ namespace OCA\BudgetCheck\Service;
+ 
+ use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
+ use OCA\BudgetCheck\Exception\ValidationException;
+ use OCA\BudgetCheck\Util\BillingStatus;
+ use OCP\IDBConnection;
+@@ -27,8 +28,10 @@
+ 	/** Child tables deleted by workspace_id (attachments handled separately). */
+ 	public const CHILD_TABLES = [
++		'bc_tx_split_allocs',
++		'bc_tx_split_sets',
+ 		'bc_transactions',
+ 		'bc_recurring_occurrences',
+ 		'bc_recurring_amount_revisions',
+ 		'bc_recurring_rules',
+ 		'bc_budgets',
+ 		'bc_budget_defaults',
+@@ -100,15 +103,25 @@
+ 		}
+ 
+ 		$attachmentFiles = [];
++		$linkedExpenseWorkspaces = $this->linkedExpenseWorkspacesForOpeningDebt($workspaceId);
++		$workspaceLocks = array_values(array_unique(array_merge([$workspaceId], $linkedExpenseWorkspaces)));
++		sort($workspaceLocks, SORT_NUMERIC);
+ 		$this->db->beginTransaction();
+ 		try {
+-			WorkspaceRowLock::acquire($this->db, $workspaceId);
++			foreach ($workspaceLocks as $lockId) {
++				WorkspaceRowLock::acquire($this->db, $lockId);
++			}
+ 
+ 			// Re-check existence under lock (concurrent delete).
+ 			if ($this->workspaces->loadById($workspaceId) === null) {
+ 				throw new AccessDeniedException();
+ 			}
+ 
++			$currentLinked = $this->linkedExpenseWorkspacesForOpeningDebt($workspaceId);
++			if (array_diff($currentLinked, $workspaceLocks) !== []) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'An expense split was added during workspace deletion. Retry the deletion.');
++			}
++			$this->clearExternalOpeningDebtReferences($workspaceId);
+ 			$attachmentFiles = $this->attachments->collectAndDeleteRowsForWorkspace($workspaceId);
+ 			$this->deleteInternalDebtsForWorkspace($workspaceId);
+ 
+@@ -303,6 +316,41 @@
+ 		$qb->executeStatement();
+ 	}
+ 
++	/** @return list<int> Expense workspaces with explicit inclusion links into this debt workspace. */
++	private function linkedExpenseWorkspacesForOpeningDebt(int $debtWorkspaceId): array
++	{
++		if (!$this->db->tableExists('bc_tx_split_allocs')) {
++			return [];
++		}
++		$qb = $this->db->getQueryBuilder();
++		$result = $qb->selectDistinct('workspace_id')->from('bc_tx_split_allocs')
++			->where($qb->expr()->eq('debt_workspace_id', $qb->createNamedParameter($debtWorkspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->isNotNull('included_debt_id'))
++			->andWhere($qb->expr()->neq('workspace_id', $qb->createNamedParameter($debtWorkspaceId, \PDO::PARAM_INT)))
++			->executeQuery();
++		try {
++			return array_map(static fn (array $row): int => (int)$row['workspace_id'], $result->fetchAll());
++		} finally {
++			$result->closeCursor();
++		}
++	}
++
++	/** Clear foreign links before removing a reviewed opening debt; source splits remain readable. */
++	private function clearExternalOpeningDebtReferences(int $debtWorkspaceId): void
++	{
++		if (!$this->db->tableExists('bc_tx_split_allocs')) {
++			return;
++		}
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('bc_tx_split_allocs')
++			->set('included_debt_id', $qb->createNamedParameter(null, \PDO::PARAM_NULL))
++			->set('debt_disposition', $qb->createNamedParameter('opening_balance_reference_removed'))
++			->where($qb->expr()->eq('debt_workspace_id', $qb->createNamedParameter($debtWorkspaceId, \PDO::PARAM_INT)))
++			->andWhere($qb->expr()->isNotNull('included_debt_id'))
++			->andWhere($qb->expr()->neq('workspace_id', $qb->createNamedParameter($debtWorkspaceId, \PDO::PARAM_INT)));
++		$qb->executeStatement();
++	}
++
+ 	/** Delete the native debt history as one workspace-scoped cascade (these tables have no FKs). */
+ 	private function deleteInternalDebtsForWorkspace(int $workspaceId): void
+ 	{
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -65,6 +65,7 @@
+ 		// Native internal debts (separate from income/expense transactions).
+ 		['name' => 'internal_debt_api#list', 'url' => '/api/internal-debts', 'verb' => 'GET'],
+ 		['name' => 'internal_debt_api#create', 'url' => '/api/internal-debts', 'verb' => 'POST'],
++		['name' => 'internal_debt_api#balance', 'url' => '/api/internal-debt-balances', 'verb' => 'GET'],
+ 		['name' => 'internal_debt_api#read', 'url' => '/api/internal-debts/{workspaceId}/{debtId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
+ 		['name' => 'internal_debt_api#settle', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/settlements', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
+ 		['name' => 'internal_debt_api#reverse', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/settlements/{settlementId}/reverse', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+', 'settlementId' => '\\d+']],
+--- a/js/internal-debts.js
++++ b/js/internal-debts.js
+@@ -278,6 +278,69 @@
+ 			submit.disabled = false;
+ 		}
+ 	});
++
++	const balance = root.querySelector('[data-bc-debt-balance]');
++	if (balance) {
++		const form = balance.querySelector('[data-bc-debt-balance-form]');
++		const status = balance.querySelector('[data-bc-debt-balance-status]');
++		const totals = balance.querySelector('[data-bc-debt-balance-totals]');
++		const items = balance.querySelector('[data-bc-debt-balance-items]');
++		const next = balance.querySelector('[data-bc-debt-balance-next]');
++		const show = form.querySelector('button[type="submit"]');
++		let activeFilters;
++		let afterId = null;
++
++		async function loadBalance(cursor) {
++			const url = new URL(balance.dataset.apiUrl, window.location.href);
++			for (const [key, value] of Object.entries(activeFilters)) {
++				if (value) url.searchParams.set(key, value);
++			}
++			url.searchParams.set('workspaceId', String(workspaceId));
++			url.searchParams.set('afterId', String(cursor));
++			status.textContent = translate('Loading…');
++			show.disabled = true;
++			next.disabled = true;
++			try {
++				const body = await request(url);
++				afterId = body.nextAfterId;
++				next.hidden = afterId === null;
++				status.textContent = body.coverage !== 'complete'
++					? translate('A complete balance is unavailable for this selection.')
++					: body.debts.length === 0 ? translate('No internal debts found.') : '';
++				totals.replaceChildren(...(body.totalsByCurrency ?? []).map(total => element('li',
++					translate('Payable') + ' ' + money(total.payableMinorExact, total.currency, total.currencyDecimals)
++					+ ' · ' + translate('Receivable') + ' ' + money(total.receivableMinorExact, total.currency, total.currencyDecimals))));
++				if (cursor === 0) items.replaceChildren();
++				for (const debt of body.debts) {
++					const item = element('li');
++					const link = element('a', debt.title);
++					link.href = debt.url;
++					const amount = debt.outstandingMinor === null
++						? translate('Unknown')
++						: money(debt.outstandingMinor, debt.currency, debt.currencyDecimals);
++					const origin = debt.origin === 'opening_balance' ? ' · ' + translate('Opening balance') : '';
++					item.append(link, document.createTextNode(' · ' + debt.counterpartyName + ' · ' + amount + origin));
++					items.append(item);
++				}
++			} catch (error) {
++				status.textContent = error.message;
++			} finally {
++				show.disabled = false;
++				next.disabled = false;
++			}
++		}
++
++		form.addEventListener('submit', event => {
++			event.preventDefault();
++			activeFilters = Object.fromEntries(new FormData(form));
++			totals.replaceChildren();
++			items.replaceChildren();
++			next.hidden = true;
++			loadBalance(0);
++		});
++		next.addEventListener('click', () => { if (afterId !== null) loadBalance(afterId); });
++	}
++
+ 	retry.addEventListener('click', () => load(failedCursor));
+ 	next.addEventListener('click', () => { if (nextCursor != null) load(nextCursor); });
+ 	load();
+--- a/l10n/de.js
++++ b/l10n/de.js
+@@ -1,4 +1,13 @@
+ OC.L10N.register(
++		"Balance on a date": "Saldo zum Stichtag",
++		"Through date": "Bis zum",
++		"Participant": "Beteiligte Person",
++		"My balance": "Mein Saldo",
++		"Show balance": "Saldo anzeigen",
++		"Payable": "Verbindlichkeiten",
++		"Receivable": "Forderungen",
++		"Opening balance": "Eröffnungssaldo",
++		"A complete balance is unavailable for this selection.": "Für diese Auswahl ist kein vollständiger Saldo verfügbar.",
+ 		"Amount revisions": "Betragsänderungen",
+ 		"Effective date": "Gültig ab",
+ 		"New amount": "Neuer Betrag",
+--- a/l10n/de.json
++++ b/l10n/de.json
+@@ -1,5 +1,14 @@
+ {
+ 	"translations": {
++		"Balance on a date": "Saldo zum Stichtag",
++		"Through date": "Bis zum",
++		"Participant": "Beteiligte Person",
++		"My balance": "Mein Saldo",
++		"Show balance": "Saldo anzeigen",
++		"Payable": "Verbindlichkeiten",
++		"Receivable": "Forderungen",
++		"Opening balance": "Eröffnungssaldo",
++		"A complete balance is unavailable for this selection.": "Für diese Auswahl ist kein vollständiger Saldo verfügbar.",
+ 		"Amount revisions": "Betragsänderungen",
+ 		"Effective date": "Gültig ab",
+ 		"New amount": "Neuer Betrag",
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,4 +1,13 @@
+ OC.L10N.register(
++		"Balance on a date": "Saldo a una fecha",
++		"Through date": "Hasta el día",
++		"Participant": "Participante",
++		"My balance": "Mi saldo",
++		"Show balance": "Consultar saldo",
++		"Payable": "Saldo a pagar",
++		"Receivable": "Saldo a cobrar",
++		"Opening balance": "Saldo de apertura",
++		"A complete balance is unavailable for this selection.": "La selección no tiene un saldo completo disponible.",
+ 		"Amount revisions": "Cambios de importe",
+ 		"Effective date": "Fecha de vigencia",
+ 		"New amount": "Nuevo importe",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,14 @@
+ {
+ 	"translations": {
++		"Balance on a date": "Saldo a una fecha",
++		"Through date": "Hasta el día",
++		"Participant": "Participante",
++		"My balance": "Mi saldo",
++		"Show balance": "Consultar saldo",
++		"Payable": "Saldo a pagar",
++		"Receivable": "Saldo a cobrar",
++		"Opening balance": "Saldo de apertura",
++		"A complete balance is unavailable for this selection.": "La selección no tiene un saldo completo disponible.",
+ 		"Amount revisions": "Cambios de importe",
+ 		"Effective date": "Fecha de vigencia",
+ 		"New amount": "Nuevo importe",
+--- a/l10n/pt_BR.js
++++ b/l10n/pt_BR.js
+@@ -1,4 +1,13 @@
+ OC.L10N.register(
++		"Balance on a date": "Saldo em uma data",
++		"Through date": "Até a data",
++		"Participant": "Participante",
++		"My balance": "Meu saldo",
++		"Show balance": "Mostrar saldo",
++		"Payable": "Saldo a pagar",
++		"Receivable": "Saldo a receber",
++		"Opening balance": "Saldo inicial",
++		"A complete balance is unavailable for this selection.": "Não há saldo completo disponível para esta seleção.",
+ 		"Amount revisions": "Alterações de valor",
+ 		"Effective date": "Data de vigência",
+ 		"New amount": "Novo valor",
+--- a/l10n/pt_BR.json
++++ b/l10n/pt_BR.json
+@@ -1,5 +1,14 @@
+ {
+ 	"translations": {
++		"Balance on a date": "Saldo em uma data",
++		"Through date": "Até a data",
++		"Participant": "Participante",
++		"My balance": "Meu saldo",
++		"Show balance": "Mostrar saldo",
++		"Payable": "Saldo a pagar",
++		"Receivable": "Saldo a receber",
++		"Opening balance": "Saldo inicial",
++		"A complete balance is unavailable for this selection.": "Não há saldo completo disponível para esta seleção.",
+ 		"Amount revisions": "Alterações de valor",
+ 		"Effective date": "Data de vigência",
+ 		"New amount": "Novo valor",
+--- a/lib/Controller/InternalDebtApiController.php
++++ b/lib/Controller/InternalDebtApiController.php
+@@ -50,6 +50,16 @@
+     {
+         return $this->respond(fn (string $uid): array => $this->debts->readForWorkspace(
+             $workspaceId, $debtId, $uid, $this->pageParameter('afterId', 0), $this->pageParameter('limit', 30),
++        ));
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function balance(int $workspaceId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->debts->balanceAsOf(
++            $workspaceId, $uid, $this->text('participantId', $uid), $this->text('throughDate'),
++            $this->optionalText('counterpartyId'), $this->pageParameter('afterId', 0), $this->pageParameter('limit', 30),
+         ));
+     }
+ 
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -87,6 +87,7 @@
+ 		$workspace = $ctx['workspace'];
+ 		$ctx['debtId'] = max(0, (int)$this->request->getParam('debtId', 0));
+ 		$ctx['debtMembers'] = [];
++		$ctx['canShowDebtBalance'] = $workspace !== null && $this->internalDebts->supportsBalanceAsOf();
+ 		if ($workspace !== null && $workspace['role'] === AccessControlService::ROLE_MANAGER
+ 			&& $workspace['isActive'] && !$workspace['isClosed']) {
+ 			$ctx['debtMembers'] = $this->internalDebts->selectableMembers((int)$workspace['id'], $this->access->currentUserId());
+@@ -520,6 +521,7 @@
+ 			'favoriteWorkspaceIds' => $ctx['favoriteWorkspaceIds'] ?? [],
+ 			'canManageWorkspace' => $canManage,
+ 			'debtMembers' => $ctx['debtMembers'] ?? [],
++			'canShowDebtBalance' => $ctx['canShowDebtBalance'] ?? false,
+ 			'debtId' => $ctx['debtId'] ?? 0,
+ 			'canManagePrivacy' => $canManagePrivacy,
+ 			'canContribute' => $canContribute,
+@@ -537,6 +539,7 @@
+ 				'dashboard'    => $this->urlGenerator->linkToRoute('budgetcheck.page.dashboard'),
+ 				'transactions' => $this->urlGenerator->linkToRoute('budgetcheck.page.transactions'),
+ 				'internalDebtApi' => $this->urlGenerator->linkToRoute('budgetcheck.internal_debt_api.list'),
++				'internalDebtBalanceApi' => $this->urlGenerator->linkToRoute('budgetcheck.internal_debt_api.balance'),
+ 				'debts' => $this->urlGenerator->linkToRoute('budgetcheck.page.debts', $wsQuery),
+ 				'import'       => $this->urlGenerator->linkToRoute('budgetcheck.page.import'),
+ 				'budgets'      => $this->urlGenerator->linkToRoute('budgetcheck.page.budgets'),
+--- a/lib/Service/InternalDebtService.php
++++ b/lib/Service/InternalDebtService.php
+@@ -135,6 +135,128 @@
+         }
+         [$settlements, $next] = $this->settlementPage($debtId, $afterId, $limit);
+         return ['debt' => $this->readView($debt, $workspace), 'settlements' => $settlements, 'nextAfterId' => $next];
++    }
++
++    public function supportsBalanceAsOf(): bool
++    {
++        return $this->supportsInternalDebts() && $this->db->tableExists('bc_tx_split_sets');
++    }
++
++    /** Return a participant's position as of the end of a civil day in the workspace. */
++    public function balanceAsOf(int $workspaceId, string $actorUid, string $participantId, string $date,
++        ?string $counterpartyId = null, int $afterId = 0, int $limit = 30): array
++    {
++        $workspace = $this->readScope($workspaceId, $actorUid);
++        if (!$this->supportsBalanceAsOf()) {
++            throw new \InvalidArgumentException('Internal debt balances require the expense split migration.');
++        }
++        $participantId = $this->normaliseUid($participantId);
++        $counterpartyId = $counterpartyId === null ? null : $this->normaliseUid($counterpartyId);
++        if ($workspace['role'] !== self::MANAGER && $actorUid !== $participantId) {
++            throw new AccessDeniedException();
++        }
++        if ($counterpartyId === $participantId || $afterId < 0 || $limit < 1 || $limit > 100) {
++            throw new \InvalidArgumentException('Invalid balance filters.');
++        }
++
++        $zone = new \DateTimeZone((string)$workspace['timezone']);
++        $day = \DateTimeImmutable::createFromFormat('!Y-m-d', $date, $zone);
++        if ($day === false || $day->format('Y-m-d') !== $date) {
++            throw new \InvalidArgumentException('Use a valid YYYY-MM-DD date for the balance.');
++        }
++        $endUtc = $day->modify('+1 day')->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
++        $query = <<<'SQL'
++SELECT debt.id, debt.title, debt.debtor_uid, debt.creditor_uid, debt.incurred_on,
++       debt.currency_code, debt.currency_decimals, debt.amount_minor, debt.origin_kind,
++       COALESCE((
++           SELECT SUM(settlement.amount_minor)
++           FROM *PREFIX*bc_internal_debt_settlements settlement
++           LEFT JOIN *PREFIX*bc_internal_debt_reversals reversal ON reversal.settlement_id = settlement.id
++           WHERE settlement.debt_id = debt.id AND settlement.paid_on <= ?
++             AND (reversal.reversed_at IS NULL OR reversal.reversed_at >= ?)
++       ), 0) as assessed_settled_minor
++FROM *PREFIX*bc_internal_debts debt
++WHERE debt.workspace_id = ? AND debt.incurred_on <= ?
++  AND (debt.cancelled_at IS NULL OR debt.cancelled_at >= ?)
++  AND (debt.debtor_uid = ? OR debt.creditor_uid = ?)
++SQL;
++        $params = [$date, $endUtc, $workspaceId, $date, $endUtc, $participantId, $participantId];
++        if ($counterpartyId !== null) {
++            $query .= PHP_EOL . 'AND (debt.debtor_uid = ? OR debt.creditor_uid = ?)';
++            $params[] = $counterpartyId;
++            $params[] = $counterpartyId;
++        }
++        // One statement gives the totals and page the same view. A bounded scan never presents a subtotal as complete.
++        $result = $this->db->executeQuery($query . PHP_EOL . 'ORDER BY debt.id ASC LIMIT 10001', $params);
++        $page = [];
++        $money = [];
++        $count = 0;
++        $nextAfterId = null;
++        $historyConflict = false;
++        try {
++            while ($row = $result->fetch()) {
++                if (++$count > 10000) {
++                    break;
++                }
++                $id = (int)$row['id'];
++                $amount = (int)$row['amount_minor'];
++                $settled = (int)$row['assessed_settled_minor'];
++                $inconsistent = $settled < 0 || $settled > $amount;
++                $historyConflict = $historyConflict || $inconsistent;
++                $outstanding = $inconsistent ? null : $amount - $settled;
++                $otherUid = $row['debtor_uid'] === $participantId ? $row['creditor_uid'] : $row['debtor_uid'];
++                $position = $row['debtor_uid'] === $participantId ? 'payableMinor' : 'receivableMinor';
++                $currency = (string)$row['currency_code'];
++                $decimals = (int)$row['currency_decimals'];
++                $key = $currency . ':' . $decimals;
++                $money[$key] ??= ['currency' => $currency, 'currencyDecimals' => $decimals, 'payableMinor' => 0, 'receivableMinor' => 0];
++                $money[$key][$position] += $outstanding ?? 0;
++                if ($id <= $afterId) {
++                    continue;
++                }
++                if (count($page) === $limit) {
++                    $nextAfterId = $page[array_key_last($page)]['id'];
++                    continue;
++                }
++                $page[] = [
++                    'id' => $id,
++                    'title' => (string)$row['title'],
++                    'counterpartyId' => (string)$otherUid,
++                    'counterpartyName' => $this->displayName((string)$otherUid),
++                    'position' => $position === 'payableMinor' ? 'payable' : 'receivable',
++                    'origin' => (string)$row['origin_kind'],
++                    'incurredOn' => (string)$row['incurred_on'],
++                    'amountMinor' => $amount,
++                    'settledMinor' => $settled,
++                    'outstandingMinor' => $outstanding,
++                    'historyConflict' => $inconsistent,
++                    'currency' => $currency,
++                    'currencyDecimals' => $decimals,
++                    'url' => $this->urls->linkToRouteAbsolute('budgetcheck.page.debts', ['workspaceId' => $workspaceId, 'debtId' => $id]),
++                ];
++            }
++        } finally {
++            $result->closeCursor();
++        }
++        foreach ($money as &$currencyTotals) {
++            $currencyTotals['netReceivableMinor'] = $currencyTotals['receivableMinor'] - $currencyTotals['payableMinor'];
++            foreach (['payableMinor', 'receivableMinor', 'netReceivableMinor'] as $field) {
++                $currencyTotals[$field . 'Exact'] = (string)$currencyTotals[$field];
++            }
++        }
++        unset($currencyTotals);
++        $coverage = $count > 10000 ? 'too_many_debts' : ($historyConflict ? 'inconsistent_history' : 'complete');
++        return [
++            'workspaceId' => $workspaceId,
++            'participantId' => $participantId,
++            'counterpartyId' => $counterpartyId,
++            'throughDate' => $date,
++            'timezone' => $zone->getName(),
++            'coverage' => $coverage,
++            'totalsByCurrency' => $coverage === 'complete' ? array_values($money) : null,
++            'debts' => $page,
++            'nextAfterId' => $nextAfterId,
++        ];
+     }
+ 
+     /** @param array{title:string,debtorId:string,creditorId:string,amountMinor:int,incurredOn:string} $input */
+--- a/templates/debts.php
++++ b/templates/debts.php
+@@ -55,6 +55,37 @@
+ 			<button class="button" type="button" data-bc-debts-next hidden><?php p($l->t('Next page')); ?></button>
+ 		</section>
+ 
++
++		<?php if (!empty($_['canShowDebtBalance']) && $debtId === 0): ?>
++			<section class="bc-card bc-section" aria-labelledby="bc-debt-balance-title"
++				data-bc-debt-balance data-api-url="<?php p((string)$_['urls']['internalDebtBalanceApi']); ?>">
++				<h2 id="bc-debt-balance-title"><?php p($l->t('Balance on a date')); ?></h2>
++				<form class="bc-form-grid" data-bc-debt-balance-form>
++					<label class="bc-field">
++						<span class="bc-field__label"><?php p($l->t('Through date')); ?></span>
++						<input class="bc-input" name="throughDate" type="date" required
++							value="<?php p((new DateTimeImmutable('today', new DateTimeZone((string)$workspace['timezone'])))->format('Y-m-d')); ?>">
++					</label>
++					<?php if (count($members) > 0): ?>
++						<label class="bc-field">
++							<span class="bc-field__label"><?php p($l->t('Participant')); ?></span>
++							<select class="bc-input" name="participantId">
++								<option value=""><?php p($l->t('My balance')); ?></option>
++								<?php foreach ($members as $member): ?>
++									<option value="<?php p($member['id']); ?>"><?php p($member['name']); ?></option>
++								<?php endforeach; ?>
++							</select>
++						</label>
++					<?php endif; ?>
++					<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Show balance')); ?></button></div>
++				</form>
++				<p role="status" data-bc-debt-balance-status></p>
++				<ul data-bc-debt-balance-totals></ul>
++				<ul data-bc-debt-balance-items></ul>
++				<button class="button" type="button" data-bc-debt-balance-next hidden><?php p($l->t('Next page')); ?></button>
++			</section>
++		<?php endif; ?>
++
+ 		<?php if ($canManage && $debtId === 0 && count($members) > 1): ?>
+ 			<section class="bc-card bc-section" aria-labelledby="bc-debt-create-title">
+ 				<header class="bc-section__header"><div>
+--- /dev/null
++++ b/js/expense-splits.js
+@@ -0,0 +1,143 @@
++// SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++// SPDX-License-Identifier: AGPL-3.0-or-later
++(function () {
++	'use strict';
++
++	async function openExpenseSplit(tx, { Api, C, Money, Ws }) {
++		const workspace = Ws.workspace;
++		const path = '/apps/budgetcheck/api/workspaces/' + workspace.id + '/transactions/' + tx.id + '/expense-split';
++		const dialog = C.createElement('dialog', { class: 'bc-card' });
++		const heading = C.createElement('h2', { text: t('budgetcheck', 'Partner split') + ' · ' + tx.title });
++		heading.id = 'bc-expense-split-title';
++		dialog.setAttribute('aria-labelledby', heading.id);
++		const close = C.createElement('button', { type: 'button', class: 'button', text: t('budgetcheck', 'Close') });
++		const status = C.createElement('p', { text: t('budgetcheck', 'Loading…'), attrs: { role: 'status' } });
++		const list = C.createElement('ul');
++		const body = C.createElement('div');
++		close.addEventListener('click', () => dialog.close());
++		dialog.addEventListener('close', () => dialog.remove(), { once: true });
++		dialog.append(heading, status, list, body, close);
++		document.body.appendChild(dialog);
++		dialog.showModal();
++		const format = minor => Money.formatEnvelope({
++			minor, currency: workspace.currencyCode, decimals: workspace.currencyDecimals,
++		}, Ws.htmlLang);
++		const showAllocations = allocations => {
++			list.replaceChildren(...allocations.map(allocation => {
++				const link = allocation.includedInExistingDebtId || allocation.obligationDebtId || allocation.debtId;
++				const who = allocation.beneficiaryName || allocation.beneficiaryId;
++				return C.createElement('li', {
++					text: who + ' · ' + format(allocation.amountMinor) + (link ? ' · ' + t('budgetcheck', 'Debt') + ' #' + link : ''),
++				});
++			}));
++		};
++		try {
++			const existing = await Api.get(path);
++			if (!dialog.open) return;
++			if (existing.classified) {
++				status.textContent = t('budgetcheck', 'Confirmed split');
++				showAllocations(existing.allocations);
++				return;
++			}
++			status.textContent = t('budgetcheck', 'This expense has no confirmed partner split.');
++			if (!Ws.canManage) return;
++			const members = (await Api.get('/apps/budgetcheck/api/workspaces/' + workspace.id + '/members')).members;
++			if (!dialog.open) return;
++			const memberList = C.createElement('datalist', { attrs: { id: 'bc-expense-split-members' } });
++			for (const member of members) {
++				if (member.type === 'user' && member.enabled) {
++					memberList.appendChild(C.createElement('option', { attrs: { value: member.userId, label: member.displayName } }));
++				}
++			}
++			const form = C.createElement('form', { class: 'bc-form-grid' });
++			const shares = C.createElement('div');
++			const reviewed = C.createElement('button', { type: 'button', class: 'button primary', text: t('budgetcheck', 'Confirm split'), hidden: true });
++			const previewButton = C.createElement('button', { type: 'submit', class: 'button', text: t('budgetcheck', 'Preview changes') });
++			const label = (name, control) => C.createElement('label', { class: 'bc-field' }, [
++				C.createElement('span', { class: 'bc-field__label', text: t('budgetcheck', name) }), control,
++			]);
++			const input = (name, attrs = {}) => C.createElement('input', { class: 'bc-input', attrs: { name, ...attrs } });
++			const select = (name, options) => C.createElement('select', { class: 'bc-input', attrs: { name } },
++				options.map(([value, name]) => C.createElement('option', { text: t('budgetcheck', name), attrs: { value } })));
++			const payer = input('payer', { list: memberList.id, required: 'required' });
++			const scope = select('scope', [['common', 'Common'], ['personal', 'Personal'], ['mixed', 'Mixed']]);
++			const method = select('method', [['amounts', 'Exact amounts'], ['basis_points', 'Basis points']]);
++			const add = C.createElement('button', { type: 'button', class: 'button', text: t('budgetcheck', 'Add share') });
++			let generation = 0;
++			const invalidate = () => {
++				generation++;
++				reviewed.hidden = true;
++				reviewed.onclick = null;
++				list.replaceChildren();
++			};
++			const addShare = () => {
++				const share = C.createElement('fieldset', { class: 'bc-card', attrs: { 'data-bc-expense-share': '' } });
++				const remove = C.createElement('button', { type: 'button', class: 'button', text: t('budgetcheck', 'Remove share') });
++				remove.addEventListener('click', () => { share.remove(); invalidate(); });
++				share.append(
++					C.createElement('legend', { text: t('budgetcheck', 'Share') }),
++					label('Beneficiary', input('beneficiary', { list: memberList.id, required: 'required' })),
++					label('Share type', select('kind', [['common', 'Common'], ['personal', 'Personal']])),
++					label('Amount or basis points', input('quantity', { inputmode: 'decimal', required: 'required' })),
++					label('Opening debt ID', input('openingDebt', { type: 'number', min: '1' })),
++					label('Opening debt workspace ID', input('debtWorkspace', { type: 'number', min: '1' })),
++					remove,
++				);
++				shares.appendChild(share);
++				invalidate();
++			};
++			add.addEventListener('click', addShare);
++			form.addEventListener('input', invalidate);
++			form.append(memberList, label('Payer', payer), label('Expense classification', scope),
++				label('Allocation method', method), shares, add, previewButton, reviewed);
++			body.appendChild(form);
++			addShare();
++			form.addEventListener('submit', async event => {
++				event.preventDefault();
++				invalidate();
++				const previewGeneration = generation;
++				try {
++					const allocations = Array.from(shares.children).map(share => {
++						const field = key => share.querySelector('[name="' + key + '"]').value;
++						const allocation = { beneficiaryId: field('beneficiary'), kind: field('kind') };
++						const quantity = field('quantity');
++						if (method.value === 'basis_points') {
++							if (!/^\d+$/.test(quantity)) throw new Error(t('budgetcheck', 'Use whole basis points.'));
++							allocation.basisPoints = Number(quantity);
++						} else {
++							allocation.amountMinor = Money.parseHuman(quantity, workspace.currencyDecimals);
++						}
++						if (field('openingDebt')) allocation.includedInExistingDebtId = Number(field('openingDebt'));
++						if (field('debtWorkspace')) allocation.debtWorkspaceId = Number(field('debtWorkspace'));
++						return allocation;
++					});
++					const packet = { expectedVersion: tx.version, payerUid: payer.value, scope: scope.value, method: method.value, allocations };
++					const preview = await Api.post(path + '/preview', packet);
++					if (!dialog.open || generation !== previewGeneration) return;
++					showAllocations(preview.allocations);
++					status.textContent = t('budgetcheck', 'Review the exact shares before confirming.');
++					reviewed.hidden = false;
++					reviewed.onclick = async () => {
++						reviewed.disabled = true;
++						try {
++							const result = await Api.post(path, { ...packet, expectedSnapshotHash: preview.snapshotHash });
++							showAllocations(result.allocations);
++							status.textContent = t('budgetcheck', 'Confirmed split');
++							form.remove();
++						} catch (error) {
++							status.textContent = error.message;
++						} finally {
++							reviewed.disabled = false;
++						}
++					};
++				} catch (error) {
++					if (generation === previewGeneration) status.textContent = error.message;
++				}
++			});
++		} catch (error) {
++			status.textContent = error.message;
++		}
++	}
++
++	window.BudgetCheckExpenseSplits = { open: openExpenseSplit };
++})();
+--- a/js/transactions.js
++++ b/js/transactions.js
+@@ -1144,6 +1144,11 @@
+ 				tagsRow.appendChild(C.createElement('span', { class: tag.cls, text: tag.text }));
+ 			});
+ 		}
++		if (tx.direction === 'expense' && !tx.isPlanned) {
++			const split = C.createElement('button', { type: 'button', class: 'button', text: t('budgetcheck', 'Partner split') });
++			split.addEventListener('click', () => window.BudgetCheckExpenseSplits.open(tx, { Api, C, Money, Ws }));
++			tagsRow.appendChild(split);
++		}
+ 		tagsTd.appendChild(tagsRow);
+ 		tr.appendChild(tagsTd);
+ 
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -1,4 +1,22 @@
+ OC.L10N.register(
++		"Partner split": "Reparto entre socios",
++		"Confirmed split": "Reparto confirmado",
++		"This expense has no confirmed partner split.": "Este gasto no tiene un reparto confirmado.",
++		"Exact amounts": "Importes exactos",
++		"Basis points": "Puntos básicos",
++		"Add share": "Añadir parte",
++		"Remove share": "Quitar parte",
++		"Beneficiary": "Beneficiario",
++		"Share type": "Tipo de parte",
++		"Amount or basis points": "Importe o puntos básicos",
++		"Opening debt ID": "ID de la deuda de apertura",
++		"Opening debt workspace ID": "Espacio de la deuda de apertura",
++		"Payer": "Pagador",
++		"Expense classification": "Clasificación del gasto",
++		"Allocation method": "Método de reparto",
++		"Confirm split": "Confirmar reparto",
++		"Use whole basis points.": "Usa puntos básicos enteros.",
++		"Review the exact shares before confirming.": "Revisa las partes exactas antes de confirmar.",
+ 		"Balance on a date": "Saldo a una fecha",
+ 		"Through date": "Hasta el día",
+ 		"Participant": "Participante",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,23 @@
+ {
+ 	"translations": {
++		"Partner split": "Reparto entre socios",
++		"Confirmed split": "Reparto confirmado",
++		"This expense has no confirmed partner split.": "Este gasto no tiene un reparto confirmado.",
++		"Exact amounts": "Importes exactos",
++		"Basis points": "Puntos básicos",
++		"Add share": "Añadir parte",
++		"Remove share": "Quitar parte",
++		"Beneficiary": "Beneficiario",
++		"Share type": "Tipo de parte",
++		"Amount or basis points": "Importe o puntos básicos",
++		"Opening debt ID": "ID de la deuda de apertura",
++		"Opening debt workspace ID": "Espacio de la deuda de apertura",
++		"Payer": "Pagador",
++		"Expense classification": "Clasificación del gasto",
++		"Allocation method": "Método de reparto",
++		"Confirm split": "Confirmar reparto",
++		"Use whole basis points.": "Usa puntos básicos enteros.",
++		"Review the exact shares before confirming.": "Revisa las partes exactas antes de confirmar.",
+ 		"Balance on a date": "Saldo a una fecha",
+ 		"Through date": "Hasta el día",
+ 		"Participant": "Participante",
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -674,6 +674,9 @@
+ 			Util::addStyle(Application::APP_ID, 'agent-access');
+ 			Util::addScript(Application::APP_ID, 'agent-access');
+ 		}
++		if ($pageScript === 'transactions') {
++			Util::addScript(Application::APP_ID, 'expense-splits');
++		}
+ 		Util::addScript(Application::APP_ID, $pageScript);
+ 	}
+ 
+--- a/lib/Service/ExpenseSplitService.php
++++ b/lib/Service/ExpenseSplitService.php
+@@ -90,7 +90,7 @@
+         $workspaces = [];
+         foreach ($debtWorkspaceIds as $debtWorkspaceId) {
+             $workspaces[$debtWorkspaceId] = $debtWorkspaceId === $workspaceId
+-                ? $expenseWorkspace : $this->ensureManager($debtWorkspaceId, $actorUid, true);
++                ? $expenseWorkspace : $this->ensureManager($debtWorkspaceId, $actorUid, false);
+             if ($workspaces[$debtWorkspaceId]['currencyCode'] !== $expenseWorkspace['currencyCode']
+                 || (int)$workspaces[$debtWorkspaceId]['currencyDecimals'] !== (int)$expenseWorkspace['currencyDecimals']) {
+                 throw new \InvalidArgumentException('The expense and obligation workspaces must use the same currency.');
+@@ -117,7 +117,7 @@
+             }
+             $this->ensureManager($workspaceId, $actorUid, true);
+             foreach ($workspaces as $id => $_workspace) {
+-                if ($id !== $workspaceId) { $this->ensureManager((int)$id, $actorUid, true); }
++                if ($id !== $workspaceId) { $this->ensureManager((int)$id, $actorUid, false); }
+             }
+             $fresh = $this->transactions->loadHydrated($transactionId, (string)$expenseWorkspace['currencyCode']);
+             if ((int)$fresh['version'] !== $expectedVersion || (bool)$fresh['isPlanned']
+@@ -346,7 +346,7 @@
+         $ids = array_values(array_unique($ids)); sort($ids, SORT_NUMERIC);
+         $workspaceRows = [];
+         foreach ($ids as $id) {
+-            $workspaceRows[$id] = $id === $workspaceId ? $expenseWorkspace : $this->ensureManager($id, $actorUid, true);
++            $workspaceRows[$id] = $id === $workspaceId ? $expenseWorkspace : $this->ensureManager($id, $actorUid, false);
+             if ($workspaceRows[$id]['currencyCode'] !== $expenseWorkspace['currencyCode']
+                 || (int)$workspaceRows[$id]['currencyDecimals'] !== (int)$expenseWorkspace['currencyDecimals']) {
+                 throw new \InvalidArgumentException('The expense and obligation workspaces must use the same currency.');
+--- a/lib/Migration/Version1030Date20261209110000.php
++++ b/lib/Migration/Version1030Date20261209110000.php
+@@ -11,12 +11,15 @@
+ use Closure;
+ use OCP\DB\ISchemaWrapper;
+ use OCP\DB\Types;
++use OCP\IDBConnection;
+ use OCP\Migration\IOutput;
+ use OCP\Migration\SimpleMigrationStep;
+ 
+ /** Explicit partner allocations for existing BudgetCheck expense rows. */
+ final class Version1030Date20261209110000 extends SimpleMigrationStep
+ {
++    public function __construct(private readonly IDBConnection $db) {}
++
+     public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
+     {
+         /** @var ISchemaWrapper $schema */

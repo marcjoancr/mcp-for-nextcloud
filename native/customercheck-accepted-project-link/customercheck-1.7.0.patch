@@ -1,0 +1,570 @@
+--- /dev/null
++++ b/lib/Service/AcceptedProposalProjectLinkService.php
+@@ -0,0 +1,410 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\CustomerCheck\Service;
++
++use OCA\CustomerCheck\Db\Company;
++use OCA\CustomerCheck\Exception\ConflictException;
++use OCA\CustomerCheck\Exception\NotFoundException;
++use OCA\CustomerCheck\Exception\ValidationException;
++use OCA\CustomerCheck\Support\DbTransaction;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++use OCP\IL10N;
++use OCP\IUserManager;
++
++/** Durable, append-audited association of one exact accepted proposal revision to an existing project. */
++class AcceptedProposalProjectLinkService
++{
++	/**
++	 * Project gateway callable supplied by the app integration layer. It must
++	 * invoke ProjectCheck's AcceptedProposalProjectFacade and pass the lock flag.
++	 * @param callable(int,string,int,bool,bool):?array $projectInspector
++	 */
++	public function __construct(
++		private readonly IDBConnection $db,
++		private readonly CompanyService $companies,
++		private readonly WorkspaceAccessService $workspaces,
++		private readonly CommercialProposalService $proposals,
++		private readonly AccessControlService $access,
++		private readonly IUserManager $users,
++		private readonly ITimeFactory $timeFactory,
++		private readonly IL10N $l10n,
++		private readonly \Closure $projectInspector,
++	) {
++	}
++
++	public function supportsAcceptedProjectLinks(): bool
++	{
++		return $this->db->tableExists('crm_cmp_pc_proj_link')
++			&& $this->db->tableExists('crm_cmp_pc_proj_evt');
++	}
++
++	/** @return array<string,mixed> */
++	public function previewAttachForWorkspace(int $companyId, int $proposalId, int $revision, int $acceptanceId, int $projectId, string $actorUid): array
++	{
++		[$company, $workspaceId] = $this->authorizedCompany($companyId, $actorUid, 'write');
++		if ($company->isArchived()) {
++			throw new ValidationException('validation', 'Archived companies cannot be linked to projects.');
++		}
++		$proposal = $this->acceptedProposal($companyId, $workspaceId, $proposalId, $revision, $acceptanceId, $actorUid);
++		$customerId = (int)($company->getPcCustomerId() ?? 0);
++		if ($customerId <= 0) {
++			throw new ValidationException('validation', 'Link this company to an existing ProjectCheck customer first.');
++		}
++		$project = $this->inspectProject($projectId, $actorUid, $customerId, false, true);
++		if ($project === null) {
++			throw new NotFoundException('Project not found for this CRM customer.');
++		}
++		$intent = [
++			'companyId' => $companyId,
++			'workspaceId' => $workspaceId,
++			'proposalId' => $proposalId,
++			'revision' => $revision,
++			'versionId' => (int)$proposal['version']['id'],
++			'acceptanceId' => $acceptanceId,
++			'pcCustomerId' => $customerId,
++			'projectId' => $projectId,
++			'project' => $project,
++		];
++		return ['target' => $intent, 'previewHash' => $this->hash($intent)];
++	}
++
++	/** @return array<string,mixed> */
++	public function attachForWorkspace(int $companyId, int $proposalId, int $revision, int $acceptanceId, int $projectId, string $expectedPreviewHash, string $actorUid): array
++	{
++		$preview = $this->previewAttachForWorkspace($companyId, $proposalId, $revision, $acceptanceId, $projectId, $actorUid);
++		if (!hash_equals((string)$preview['previewHash'], trim($expectedPreviewHash))) {
++			throw new ConflictException('The project link changed after review. Preview it again before confirming.');
++		}
++		$intent = $preview['target'];
++		$owns = DbTransaction::begin($this->db);
++		try {
++			// Project first: ProjectCheck deletion also locks the project before calling cross-app cleanup.
++			$this->inspectProject($projectId, $actorUid, (int)$intent['pcCustomerId'], true, true);
++			$this->companies->lockRow($companyId);
++			[$company, $workspaceId] = $this->authorizedCompany($companyId, $actorUid, 'write');
++			if ($workspaceId !== (int)$intent['workspaceId'] || (int)$company->getPcCustomerId() !== (int)$intent['pcCustomerId'] || $company->isArchived()) {
++				throw new ConflictException('The CRM company or its ProjectCheck customer link changed after review.');
++			}
++			$this->acceptedProposal($companyId, $workspaceId, $proposalId, $revision, $acceptanceId, $actorUid);
++			$existing = $this->linkByAcceptance($acceptanceId);
++			if ($existing !== null) {
++				if ((int)$existing['company_id'] !== $companyId || (int)$existing['pc_project_id'] !== $projectId
++					|| (int)$existing['proposal_id'] !== $proposalId || (int)$existing['revision'] !== $revision) {
++					throw new ConflictException('This proposal acceptance is already linked to a different project.');
++				}
++				if ((string)$existing['state'] !== 'active') {
++					throw new ConflictException('This accepted proposal link was detached and cannot be reactivated.');
++				}
++				$result = $this->readForWorkspace($companyId, (int)$existing['id'], $actorUid);
++				DbTransaction::commit($this->db, $owns);
++				return $result;
++			}
++			$lockedProject = $this->inspectProject($projectId, $actorUid, (int)$intent['pcCustomerId'], true, true);
++			if ($lockedProject === null) {
++				throw new NotFoundException('Project not found for this CRM customer.');
++			}
++			$lockedIntent = $intent;
++			$lockedIntent['project'] = $lockedProject;
++			$lockedHash = $this->hash($lockedIntent);
++			if (!hash_equals((string)$preview['previewHash'], $lockedHash)) {
++				throw new ConflictException('The project changed after review. Preview the link again before confirming.');
++			}
++			$now = $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++			$qb = $this->db->getQueryBuilder();
++			$qb->insert('crm_cmp_pc_proj_link')->values([
++				'acceptance_id' => $qb->createNamedParameter($acceptanceId, IQueryBuilder::PARAM_INT),
++				'proposal_id' => $qb->createNamedParameter($proposalId, IQueryBuilder::PARAM_INT),
++				'version_id' => $qb->createNamedParameter((int)$intent['versionId'], IQueryBuilder::PARAM_INT),
++				'revision' => $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT),
++				'company_id' => $qb->createNamedParameter($companyId, IQueryBuilder::PARAM_INT),
++				'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++				'pc_customer_id' => $qb->createNamedParameter((int)$intent['pcCustomerId'], IQueryBuilder::PARAM_INT),
++				'pc_project_id' => $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT),
++				'project_name_snapshot' => $qb->createNamedParameter((string)$lockedProject['name']),
++				'project_status_snapshot' => $qb->createNamedParameter((string)$lockedProject['status']),
++				'project_updated_at_snapshot' => $lockedProject['updatedAt'] === null ? $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL) : $qb->createNamedParameter($lockedProject['updatedAt']),
++				'state' => $qb->createNamedParameter('active'),
++				'version' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT),
++				'attach_preview_hash' => $qb->createNamedParameter($lockedHash),
++				'detach_preview_hash' => $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL),
++				'detach_reason' => $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL),
++				'detached_by' => $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL),
++				'detached_at' => $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL),
++				'created_by' => $qb->createNamedParameter($actorUid),
++				'created_at' => $qb->createNamedParameter($now),
++				'updated_by' => $qb->createNamedParameter($actorUid),
++				'updated_at' => $qb->createNamedParameter($now),
++			])->executeStatement();
++			$linkId = (int)$this->db->lastInsertId('crm_cmp_pc_proj_link');
++			$this->insertEvent($linkId, $acceptanceId, 'attach', 1, $actorUid, $lockedHash, null, $projectId, $now);
++			$result = $this->readForWorkspace($companyId, $linkId, $actorUid);
++			DbTransaction::commit($this->db, $owns);
++			return $result;
++		} catch (\Throwable $e) {
++			DbTransaction::rollBack($this->db, $owns);
++			throw $e;
++		}
++	}
++
++	/** @return array<string,mixed> */
++	public function readForWorkspace(int $companyId, int $linkId, string $actorUid): array
++	{
++		[$company, $workspaceId] = $this->authorizedCompany($companyId, $actorUid, 'read');
++		$row = $this->linkById($linkId);
++		if ((int)$row['company_id'] !== $companyId || (int)$row['workspace_id'] !== $workspaceId) {
++			throw new NotFoundException('Accepted proposal project link not found.');
++		}
++		$crmCustomerLinkMatches = (int)($company->getPcCustomerId() ?? 0) === (int)$row['pc_customer_id'];
++		$project = null;
++		if ($crmCustomerLinkMatches) {
++			try {
++				$project = $this->inspectProject((int)$row['pc_project_id'], $actorUid, (int)$row['pc_customer_id'], false, false);
++			} catch (NotFoundException) {
++				// ProjectCheck is disabled or this exact target is not visible; keep
++				// the CRM audit record but suppress all project identity/details.
++			}
++		}
++		$projectVisible = $project !== null;
++		$events = $this->events((int)$row['id'], $projectVisible);
++		return [
++			'id' => (int)$row['id'], 'companyId' => $companyId, 'workspaceId' => $workspaceId,
++			'proposalId' => (int)$row['proposal_id'], 'revision' => (int)$row['revision'],
++			'versionId' => (int)$row['version_id'], 'acceptanceId' => (int)$row['acceptance_id'],
++			'projectId' => $projectVisible ? (int)$row['pc_project_id'] : null,
++			'pcCustomerId' => $projectVisible ? (int)$row['pc_customer_id'] : null,
++			'crmCustomerLinkMatches' => $crmCustomerLinkMatches,
++			'projectDetailsVisible' => $projectVisible,
++			'state' => (string)$row['state'], 'version' => (int)$row['version'],
++			'projectSnapshot' => $projectVisible ? ['name' => (string)$row['project_name_snapshot'], 'status' => (string)$row['project_status_snapshot'], 'updatedAt' => $row['project_updated_at_snapshot']] : null,
++			'projectCurrent' => $project, 'createdBy' => (string)$row['created_by'], 'createdAt' => (string)$row['created_at'],
++			'detachedBy' => $row['detached_by'] === null ? null : (string)$row['detached_by'],
++			'detachedAt' => $row['detached_at'] === null ? null : (string)$row['detached_at'],
++			'detachReason' => $row['detach_reason'] === null ? null : (string)$row['detach_reason'],
++			'events' => $events,
++		];
++	}
++
++	/**
++	 * Discover an accepted revision's existing relation without requiring the
++	 * caller to know the relation ID. ProjectCheck authorization is still applied
++	 * by readForWorkspace before any project identity is returned.
++	 * @return array{link: array<string,mixed>|null}
++	 */
++	public function readForAcceptance(int $companyId, int $proposalId, int $revision, int $acceptanceId, string $actorUid): array
++	{
++		[, $workspaceId] = $this->authorizedCompany($companyId, $actorUid, 'read');
++		$this->acceptedProposal($companyId, $workspaceId, $proposalId, $revision, $acceptanceId, $actorUid);
++		$row = $this->linkByAcceptance($acceptanceId);
++		if ($row === null) {
++			return ['link' => null];
++		}
++		if ((int)$row['company_id'] !== $companyId || (int)$row['proposal_id'] !== $proposalId
++			|| (int)$row['revision'] !== $revision || (int)$row['workspace_id'] !== $workspaceId) {
++			throw new NotFoundException('Accepted proposal project link not found.');
++		}
++		return ['link' => $this->readForWorkspace($companyId, (int)$row['id'], $actorUid)];
++	}
++
++	/** @return array<string,mixed> */
++	public function previewDetachForWorkspace(int $companyId, int $linkId, int $expectedVersion, string $reason, string $actorUid): array
++	{
++		[$company, $workspaceId] = $this->authorizedCompany($companyId, $actorUid, 'write');
++		if ($company->isArchived()) {
++			throw new ValidationException('validation', 'Archived companies cannot change project links.');
++		}
++		$row = $this->linkById($linkId);
++		$this->assertLinkScope($row, $companyId, $workspaceId);
++		$this->assertDetachable($row, $expectedVersion);
++		if ((int)($company->getPcCustomerId() ?? 0) !== (int)$row['pc_customer_id']) {
++			throw new NotFoundException('Accepted proposal project link not found.');
++		}
++		$cleanReason = trim($reason);
++		if ($cleanReason === '' || strlen($cleanReason) > 500) {
++			throw new ValidationException('validation', 'A detach reason of 1 to 500 bytes is required.');
++		}
++		$project = $this->inspectProject((int)$row['pc_project_id'], $actorUid, (int)$row['pc_customer_id'], false, true);
++		if ($project === null) {
++			throw new NotFoundException('Accepted proposal project link not found.');
++		}
++		$target = ['linkId' => $linkId, 'companyId' => $companyId, 'workspaceId' => $workspaceId, 'expectedVersion' => $expectedVersion, 'reason' => $cleanReason, 'project' => $project];
++		return ['target' => $target, 'previewHash' => $this->hash($target)];
++	}
++
++	/** @return array<string,mixed> */
++	public function detachForWorkspace(int $companyId, int $linkId, int $expectedVersion, string $reason, string $expectedPreviewHash, string $actorUid): array
++	{
++		$preview = $this->previewDetachForWorkspace($companyId, $linkId, $expectedVersion, $reason, $actorUid);
++		if (!hash_equals((string)$preview['previewHash'], trim($expectedPreviewHash))) {
++			throw new ConflictException('The project link changed after review. Preview detach again before confirming.');
++		}
++		$row = $this->linkById($linkId);
++		$owns = DbTransaction::begin($this->db);
++		try {
++			$this->inspectProject((int)$row['pc_project_id'], $actorUid, (int)$row['pc_customer_id'], true, true);
++			$this->companies->lockRow($companyId);
++			[$company, $workspaceId] = $this->authorizedCompany($companyId, $actorUid, 'write');
++			if ($company->isArchived()) {
++				throw new ValidationException('validation', 'Archived companies cannot change project links.');
++			}
++			$row = $this->linkById($linkId);
++			$this->assertLinkScope($row, $companyId, $workspaceId);
++			$this->assertDetachable($row, $expectedVersion);
++			if ((int)($company->getPcCustomerId() ?? 0) !== (int)$row['pc_customer_id']) {
++				throw new NotFoundException('Accepted proposal project link not found.');
++			}
++			$project = $this->inspectProject((int)$row['pc_project_id'], $actorUid, (int)$row['pc_customer_id'], true, true);
++			if ($project === null) {
++				throw new NotFoundException('Accepted proposal project link not found.');
++			}
++			$target = ['linkId' => $linkId, 'companyId' => $companyId, 'workspaceId' => $workspaceId, 'expectedVersion' => $expectedVersion, 'reason' => trim($reason), 'project' => $project];
++			$hash = $this->hash($target);
++			if (!hash_equals((string)$preview['previewHash'], $hash)) {
++				throw new ConflictException('The project or link changed after review. Preview detach again before confirming.');
++			}
++			$nextVersion = $expectedVersion + 1;
++			$now = $this->timeFactory->getDateTime()->format('Y-m-d H:i:s');
++			$qb = $this->db->getQueryBuilder();
++			$qb->update('crm_cmp_pc_proj_link')->set('state', $qb->createNamedParameter('detached'))
++				->set('version', $qb->createNamedParameter($nextVersion, IQueryBuilder::PARAM_INT))
++				->set('detach_preview_hash', $qb->createNamedParameter($hash))
++				->set('detach_reason', $qb->createNamedParameter(trim($reason)))
++				->set('detached_by', $qb->createNamedParameter($actorUid))
++				->set('detached_at', $qb->createNamedParameter($now))
++				->set('updated_by', $qb->createNamedParameter($actorUid))
++				->set('updated_at', $qb->createNamedParameter($now))
++				->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('version', $qb->createNamedParameter($expectedVersion, IQueryBuilder::PARAM_INT)))
++				->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++			if ($qb->executeStatement() !== 1) {
++				throw new ConflictException('The project link was changed by another request.');
++			}
++			$this->insertEvent($linkId, (int)$row['acceptance_id'], 'detach', $nextVersion, $actorUid, $hash, trim($reason), (int)$row['pc_project_id'], $now);
++			$result = $this->readForWorkspace($companyId, $linkId, $actorUid);
++			DbTransaction::commit($this->db, $owns);
++			return $result;
++		} catch (\Throwable $e) {
++			DbTransaction::rollBack($this->db, $owns);
++			throw $e;
++		}
++	}
++
++	/** @return array{Company,int} */
++	private function authorizedCompany(int $companyId, string $actorUid, string $capability): array
++	{
++		$user = $this->users->get($actorUid);
++		if ($user === null || !$user->isEnabled() || !$this->access->canUseApp($actorUid)) {
++			throw new NotFoundException('Company not found.');
++		}
++		$company = $this->companies->get($companyId);
++		$workspaceId = (int)($company->getWorkspaceId() ?? 0);
++		$this->workspaces->assertUserCanAccessCompany($actorUid, $workspaceId, $capability);
++		return [$company, $workspaceId];
++	}
++
++	/** @return array<string,mixed> */
++	private function acceptedProposal(int $companyId, int $workspaceId, int $proposalId, int $revision, int $acceptanceId, string $actorUid): array
++	{
++		$proposal = $this->proposals->readRevisionForCompany($proposalId, $revision, $actorUid);
++		$version = $proposal['version'] ?? [];
++		$acceptance = $version['acceptance'] ?? null;
++		if ((int)($proposal['companyId'] ?? 0) !== $companyId || (int)($proposal['workspaceId'] ?? 0) !== $workspaceId
++			|| !is_array($acceptance) || (int)($acceptance['id'] ?? 0) !== $acceptanceId
++			|| (int)($acceptance['revision'] ?? 0) !== $revision || (int)($acceptance['versionId'] ?? 0) !== (int)($version['id'] ?? 0)) {
++			throw new NotFoundException('Accepted proposal revision not found.');
++		}
++		return $proposal;
++	}
++
++	/** @return array<string,mixed> */
++	private function inspectProject(int $projectId, string $actorUid, int $customerId, bool $lock, bool $forWrite): ?array
++	{
++		$inspector = $this->projectInspector;
++		$project = $inspector($projectId, $actorUid, $customerId, $lock, $forWrite);
++		if ($project === null || !is_array($project) || (int)($project['id'] ?? 0) !== $projectId || (int)($project['customerId'] ?? 0) !== $customerId) {
++			return null;
++		}
++		return [
++			'id' => $projectId, 'customerId' => $customerId,
++			'name' => (string)($project['name'] ?? ''), 'status' => (string)($project['status'] ?? ''),
++			'updatedAt' => isset($project['updatedAt']) ? (string)$project['updatedAt'] : null,
++		];
++	}
++
++	private function linkByAcceptance(int $acceptanceId): ?array
++	{
++		return $this->one('crm_cmp_pc_proj_link', 'acceptance_id', $acceptanceId);
++	}
++
++	private function linkById(int $id): array
++	{
++		$row = $this->one('crm_cmp_pc_proj_link', 'id', $id);
++		if ($row === null) {
++			throw new NotFoundException('Accepted proposal project link not found.');
++		}
++		return $row;
++	}
++
++	/** @return array<string,mixed>|null */
++	private function one(string $table, string $column, int $id): ?array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from($table)->where($qb->expr()->eq($column, $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))->setMaxResults(1);
++		$result = $qb->executeQuery();
++		try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++		return $row === false ? null : $row;
++	}
++
++	/** @return list<array<string,mixed>> */
++	private function events(int $linkId, bool $includeProject): array
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('crm_cmp_pc_proj_evt')->where($qb->expr()->eq('link_id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))->orderBy('id', 'ASC')->setMaxResults(100);
++		$result = $qb->executeQuery();
++		$out = [];
++		try {
++			while (($row = $result->fetch()) !== false) {
++				$out[] = ['id' => (int)$row['id'], 'type' => (string)$row['event_type'], 'version' => (int)$row['version'], 'actorUid' => (string)$row['actor_uid'], 'previewHash' => (string)$row['preview_hash'], 'reason' => $row['reason'] === null ? null : (string)$row['reason'], 'projectId' => $includeProject ? (int)$row['pc_project_id'] : null, 'recordedAt' => (string)$row['recorded_at']];
++			}
++		} finally { $result->closeCursor(); }
++		return $out;
++	}
++
++	private function insertEvent(int $linkId, int $acceptanceId, string $type, int $version, string $actorUid, string $hash, ?string $reason, int $projectId, string $at): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('crm_cmp_pc_proj_evt')->values([
++			'link_id' => $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT), 'acceptance_id' => $qb->createNamedParameter($acceptanceId, IQueryBuilder::PARAM_INT),
++			'event_type' => $qb->createNamedParameter($type), 'version' => $qb->createNamedParameter($version, IQueryBuilder::PARAM_INT),
++			'actor_uid' => $qb->createNamedParameter($actorUid), 'preview_hash' => $qb->createNamedParameter($hash),
++			'reason' => $reason === null ? $qb->createNamedParameter(null, IQueryBuilder::PARAM_NULL) : $qb->createNamedParameter($reason),
++			'pc_project_id' => $qb->createNamedParameter($projectId, IQueryBuilder::PARAM_INT), 'recorded_at' => $qb->createNamedParameter($at),
++		])->executeStatement();
++	}
++
++	private function assertLinkScope(array $row, int $companyId, int $workspaceId): void
++	{
++		if ((int)$row['company_id'] !== $companyId || (int)$row['workspace_id'] !== $workspaceId) {
++			throw new NotFoundException('Accepted proposal project link not found.');
++		}
++	}
++
++	private function assertDetachable(array $row, int $expectedVersion): void
++	{
++		if ((string)$row['state'] !== 'active' || (int)$row['version'] !== $expectedVersion) {
++			throw new ConflictException('The accepted proposal project link is no longer active at the reviewed version.');
++		}
++	}
++
++	private function hash(array $target): string
++	{
++		return hash('sha256', json_encode($target, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
++	}
++}
+--- /dev/null
++++ b/lib/Migration/Version1026Date20261210150000.php
+@@ -0,0 +1,75 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\CustomerCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\DB\Types;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Durable links from accepted exact CRM proposal revisions to existing ProjectCheck projects. */
++class Version1026Date20261210150000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('crm_cmp_pc_proj_link')) {
++            $table = $schema->createTable('crm_cmp_pc_proj_link');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('acceptance_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('proposal_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('version_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('revision', Types::INTEGER, ['notnull' => true]);
++            $table->addColumn('company_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('workspace_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('pc_customer_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('pc_project_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('project_name_snapshot', Types::STRING, ['length' => 255, 'notnull' => true]);
++            $table->addColumn('project_status_snapshot', Types::STRING, ['length' => 40, 'notnull' => true]);
++            $table->addColumn('project_updated_at_snapshot', Types::DATETIME, ['notnull' => false]);
++            $table->addColumn('state', Types::STRING, ['length' => 12, 'notnull' => true]);
++            $table->addColumn('version', Types::INTEGER, ['notnull' => true, 'default' => 1]);
++            $table->addColumn('attach_preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('detach_preview_hash', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('detach_reason', Types::STRING, ['length' => 500, 'notnull' => false]);
++            $table->addColumn('detached_by', Types::STRING, ['length' => 64, 'notnull' => false]);
++            $table->addColumn('detached_at', Types::DATETIME, ['notnull' => false]);
++            $table->addColumn('created_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', Types::DATETIME, ['notnull' => true]);
++            $table->addColumn('updated_by', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('updated_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id']);
++            $table->addUniqueIndex(['acceptance_id'], 'crm_cpl_acc_uniq');
++            $table->addIndex(['company_id', 'id'], 'crm_cpl_company_idx');
++            $table->addIndex(['pc_project_id', 'id'], 'crm_cpl_project_idx');
++            $table->addForeignKeyConstraint($schema->getTable('crm_company'), ['company_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cpl_company_fk');
++            $table->addForeignKeyConstraint($schema->getTable('crm_cmp_acc'), ['acceptance_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cpl_accept_fk');
++            $table->addForeignKeyConstraint($schema->getTable('crm_cmp_prop'), ['proposal_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cpl_prop_fk');
++            $table->addForeignKeyConstraint($schema->getTable('crm_cmp_ver'), ['version_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cpl_ver_fk');
++        }
++        if (!$schema->hasTable('crm_cmp_pc_proj_evt')) {
++            $table = $schema->createTable('crm_cmp_pc_proj_evt');
++            $table->addColumn('id', Types::BIGINT, ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('link_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('acceptance_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('event_type', Types::STRING, ['length' => 12, 'notnull' => true]);
++            $table->addColumn('version', Types::INTEGER, ['notnull' => true]);
++            $table->addColumn('actor_uid', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('preview_hash', Types::STRING, ['length' => 64, 'notnull' => true]);
++            $table->addColumn('reason', Types::STRING, ['length' => 500, 'notnull' => false]);
++            $table->addColumn('pc_project_id', Types::BIGINT, ['notnull' => true]);
++            $table->addColumn('recorded_at', Types::DATETIME, ['notnull' => true]);
++            $table->setPrimaryKey(['id']);
++            $table->addIndex(['link_id', 'id'], 'crm_cpe_link_idx');
++            $table->addForeignKeyConstraint($schema->getTable('crm_cmp_pc_proj_link'), ['link_id'], ['id'], ['onDelete' => 'CASCADE'], 'crm_cpe_link_fk');
++        }
++        return $schema;
++    }
++}
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -514,6 +514,28 @@
+ 			);
+ 		});
+ 
++		$context->registerService(\OCA\CustomerCheck\Service\AcceptedProposalProjectLinkService::class, function ($c) {
++			$projectInspector = static function (int $projectId, string $actorUid, int $customerId, bool $lock, bool $forWrite) use ($c): ?array {
++				$user = $c->get(\OCP\IUserManager::class)->get($actorUid);
++				if ($user === null || !$user->isEnabled() || !$c->get(\OCP\App\IAppManager::class)->isEnabledForUser('projectcheck', $user)) {
++					throw new \OCA\CustomerCheck\Exception\NotFoundException('Project not found for this CRM customer.');
++				}
++				$facade = \OCP\Server::get(\OCA\ProjectCheck\Facade\AcceptedProposalProjectFacade::class);
++				return $facade->inspectForAcceptedProposalLink($projectId, $actorUid, $customerId, $lock, $forWrite);
++			};
++			return new \OCA\CustomerCheck\Service\AcceptedProposalProjectLinkService(
++				$c->get(\OCP\IDBConnection::class),
++				$c->get(CompanyService::class),
++				$c->get(WorkspaceAccessService::class),
++				$c->get(\OCA\CustomerCheck\Service\CommercialProposalService::class),
++				$c->get(AccessControlService::class),
++				$c->get(\OCP\IUserManager::class),
++				$c->get(\OCP\AppFramework\Utility\ITimeFactory::class),
++				$c->get(IFactory::class)->get(self::APP_ID),
++				$projectInspector,
++			);
++		});
++
+ 		// ── CUC2 companion licensing (COMPANION-APP §5) ──────────────────
+ 		$context->registerService(\OCA\CustomerCheck\Service\LicenseService::class, fn ($c) => new \OCA\CustomerCheck\Service\LicenseService(
+ 			$c->get(\OCP\IDBConnection::class),
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -31,6 +31,8 @@
+ 		'crm_cmp_acc',
+ 		'crm_cmp_acc_evd',
+ 		'crm_cmp_evd',
++		'crm_cmp_pc_proj_evt',
++		'crm_cmp_pc_proj_link',
+ 		'crm_cmp_prop',
+ 		'crm_cmp_ver',
+ 		'crm_commit',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -55,6 +55,8 @@
+ 		'crm_cmp_acc',
+ 		'crm_cmp_acc_evd',
+ 		'crm_cmp_evd',
++		'crm_cmp_pc_proj_evt',
++		'crm_cmp_pc_proj_link',
+ 		'crm_cmp_prop',
+ 		'crm_cmp_ver',
+ 		'crm_commit',
+--- a/lib/Service/UpgradeBackupCatalog.php
++++ b/lib/Service/UpgradeBackupCatalog.php
+@@ -43,6 +43,11 @@
+ 		'crm_agreement',
+ 		'crm_cl_tmpl',
+ 		'crm_cl_tmpl_item',
++		'crm_cmp_acc',
++		'crm_cmp_pc_proj_evt',
++		'crm_cmp_pc_proj_link',
++		'crm_cmp_prop',
++		'crm_cmp_ver',
+ 		'crm_commit',
+ 		'crm_company',
+ 		'crm_cust_prm',
+@@ -92,6 +97,11 @@
+ 		'crm_cl_tmpl_item',
+ 		'crm_commit',
+ 		'crm_company',
++		'crm_cmp_prop',
++		'crm_cmp_ver',
++		'crm_cmp_acc',
++		'crm_cmp_pc_proj_link',
++		'crm_cmp_pc_proj_evt',
+ 		'crm_cust_prm',
+ 		'crm_deal',
+ 		'crm_deal_cl_file',

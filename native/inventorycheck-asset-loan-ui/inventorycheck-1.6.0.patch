@@ -1,0 +1,173 @@
+diff --git a/appinfo/routes.php b/appinfo/routes.php
+index 43e5391..4a19848 100644
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -48,6 +48,8 @@ return [
+ 		['name' => 'asset#updateOwners', 'url' => '/api/assets/{assetKey}/owners', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
+ 		['name' => 'asset#updateCustody', 'url' => '/api/assets/{assetKey}/custody', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
+ 		['name' => 'asset#updateStatus', 'url' => '/api/assets/{assetKey}/status', 'verb' => 'PUT', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#previewLoan', 'url' => '/api/assets/{assetKey}/loans/preview', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
++		['name' => 'asset#confirmLoan', 'url' => '/api/assets/{assetKey}/loans', 'verb' => 'POST', 'requirements' => ['assetKey' => '[a-f0-9]{32}']],
+ 		['name' => 'person#search', 'url' => '/api/persons/search', 'verb' => 'GET'],
+ 		['name' => 'person#create', 'url' => '/api/persons', 'verb' => 'POST'],
+ 		['name' => 'person#show', 'url' => '/api/persons/{id}', 'verb' => 'GET', 'requirements' => ['id' => '\\d+']],
+diff --git a/js/app.js b/js/app.js
+index 1ccb79c..d4c7068 100644
+--- a/js/app.js
++++ b/js/app.js
+@@ -8945,6 +8945,70 @@
+ 			name.focus();
+ 		}
+ 
++		function loanFormFor(asset, openLoan) {
++			if (!openLoan && asset.status !== 'active') return null;
++			var form = el('form', { className: 'iv-form' });
++			var returning = !!openLoan;
++			form.appendChild(el('h3', { text: returning ? tr('Return asset') : tr('Loan asset') }));
++			var borrower = null;
++			var due = null;
++			if (returning) {
++				form.appendChild(el('p', { text: tr('Loaned to {name}', { name: openLoan.borrower.nameSnapshot }) }));
++			} else {
++				borrower = jsonField(tr('Borrower'), 'borrower', { kind: 'company', companyName: '' }, tr('Use a company name or select a person by ID.'));
++				due = textInput('loanDueOn', '', 'date');
++				form.appendChild(borrower);
++				form.appendChild(field(tr('Due date'), due));
++			}
++			var reviewed = null;
++			var previewText = el('p', { role: 'status' });
++			var previewButton = btn(tr('Review asset loan change'), { type: 'submit', className: 'iv-btn' });
++			var confirmButton = btn(returning ? tr('Confirm asset return') : tr('Confirm asset loan'), { type: 'button', className: 'iv-btn iv-btn--primary' });
++			confirmButton.hidden = true;
++			form.appendChild(previewButton);
++			form.appendChild(previewText);
++			form.appendChild(confirmButton);
++			var generation = 0;
++			form.addEventListener('input', function () {
++				generation++;
++				reviewed = null;
++				confirmButton.hidden = true;
++				previewText.textContent = '';
++			});
++			form.addEventListener('submit', function (event) {
++				event.preventDefault();
++				var body = { action: returning ? 'return' : 'loan', expectedRevision: asset.revision };
++				if (returning) {
++					body.loanId = openLoan.id;
++				} else {
++					try { body.borrower = parseJsonField(form, 'borrower'); } catch (err) { formError(form, err); return; }
++					body.dueOn = due.value || null;
++				}
++				var version = ++generation;
++				reviewed = null;
++				confirmButton.hidden = true;
++				api('POST', keyUrl(ctx.urls.api.assetLoanPreview, asset.assetKey), body).then(function (review) {
++					if (version !== generation) return;
++					reviewed = Object.assign({}, body, { previewHash: review.previewHash });
++					previewText.textContent = returning
++						? tr('Restore the prior custodian for {name}', { name: asset.name })
++						: tr('Loan {name} to {borrower}', { name: asset.name, borrower: review.borrowerName });
++					confirmButton.hidden = false;
++				}).catch(function (err) { formError(form, err); });
++			});
++			confirmButton.addEventListener('click', function () {
++				if (!reviewed || confirmButton.disabled) return;
++				confirmButton.disabled = true;
++				api('POST', keyUrl(ctx.urls.api.assetLoanConfirm, asset.assetKey), reviewed).then(function () {
++					loadAssets(asset.assetKey);
++				}).catch(function (err) {
++					formError(form, err);
++					confirmButton.disabled = false;
++				});
++			});
++			return form;
++		}
++
+ 		function loadAsset(assetKey) {
+ 			setBusy(detailHost, true);
+ 			clear(detailHost);
+@@ -9014,6 +9078,8 @@
+ 						.then(function () { toast(tr('Asset status saved.')); loadAssets(assetKey); }).catch(function (err) { formError(statusForm, err); });
+ 				});
+ 				section.appendChild(statusForm);
++				var loanForm = loanFormFor(asset, data.openLoan);
++				if (loanForm) section.appendChild(loanForm);
+ 
+ 				api('GET', keyUrl(ctx.urls.api.assetHistory, assetKey) + '?limit=50').then(function (history) {
+ 					var rows = Array.isArray(history.items) ? history.items : [];
+diff --git a/lib/Controller/AssetController.php b/lib/Controller/AssetController.php
+index 6965ba6..33c2206 100644
+--- a/lib/Controller/AssetController.php
++++ b/lib/Controller/AssetController.php
+@@ -45,7 +45,8 @@ final class AssetController extends Controller
+ 	public function show(string $assetKey): JSONResponse
+ 	{
+ 		$uid = $this->access->currentUserId();
+-		return new JSONResponse(['asset' => $this->assets->read($uid, $assetKey)]);
++		$asset = $this->assets->read($uid, $assetKey);
++		return new JSONResponse(['asset' => $asset, 'openLoan' => $this->assets->readOpenLoan($uid, $assetKey)]);
+ 	}
+ 
+ 	#[NoAdminRequired]
+@@ -118,6 +119,48 @@ final class AssetController extends Controller
+ 		)]);
+ 	}
+ 
++	#[NoAdminRequired]
++	public function previewLoan(string $assetKey): JSONResponse
++	{
++		return $this->assetLoan($assetKey, true);
++	}
++
++	#[NoAdminRequired]
++	public function confirmLoan(string $assetKey): JSONResponse
++	{
++		return $this->assetLoan($assetKey, false);
++	}
++
++	private function assetLoan(string $assetKey, bool $preview): JSONResponse
++	{
++		$uid = $this->access->currentUserId();
++		$revision = (int)$this->request->getParam('expectedRevision', 0);
++		$hash = (string)$this->request->getParam('previewHash', '');
++		$action = $this->request->getParam('action');
++		if ($action === 'loan') {
++			$borrower = $this->request->getParam('borrower', []);
++			if (!is_array($borrower)) {
++				throw new \OCA\InventoryCheck\Exception\ValidationException('asset_loan_borrower_invalid');
++			}
++			$dueOn = $this->request->getParam('dueOn');
++			$dueOn = is_string($dueOn) ? $dueOn : null;
++			return new JSONResponse($preview
++				? $this->assets->previewLoan($uid, $assetKey, $revision, $borrower, $dueOn)
++				: $this->assets->loan($uid, $assetKey, $revision, $borrower, $dueOn, $hash));
++		}
++		if ($action !== 'return') {
++			throw new \OCA\InventoryCheck\Exception\ValidationException('asset_loan_action_invalid');
++		}
++		$loanId = (int)$this->request->getParam('loanId', 0);
++		$record = $this->assets->readLoan($uid, $loanId);
++		if ($record['asset']['assetKey'] !== $assetKey) {
++			throw new \OCA\InventoryCheck\Exception\NotFoundException('asset_loan_not_found');
++		}
++		return new JSONResponse($preview
++			? $this->assets->previewReturnLoan($uid, $loanId, $revision)
++			: $this->assets->returnLoan($uid, $loanId, $revision, $hash));
++	}
++
+ 	/** @return array<string,mixed> */
+ 	private function createInput(): array
+ 	{
+diff --git a/lib/Controller/PageController.php b/lib/Controller/PageController.php
+index 4dded03..902a034 100755
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -381,6 +381,8 @@ class PageController extends Controller
+ 				'assetOwners' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateOwners', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
+ 				'assetCustody' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateCustody', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
+ 				'assetStatus' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.updateStatus', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetLoanPreview' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.previewLoan', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
++				'assetLoanConfirm' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.asset.confirmLoan', 'assetKey', '__ASSET_KEY__', '00000000000000000000000000000000'),
+ 				'persons' => $this->urlGenerator->linkToRoute('inventorycheck.person.create'),
+ 				'personById' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.person.show'),
+ 				'personLoans' => RouteUrlTemplate::for($this->urlGenerator, 'inventorycheck.person.loans'),

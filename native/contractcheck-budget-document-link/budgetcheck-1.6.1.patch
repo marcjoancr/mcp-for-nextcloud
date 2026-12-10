@@ -1,0 +1,51 @@
+diff --git a/appinfo/info.xml b/appinfo/info.xml
+index b949212..50212c0 100644
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@ Vi forbedrer denne appen med bruk i praksis. Feilrapporter, friksjon og idéer h
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.8</version>
++	<version>1.6.1.9</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+diff --git a/lib/Service/WorkspaceDeletionService.php b/lib/Service/WorkspaceDeletionService.php
+index 0625c22..bb3aaca 100644
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -146,6 +146,7 @@ class WorkspaceDeletionService
+ 				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'A ProjectCheck relationship changed during workspace deletion. Retry the deletion.');
+ 			}
+ 			$this->projectLinks->detachForWorkspaceDeletion($workspaceId, $userId);
++			$this->detachContractBudgetDocumentLinksForWorkspace($workspaceId, $userId);
+ 			$this->clearExternalOpeningDebtReferences($workspaceId);
+ 			$attachmentFiles = $this->attachments->collectAndDeleteRowsForWorkspace($workspaceId);
+ 			$this->deleteInternalDebtsForWorkspace($workspaceId);
+@@ -362,6 +363,25 @@ class WorkspaceDeletionService
+ 		}
+ 	}
+ 
++	/** Tombstone ContractCheck references before removing their BudgetCheck workspace target. */
++	private function detachContractBudgetDocumentLinksForWorkspace(int $workspaceId, string $actorUid): void
++	{
++		if (!$this->db->tableExists('cc_budget_doc_links')) {
++			return;
++		}
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('cc_budget_doc_links')
++			->set('state', $qb->createNamedParameter('detached'))
++			->set('detached_by', $qb->createNamedParameter($actorUid))
++			->set('detached_at', $qb->createNamedParameter((new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s')))
++			->set('detach_request_key', $qb->createNamedParameter('workspace-deleted:' . $workspaceId))
++			->set('detach_reason', $qb->createNamedParameter('BudgetCheck workspace deleted'))
++			->set('revision', $qb->createFunction('revision + 1'))
++			->where($qb->expr()->eq('budget_workspace_id', $qb->createNamedParameter($workspaceId, \OCP\DB\QueryBuilder\IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('linked')))
++			->executeStatement();
++	}
++
+ 	/** Clear foreign links before removing a reviewed opening debt; source splits remain readable. */
+ 	private function clearExternalOpeningDebtReferences(int $debtWorkspaceId): void
+ 	{

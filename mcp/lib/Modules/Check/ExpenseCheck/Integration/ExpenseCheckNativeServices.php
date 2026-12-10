@@ -10,10 +10,11 @@ namespace OCA\Mcp\Modules\Check\ExpenseCheck\Integration;
 
 use Closure;
 
-/** Lazily resolves only the qualified ExpenseCheck 1.0.3 services. */
+/** Lazily resolves only the qualified ExpenseCheck 1.0.3 services and companion facades. */
 final class ExpenseCheckNativeServices {
     public const APP = 'expensecheck';
     public const VERSION = '1.0.3';
+    public const QUALIFIED_VERSIONS = ['1.0.3', '1.0.3.1', '1.0.3.2'];
 
     /** @param Closure(string):object $resolve */
     public function __construct(private Closure $resolve) {}
@@ -30,6 +31,10 @@ final class ExpenseCheckNativeServices {
         return ($this->resolve)('OCA\\ExpenseCheck\\Db\\ClaimMapper');
     }
 
+    public function settlementRows(): object {
+        return ($this->resolve)('OCA\\ExpenseCheck\\Db\\SettlementRowMapper');
+    }
+
     public function lines(): object {
         return ($this->resolve)('OCA\\ExpenseCheck\\Db\\ClaimLineMapper');
     }
@@ -44,6 +49,23 @@ final class ExpenseCheckNativeServices {
 
     public function settings(): object {
         return ($this->resolve)('OCA\\ExpenseCheck\\Service\\SettingsService');
+    }
+
+    /** Aggregate-only project totals backed by native per-line allocation semantics. */
+    public function projectTotals(): object {
+        return ($this->resolve)('OCA\\ExpenseCheck\\Public\\ExpProjectAllocationTotalsReadFacade');
+    }
+
+    public function projectTotalsStatus(): string {
+        try {
+            $facade = $this->projectTotals();
+            return method_exists($facade, 'totalsForProject')
+                && defined($facade::class . '::FACADE_VERSION')
+                && (int)constant($facade::class . '::FACADE_VERSION') >= 1
+                ? 'available' : 'native_extension_required';
+        } catch (\Throwable) {
+            return 'native_extension_required';
+        }
     }
 
 }

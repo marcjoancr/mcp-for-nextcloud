@@ -691,6 +691,7 @@ class Application extends App implements IBootstrap {
             array_map(static fn (string $class) => $c->get($class), self::MODULES),
             $c->get(\OCA\Mcp\Mcp\Tools\Discovery\ToolAvailability::class),
             $c->get(\OCA\Mcp\Mcp\Tools\Execution\ToolExecutor::class),
+            $c->get(\OCA\Mcp\Modules\Check\Discovery\CheckCapabilityReport::class)->describe(...),
         ));
         $context->registerService(\OCA\Mcp\Modules\Files\Contracts\FileResourceReader::class,
             static fn (ContainerInterface $c): \OCA\Mcp\Modules\Files\Contracts\FileResourceReader => new \OCA\Mcp\Modules\Files\Reading\NextcloudFileResourceReader(
@@ -1318,6 +1319,12 @@ class Application extends App implements IBootstrap {
             $c->get(\OCA\Mcp\Mcp\Protocol\ServerIdentity::class),
             $c->get(ToolRegistry::class),
             new \OCA\Mcp\Mcp\Diagnostics\ToolCallDiagnostics($c->get(\OCP\IConfig::class), \OCA\Mcp\Modules\Files\Sharing\SharingMessages::diagnosticReason(...)),
+            new \OCA\Mcp\Mcp\Diagnostics\CheckOperationState(
+                $c->get(\OCA\Mcp\Mcp\Operations\OperationJournal::class),
+                static fn (string $tool, string $uid): bool => $c->get(ToolRegistry::class)->admitsWriteIn(
+                    $tool, $uid, \OCA\Mcp\Modules\Check\CheckModuleCatalog::MODULES,
+                ),
+            ),
         ));
         $context->registerService(\OCA\Mcp\Mcp\Protocol\PromptRequests::class, static fn (ContainerInterface $c) => new \OCA\Mcp\Mcp\Protocol\PromptRequests($c->get(\OCA\Mcp\Mcp\Protocol\ServerIdentity::class), $c->get(PromptCatalog::class), $c->get(GrantPolicy::class)));
         $context->registerService(\OCA\Mcp\Mcp\Protocol\ResourceRequests::class, static fn (ContainerInterface $c) => new \OCA\Mcp\Mcp\Protocol\ResourceRequests($c->get(\OCA\Mcp\Mcp\Protocol\ServerIdentity::class), $c->get(ResourceRegistry::class)));

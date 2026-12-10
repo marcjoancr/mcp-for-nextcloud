@@ -1,0 +1,277 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -125,6 +125,12 @@
+ 		['name' => 'economic_document#voidPayment', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/payment-corrections', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 		['name' => 'economic_document#previewAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
+ 		['name' => 'economic_document#createAllocation', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/allocations', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'documentId' => '\\d+']],
++		// Exact native order receipt to existing invoice expense allocation links.
++		['name' => 'procurement_receipt_link#list', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/procurement-receipts', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\d+', 'documentId' => '\d+']],
++		['name' => 'procurement_receipt_link#previewLink', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/procurement-receipts/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\d+', 'documentId' => '\d+']],
++		['name' => 'procurement_receipt_link#link', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/procurement-receipts', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\d+', 'documentId' => '\d+']],
++		['name' => 'procurement_receipt_link#previewDetach', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/procurement-receipts/{linkId}/detach/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\d+', 'documentId' => '\d+', 'linkId' => '\d+']],
++		['name' => 'procurement_receipt_link#detach', 'url' => '/api/workspaces/{workspaceId}/documents/{documentId}/procurement-receipts/{linkId}/detach', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\d+', 'documentId' => '\d+', 'linkId' => '\d+']],
+ 
+ 		// Annual planning and booked expense links.
+ 		['name' => 'annual_plan_api#list', 'url' => '/api/workspaces/{workspaceId}/annual-plans', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+']],
+--- a/templates/economic-documents.php
++++ b/templates/economic-documents.php
+@@ -29,6 +29,22 @@
+ 			<ul data-doc-payments></ul>
+ 			<h4><?php p($l->t('Expense allocations')); ?></h4>
+ 			<ul data-doc-allocations></ul>
++			<section class="bc-section" aria-labelledby="bc-procurement-receipts-title" data-doc-procurement-section hidden>
++				<h4 id="bc-procurement-receipts-title"><?php p($l->t('Purchase receipts linked to this invoice')); ?></h4>
++				<p data-doc-procurement-status role="status" aria-live="polite"></p>
++				<ul data-doc-procurement-list></ul>
++				<?php if ($canManage): ?>
++				<form class="bc-form-grid" data-doc-procurement-link>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Invoice line')); ?></span><select class="bc-input" name="lineId" required></select></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Expense allocation ID')); ?></span><select class="bc-input" name="allocationId" required></select></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Purchase order ID')); ?></span><input class="bc-input" name="orderSheetId" type="number" min="1" required></label>
++					<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Receipt movement ID')); ?></span><input class="bc-input" name="movementId" type="number" min="1" required></label>
++					<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Review receipt link')); ?></button></div>
++					<div data-doc-procurement-review hidden aria-live="polite"></div>
++					<button class="button primary" type="button" data-doc-procurement-confirm hidden><?php p($l->t('Confirm receipt link')); ?></button>
++				</form>
++				<?php endif; ?>
++			</section>
+ 		</article>
+ 	</section>
+ 	<?php if ($canManage): ?>
+--- a/js/economic-documents.js
++++ b/js/economic-documents.js
+@@ -85,6 +85,10 @@
+ 				new Option(`#${payment.id} • ${paymentLabel(payment)}`, String(payment.id))));
+ 			field('allocation-section').hidden = doc.direction !== 'expense';
+ 			forms.allocation.elements.lineId.replaceChildren(...doc.lines.map(line => new Option(line.description, String(line.id))));
++			if (procurementForm) {
++				procurementForm.elements.lineId.replaceChildren(...doc.lines.map(line => new Option(`#${line.id} • ${line.description}`, String(line.id))));
++				procurementForm.elements.allocationId.replaceChildren(...doc.expenseReferences.map(link => new Option(`#${link.id} • ${money(link.amountMinor)}`, String(link.id))));
++			}
+ 		}
+ 	}
+ 
+@@ -104,8 +108,12 @@
+ 		if (token !== selection) return;
+ 		current = result.document ?? result;
+ 		present(current);
++		if (procurement) procurement.hidden = current.direction !== 'expense';
++		if (procurementForm) { procurementForm.reset(); procurementPlan = undefined; field('procurement-review', procurementForm).hidden = field('procurement-confirm', procurementForm).hidden = true; }
++		if (procurementList) procurementList.replaceChildren();
+ 		field('detail').hidden = false;
+ 		status('');
++		if (procurement) await loadProcurementLinks();
+ 	}
+ 
+ 	async function load(afterId = 0, selected = Number(select.value)) {
+@@ -229,6 +236,67 @@
+ 		});
+ 	}
+ 
++
++	const procurement = field('procurement-section');
++	const procurementList = field('procurement-list');
++	const procurementStatus = field('procurement-status');
++	const procurementForm = field('procurement-link');
++	let procurementPlan;
++	function procurementMessage(message, error = false) {
++		procurementStatus.textContent = message;
++		procurementStatus.classList.toggle('bc-callout--error', error);
++		procurementStatus.classList.toggle('bc-callout--info', !error);
++	}
++	async function loadProcurementLinks() {
++		if (!current || current.direction !== 'expense') return;
++		procurement.hidden = false;
++		const path = `${base}/${current.id}/procurement-receipts`;
++		const page = await Api.get(path);
++		procurementList.replaceChildren();
++		for (const link of page.items) {
++			const item = node('li', `${t('Order')} #${link.orderSheetId} • ${t('Receipt movement')} #${link.movementId} • ${t('Invoice line')} #${link.lineId} • ${t('Allocation')} #${link.allocationId} • ${t('Item')} #${link.itemId} • ${t('Location')} #${link.locationId} • ${link.qty} • ${link.state}`);
++			if (procurementForm && link.state === 'active') {
++				const unlink = node('button', t('Review unlink'));
++				unlink.type = 'button'; unlink.className = 'button';
++				unlink.addEventListener('click', () => guarded(unlink, async () => {
++					const reason = window.prompt(t('Reason to unlink this receipt'));
++					if (!reason?.trim()) return;
++					const itemPath = `${path}/${link.id}/detach`;
++					const preview = await Api.post(`${itemPath}/preview`, {});
++					if (!window.confirm(`${t('Review unlink')} • ${t('Order')} #${link.orderSheetId} • ${t('Receipt movement')} #${link.movementId} • ${t('Reason')}: ${reason.trim()}`)) return;
++					await Api.post(itemPath, { previewHash: preview.previewHash, requestKey: crypto.randomUUID(), reason: reason.trim() });
++					await loadProcurementLinks(); procurementMessage(t('Saved.'));
++				}));
++				item.append(' ', unlink);
++			}
++			procurementList.append(item);
++		}
++		if (procurementList.childElementCount === 0) procurementList.append(node('li', t('No linked purchase receipts.')));
++		procurementMessage('');
++	}
++	if (procurementForm) {
++		procurementForm.addEventListener('input', () => { procurementPlan = undefined; field('procurement-review', procurementForm).hidden = field('procurement-confirm', procurementForm).hidden = true; });
++		procurementForm.addEventListener('submit', event => {
++			event.preventDefault();
++			guarded(procurementForm.querySelector('[type=submit]'), async () => {
++				const values = procurementForm.elements;
++				const input = { lineId: Number(values.lineId.value), allocationId: Number(values.allocationId.value), orderSheetId: Number(values.orderSheetId.value), movementId: Number(values.movementId.value) };
++				const path = `${base}/${current.id}/procurement-receipts`;
++				const preview = await Api.post(`${path}/preview`, input);
++				procurementPlan = { input, path, preview };
++				field('procurement-review', procurementForm).textContent = `${t('Order')} #${preview.before.orderSheetId} • ${t('Receipt movement')} #${preview.before.movementId} • ${t('Item')} #${preview.before.itemId} • ${t('Location')} #${preview.before.locationId} • ${t('Allocated amount')} ${value(preview.before.amountMinor, preview.before.currencyCode)} • ${t('Quantity')} ${preview.before.qty}`;
++				field('procurement-review', procurementForm).hidden = false;
++				field('procurement-confirm', procurementForm).hidden = false;
++			});
++		});
++		field('procurement-confirm', procurementForm).addEventListener('click', () => guarded(field('procurement-confirm', procurementForm), async () => {
++			if (!procurementPlan) return;
++			await Api.post(procurementPlan.path, { ...procurementPlan.input, previewHash: procurementPlan.preview.previewHash, requestKey: crypto.randomUUID() });
++			procurementPlan = undefined; procurementForm.reset(); field('procurement-review', procurementForm).hidden = field('procurement-confirm', procurementForm).hidden = true;
++			await loadProcurementLinks(); procurementMessage(t('Saved.'));
++		}));
++	}
++
+ 	field('more').addEventListener('click', () => guarded(field('more'), () => load(nextAfterId)));
+ 	select.addEventListener('change', () => show(Number(select.value)).catch(error => status(error.message, true)));
+ 	load().catch(error => status(error.message, true));
+--- /dev/null
++++ b/lib/Controller/ProcurementReceiptLinkController.php
+@@ -0,0 +1,134 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Exception\ValidationException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\ProcurementReceiptLinkService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++final class ProcurementReceiptLinkController extends Controller
++{
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private readonly AccessControlService $access,
++		private readonly ProcurementReceiptLinkService $links,
++		private readonly IL10N $l10n,
++	) {
++		parent::__construct($appName, $request);
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
++	public function list(int $workspaceId, int $documentId, int $afterId = 0): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->links->readForDocument(
++			$workspaceId, $documentId, $uid, $afterId,
++		));
++	}
++
++	#[NoAdminRequired]
++	public function previewLink(int $workspaceId, int $documentId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->links->previewLink(
++			$workspaceId, $documentId, $this->integer('lineId'), $this->integer('allocationId'),
++			$uid, $this->integer('orderSheetId'), $this->integer('movementId'),
++		));
++	}
++
++	#[NoAdminRequired]
++	public function link(int $workspaceId, int $documentId): JSONResponse
++	{
++		return $this->respond(fn (string $uid): array => $this->links->link(
++			$workspaceId, $documentId, $this->integer('lineId'), $this->integer('allocationId'),
++			$uid, $this->integer('orderSheetId'), $this->integer('movementId'),
++			$this->hash(), $this->text('requestKey'),
++		), 201);
++	}
++
++	#[NoAdminRequired]
++	public function previewDetach(int $workspaceId, int $documentId, int $linkId): JSONResponse
++	{
++		return $this->respond(function (string $uid) use ($workspaceId, $documentId, $linkId): array {
++			$link = $this->authorizedLink($workspaceId, $documentId, $linkId, $uid);
++			return $this->links->previewDetach((int)$link['id'], $uid);
++		});
++	}
++
++	#[NoAdminRequired]
++	public function detach(int $workspaceId, int $documentId, int $linkId): JSONResponse
++	{
++		return $this->respond(function (string $uid) use ($workspaceId, $documentId, $linkId): array {
++			$link = $this->authorizedLink($workspaceId, $documentId, $linkId, $uid);
++			return $this->links->detach(
++				(int)$link['id'], $uid, $this->hash(), $this->text('requestKey'), $this->text('reason'),
++			);
++		});
++	}
++
++	private function authorizedLink(int $workspaceId, int $documentId, int $linkId, string $uid): array
++	{
++		$result = $this->links->readLinkForWorkspace($workspaceId, $linkId, $uid);
++		$link = $result['link'] ?? [];
++		if ((int)($link['documentId'] ?? 0) !== $documentId) {
++			throw new AccessDeniedException();
++		}
++		return $link;
++	}
++
++	private function integer(string $key): int
++	{
++		$value = $this->request->getParam($key);
++		if (!is_int($value) || $value < 1) {
++			throw new ValidationException('Enter a positive ID.');
++		}
++		return $value;
++	}
++
++	private function text(string $key): string
++	{
++		$value = $this->request->getParam($key);
++		if (!is_string($value) || trim($value) === '') {
++			throw new ValidationException('Enter the required value.');
++		}
++		return trim($value);
++	}
++
++	private function hash(): string
++	{
++		$value = $this->text('previewHash');
++		if (preg_match('/^[0-9a-f]{64}$/D', $value) !== 1) {
++			throw new ValidationException('Review the relationship before confirming.');
++		}
++		return $value;
++	}
++
++	private function respond(callable $action, int $status = 200): JSONResponse
++	{
++		try {
++			return new JSONResponse($action($this->access->currentUserId()), $status);
++		} catch (NotAuthenticatedException) {
++			return new JSONResponse(['message' => $this->l10n->t('Log in to continue.')], 401);
++		} catch (AccessDeniedException) {
++			return new JSONResponse(['message' => $this->l10n->t('This receipt relationship is not available to you.')], 403);
++		} catch (ConflictException $error) {
++			return new JSONResponse(['message' => $this->l10n->t($error->getMessage()), 'error' => $error->getErrorCode()], 409);
++		} catch (ValidationException $error) {
++			return new JSONResponse(['message' => $this->l10n->t($error->getMessage()), 'fields' => $error->getFields()], 400);
++		}
++	}
++}
+
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -226,1 +226,1 @@
+-	<version>1.6.1.9</version>
++	<version>1.6.1.10</version>

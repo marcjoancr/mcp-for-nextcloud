@@ -239,6 +239,9 @@ final class SharedMcpMigrationCompatibilityTest extends TestCase {
         $this->withCycleCollection(function () use ($locale): void {
             foreach ($this->capture($locale, includeProtocol: false) as $name => $data) {
                 $expected = self::loadSnapshot($name);
+                if ($name === 'publication') {
+                    $data[$locale]['protocol'] = self::historicalStatusEnvelope($data[$locale]['protocol']);
+                }
                 self::assertSnapshot([$locale => $expected->{$locale}], $data, $name);
             }
         });
@@ -262,10 +265,38 @@ final class SharedMcpMigrationCompatibilityTest extends TestCase {
             self::assertCount(count(self::PROTOCOL_HEADERS) * $requestsPerHeader, $expected);
             self::assertSnapshot(
                 array_slice($expected, $index * $requestsPerHeader, $requestsPerHeader),
-                $this->captureProtocol($protocol, [$header]),
+                array_map(self::historicalStatusEnvelope(...), $this->captureProtocol($protocol, [$header])),
                 'protocol',
             );
         });
+    }
+
+    /** Compare the frozen status contract after verifying the deliberate diagnostic additions. */
+    private static function historicalStatusEnvelope(array $response): array {
+        if (!is_array($response['body']['result'] ?? null)) {
+            return $response;
+        }
+        $result = &$response['body'];
+        if (($result['result']['tools'][0]['name'] ?? null) === ProtocolMetadata::TOOL) {
+            self::assertSame(
+                'Reports the installed MCP version and why Check tools are available to this connection. Optionally reads the saved state of one Check operation on this connection. Does not read business records.',
+                $result['result']['tools'][0]['description'],
+            );
+            self::assertSame([
+                'check_operation_id' => ['type' => 'string', 'pattern' => '^[0-9a-f]{32}\.[0-9]{1,12}\.[0-9a-f]{64}$'],
+            ], (array)$result['result']['tools'][0]['inputSchema']['properties']);
+            self::assertArrayNotHasKey('required', $result['result']['tools'][0]['inputSchema']);
+            $result['result']['tools'][0]['description'] = 'Reports whether the MCP diagnostic endpoint is running; does not access user data.';
+            $result['result']['tools'][0]['inputSchema']['properties'] = new \stdClass();
+        }
+        if (($result['result']['content'][0]['text'] ?? null) === 'MCP endpoint available') {
+            self::assertSame([
+                'serverVersion' => \OCA\Mcp\Tests\Unit\InstalledApp::VERSION,
+                'check' => [],
+            ], $result['result']['structuredContent'] ?? null);
+            unset($result['result']['structuredContent']);
+        }
+        return $response;
     }
 
     private function withCycleCollection(\Closure $capture): void {

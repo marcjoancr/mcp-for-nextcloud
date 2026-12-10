@@ -1,0 +1,595 @@
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -77,6 +77,13 @@
+ 		['name' => 'commercial_terms_api#append', 'url' => '/api/v1/companies/{companyId}/commercial-terms', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+']],
+ 		['name' => 'commercial_proposal_api#index', 'url' => '/api/v1/companies/{companyId}/commercial-proposals', 'verb' => 'GET', 'requirements' => ['companyId' => '\d+']],
+ 		['name' => 'commercial_proposal_api#show', 'url' => '/api/v1/companies/{companyId}/commercial-proposals/{proposalId}', 'verb' => 'GET', 'requirements' => ['companyId' => '\d+', 'proposalId' => '\d+']],
++		['name' => 'commercial_dossier_links_api#index', 'url' => '/api/v1/companies/{companyId}/commercial-dossier-links', 'verb' => 'GET', 'requirements' => ['companyId' => '\d+']],
++		['name' => 'commercial_dossier_links_api#previewAttach', 'url' => '/api/v1/companies/{companyId}/commercial-dossier-links/attach/preview', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+']],
++		['name' => 'commercial_dossier_links_api#attach', 'url' => '/api/v1/companies/{companyId}/commercial-dossier-links/attach', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+']],
++		['name' => 'commercial_dossier_links_api#previewProjectDetach', 'url' => '/api/v1/companies/{companyId}/commercial-dossier-links/projects/{linkId}/detach/preview', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+', 'linkId' => '\d+']],
++		['name' => 'commercial_dossier_links_api#detachProject', 'url' => '/api/v1/companies/{companyId}/commercial-dossier-links/projects/{linkId}/detach', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+', 'linkId' => '\d+']],
++		['name' => 'commercial_dossier_links_api#previewDetach', 'url' => '/api/v1/companies/{companyId}/commercial-dossier-links/{linkId}/detach/preview', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+', 'linkId' => '\d+']],
++		['name' => 'commercial_dossier_links_api#detach', 'url' => '/api/v1/companies/{companyId}/commercial-dossier-links/{linkId}/detach', 'verb' => 'POST', 'requirements' => ['companyId' => '\d+', 'linkId' => '\d+']],
+ 
+ 		// ── Command Center M5 (CUC-PLAN-CC §10.2) ────────────────────────
+ 		['name' => 'command_api#command', 'url' => '/api/v1/companies/{id}/command', 'verb' => 'GET', 'requirements' => ['id' => '\d+']],
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -341,7 +341,7 @@
+ - MySQL/MariaDB eller PostgreSQL
+ 	]]></description>
+ 
+-		<version>1.7.0.4</version>
++		<version>1.7.0.5</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>CustomerCheck</namespace>
+--- a/templates/company-detail.php
++++ b/templates/company-detail.php
+@@ -11,6 +11,7 @@
+ /** @var \OCA\CustomerCheck\Service\DisplayLabelService|null $labels */
+ $labels = $_['labels'] ?? null;
+ \OCP\Util::addScript('customercheck', 'pages/company-proposals');
++\OCP\Util::addScript('customercheck', 'pages/commercial-dossier');
+ include __DIR__ . '/common/page-start.php';
+ ?>
+ <?php
+@@ -763,6 +764,52 @@
+ 	</div>
+ </section>
+ 
++<section class="crm-card" id="crm-commercial-dossier" aria-labelledby="crm-commercial-dossier-title" data-company-id="<?php p((int)$company->getId()); ?>" data-can-write="<?php p(!empty($_['canWrite']) && !$company->isArchived() ? '1' : '0'); ?>">
++	<header class="crm-card__header">
++		<div class="crm-card__header-text">
++			<h2 id="crm-commercial-dossier-title" class="crm-card__title"><?php p($l->t('Commercial dossier links')); ?></h2>
++			<p class="crm-card__lead"><?php p($l->t('Connect proposals to opportunities, accepted revisions to contracts, and review retained project links.')); ?></p>
++		</div>
++	</header>
++	<div class="crm-card__body">
++		<p data-dossier-status role="status" aria-live="polite"><?php p($l->t('Loading commercial dossier links…')); ?></p>
++		<ul data-dossier-list class="crm-list" aria-labelledby="crm-commercial-dossier-title"></ul>
++		<button type="button" class="crm-btn crm-btn--secondary crm-btn--sm" data-dossier-more hidden><?php p($l->t('Load more')); ?></button>
++		<p data-contract-unavailable hidden class="crm-muted" role="status"><?php p($l->t('ContractCheck is unavailable for your account. Contract links are hidden until you have access.')); ?></p>
++		<p data-contract-manager-required hidden class="crm-muted" role="status"><?php p($l->t('Contract link changes require ContractCheck manager access. Visible contract links remain read-only.')); ?></p>
++		<?php if (!empty($_['canWrite']) && !$company->isArchived()): ?>
++		<form data-dossier-opportunity-form class="crm-inline-form">
++			<h3><?php p($l->t('Link a proposal to an opportunity')); ?></h3>
++			<label><?php p($l->t('Proposal')); ?>
++				<select data-opportunity-proposal required><option value=""><?php p($l->t('Loading proposals…')); ?></option></select>
++			</label>
++			<label><?php p($l->t('Opportunity')); ?>
++				<select data-opportunity-deal required><option value=""><?php p($l->t('Loading opportunities…')); ?></option></select>
++			</label>
++			<button type="submit" class="crm-btn crm-btn--secondary"><?php p($l->t('Review link')); ?></button>
++			<p data-attach-status role="status" aria-live="polite"></p>
++			<div data-dossier-confirm></div>
++		</form>
++		<form data-dossier-contract-form class="crm-inline-form" hidden>
++			<h3><?php p($l->t('Link an accepted revision to a contract')); ?></h3>
++			<label><?php p($l->t('Proposal')); ?>
++				<select data-contract-proposal required><option value=""><?php p($l->t('Choose a proposal')); ?></option></select>
++			</label>
++			<label><?php p($l->t('Accepted proposal revision')); ?>
++				<select data-contract-acceptance required disabled><option value=""><?php p($l->t('Choose a proposal first')); ?></option></select>
++			</label>
++			<label><?php p($l->t('Contract ID')); ?>
++				<input data-contract-id type="number" min="1" step="1" required />
++			</label>
++			<p class="crm-muted"><?php p($l->t('ContractCheck manager access is required. The server verifies the exact contract before saving.')); ?></p>
++			<button type="submit" class="crm-btn crm-btn--secondary"><?php p($l->t('Review link')); ?></button>
++			<p data-attach-status role="status" aria-live="polite"></p>
++			<div data-dossier-confirm></div>
++		</form>
++		<?php endif; ?>
++	</div>
++</section>
++
+ <section class="crm-card" id="crm-contracts" aria-labelledby="crm-contracts-title">
+ 		<header class="crm-card__header">
+ 			<div class="crm-card__header-text">
+--- /dev/null
++++ b/js/pages/commercial-dossier.js
+@@ -0,0 +1,304 @@
++(function () {
++  'use strict';
++
++  const Api = window.CustomerCheckApi;
++  const t = (message, values) => window.t
++    ? window.t('customercheck', message, values)
++    : message.replace(/\{(\w+)\}/g, (_match, key) => values?.[key] ?? _match);
++
++  const root = document.getElementById('crm-commercial-dossier');
++  if (!root || !Api) return;
++
++  const companyId = Number(root.dataset.companyId || 0);
++  const canWrite = root.dataset.canWrite === '1';
++  const status = root.querySelector('[data-dossier-status]');
++  const list = root.querySelector('[data-dossier-list]');
++  const more = root.querySelector('[data-dossier-more]');
++  const opportunityForm = root.querySelector('[data-dossier-opportunity-form]');
++  const contractForm = root.querySelector('[data-dossier-contract-form]');
++  const opportunityProposal = root.querySelector('[data-opportunity-proposal]');
++  const opportunityDeal = root.querySelector('[data-opportunity-deal]');
++  const contractProposal = root.querySelector('[data-contract-proposal]');
++  const contractAcceptance = root.querySelector('[data-contract-acceptance]');
++  const contractId = root.querySelector('[data-contract-id]');
++  const page = { beforeOpportunity: null, beforeContract: null, beforeProject: null };
++  let busy = false;
++  let contractAvailable = false;
++  let contractCanManage = false;
++  let proposals = [];
++  let deals = [];
++  let choicesLoaded = false;
++  const rendered = new Set();
++
++  const endpoint = '/companies/' + companyId + '/commercial-dossier-links';
++  const setStatus = (message) => { status.textContent = message || ''; };
++  const addText = (parent, tag, value, className) => {
++    const node = document.createElement(tag);
++    if (className) node.className = className;
++    node.textContent = String(value == null ? '' : value);
++    parent.appendChild(node);
++    return node;
++  };
++  const reset = (select, firstLabel) => {
++    select.replaceChildren();
++    const option = document.createElement('option');
++    option.value = '';
++    option.textContent = firstLabel;
++    select.appendChild(option);
++  };
++
++  async function loadChoices() {
++    if (!canWrite) { choicesLoaded = true; return; }
++    const [proposalResponse, dealResponse] = await Promise.all([
++      Api.get('/companies/' + companyId + '/commercial-proposals?limit=100'),
++      Api.get('/deals?companyId=' + companyId),
++    ]);
++    proposals = (proposalResponse.data?.items || []).filter((item) => Number(item.id) > 0);
++    deals = (Array.isArray(dealResponse.data) ? dealResponse.data : []).filter((item) => Number(item.id) > 0);
++    reset(opportunityProposal, t('Choose a proposal'));
++    reset(opportunityDeal, t('Choose an opportunity'));
++    proposals.forEach((item) => {
++      const option = document.createElement('option');
++      option.value = String(item.id);
++      option.textContent = t('Proposal #{id}', { id: item.id });
++      opportunityProposal.appendChild(option);
++    });
++    deals.forEach((item) => {
++      const option = document.createElement('option');
++      option.value = String(item.id);
++      option.textContent = t('Opportunity #{id}: {title}', { id: item.id, title: item.title || '' });
++      opportunityDeal.appendChild(option);
++    });
++
++    if (!contractAvailable || !contractCanManage || !canWrite) { choicesLoaded = true; return; }
++    reset(contractProposal, t('Choose a proposal'));
++    proposals.forEach((item) => {
++      const option = document.createElement('option');
++      option.value = String(item.id);
++      option.textContent = t('Proposal #{id}', { id: item.id });
++      contractProposal.appendChild(option);
++    });
++    reset(contractAcceptance, t('Choose a proposal first'));
++    contractAcceptance.disabled = true;
++    choicesLoaded = true;
++  }
++
++
++  let revisionRequest = 0;
++  async function loadAcceptedRevisions(proposalId) {
++    const requestId = ++revisionRequest;
++    reset(contractAcceptance, t('Loading accepted revisions…'));
++    contractAcceptance.disabled = true;
++    if (!proposalId) {
++      reset(contractAcceptance, t('Choose a proposal first'));
++      return;
++    }
++    try {
++      const response = await Api.get('/companies/' + companyId + '/commercial-proposals/' + proposalId + '?limit=100');
++      if (requestId !== revisionRequest) return;
++      const data = response.data || {};
++      const versions = [data.current, ...(Array.isArray(data.versions) ? data.versions : [])].filter(Boolean);
++      reset(contractAcceptance, t('Choose an accepted revision'));
++      versions.forEach((version) => {
++        const acceptance = version.acceptance;
++        if (!acceptance || Number(acceptance.id) < 1) return;
++        const option = document.createElement('option');
++        option.value = [version.revision, acceptance.id].join(':');
++        option.textContent = t('Revision {revision}, acceptance #{acceptance}', {
++          revision: version.revision, acceptance: acceptance.id,
++        });
++        contractAcceptance.appendChild(option);
++      });
++      contractAcceptance.disabled = false;
++      if (contractAcceptance.options.length === 1) {
++        reset(contractAcceptance, t('No accepted revisions on this proposal'));
++        contractAcceptance.disabled = true;
++      }
++    } catch (error) {
++      if (requestId === revisionRequest) {
++        reset(contractAcceptance, t('Could not load accepted revisions'));
++        contractAcceptance.disabled = true;
++      }
++    }
++  }
++
++  function renderLink(item, kind) {
++    const key = kind + ':' + item.id;
++    if (rendered.has(key)) return;
++    rendered.add(key);
++    const row = document.createElement('li');
++    row.className = 'crm-list__item';
++    const label = kind === 'opportunity'
++      ? t('Proposal #{proposal} → opportunity #{deal}', { proposal: item.proposalId, deal: item.dealId })
++      : kind === 'contract'
++        ? t('Proposal #{proposal} revision {revision}, acceptance #{acceptance} → contract #{contract}', {
++          proposal: item.proposalId, revision: item.revision, acceptance: item.acceptanceId, contract: item.contractId,
++        })
++        : t('Accepted proposal #{proposal} revision {revision} → project #{project}', {
++          proposal: item.proposalId, revision: item.revision, project: item.projectId,
++        });
++    const strong = document.createElement('strong');
++    const link = document.createElement('a');
++    const route = kind === 'opportunity'
++      ? '/apps/customercheck/companies/' + companyId + '#crm-deals'
++      : kind === 'contract' ? '/apps/contractcheck/contracts/' + item.contractId
++        : '/apps/projectcheck/projects/' + item.projectId;
++    link.href = window.OC?.generateUrl ? window.OC.generateUrl(route) : route;
++    link.textContent = label;
++    strong.appendChild(link);
++    row.appendChild(strong);
++    if (kind !== 'project') addText(row, 'p', t('Link #{id} · {state} · version {version}', { id: item.id, state: item.state, version: item.version }), 'crm-muted');
++    else addText(row, 'p', t('Accepted proposal link · {state}', { state: item.state }), 'crm-muted');
++    if (item.endpoint?.title) addText(row, 'p', item.endpoint.title, 'crm-muted');
++    if (Array.isArray(item.history) && item.history.length) {
++      const details = document.createElement('details');
++      const summary = document.createElement('summary');
++      summary.textContent = t('Link audit history');
++      details.appendChild(summary);
++      const events = document.createElement('ul');
++      item.history.forEach((event) => addText(events, 'li', t('{type} by {uid} at {date} · version {version}', {
++        type: event.type, uid: event.actorUid, date: event.recordedAt, version: event.version,
++      })));
++      details.appendChild(events);
++      row.appendChild(details);
++    }
++    if (canWrite && item.state === 'active' && (kind !== 'contract' || contractCanManage)) addDetachControl(row, item, kind);
++    list.appendChild(row);
++  }
++
++  function addDetachControl(row, item, kind) {
++    const form = document.createElement('form');
++    const reason = document.createElement('input');
++    reason.type = 'text';
++    reason.required = true;
++    reason.maxLength = 500;
++    reason.placeholder = t('Reason for detaching this link');
++    reason.setAttribute('aria-label', t('Reason for detaching this link'));
++    const review = document.createElement('button');
++    review.type = 'submit';
++    review.className = 'crm-btn crm-btn--secondary crm-btn--sm';
++    review.textContent = t('Review detach');
++    const message = document.createElement('span');
++    message.setAttribute('role', 'status');
++    form.append(reason, review, message);
++    form.addEventListener('submit', async (event) => {
++      event.preventDefault();
++      if (busy) return;
++      review.disabled = true;
++      try {
++        const path = kind === 'project' ? endpoint + '/projects/' + item.id : endpoint + '/' + item.id;
++        const preview = await Api.post(path + '/detach/preview', { expectedVersion: item.version, reason: reason.value });
++        const confirmation = document.createElement('button');
++        confirmation.type = 'button';
++        confirmation.className = 'crm-btn crm-btn--primary crm-btn--sm';
++        confirmation.textContent = t('Confirm detach');
++        confirmation.addEventListener('click', async () => {
++          confirmation.disabled = true;
++          try {
++            await Api.post(path + '/detach', {
++              expectedVersion: item.version, reason: reason.value, previewHash: preview.data.previewHash,
++            });
++            await loadLinks(false);
++          } catch (error) {
++            message.textContent = error.message || t('Could not detach dossier link.');
++            confirmation.disabled = false;
++          }
++        });
++        message.textContent = t('Reviewed link #{id} at version {version}.', { id: item.id, version: item.version });
++        form.appendChild(confirmation);
++      } catch (error) {
++        message.textContent = error.message || t('Could not review dossier link.');
++        review.disabled = false;
++      }
++    });
++    row.appendChild(form);
++  }
++
++  async function loadLinks(append) {
++    if (busy) return;
++    busy = true;
++    more.disabled = true;
++    setStatus(t('Loading commercial dossier links…'));
++    try {
++      const query = ['limit=20'];
++      Object.entries(append ? page : {}).forEach(([name, value]) => { if (value !== null) query.push(name + '=' + encodeURIComponent(String(value))); });
++      const response = await Api.get(endpoint + '?' + query.join('&'));
++      const data = response.data || {};
++      if (!data.available) {
++        setStatus(t('Commercial dossier links are unavailable.'));
++        if (opportunityForm) opportunityForm.hidden = true;
++        if (contractForm) contractForm.hidden = true;
++        return;
++      }
++      contractAvailable = data.contractAvailable === true;
++      contractCanManage = data.contractCanManage === true;
++      if (contractForm) contractForm.hidden = !contractCanManage || !canWrite;
++      const contractUnavailable = root.querySelector('[data-contract-unavailable]');
++      if (contractUnavailable) contractUnavailable.hidden = contractAvailable;
++      const contractManagerRequired = root.querySelector('[data-contract-manager-required]');
++      if (contractManagerRequired) contractManagerRequired.hidden = !contractAvailable || !canWrite || contractCanManage;
++      if (!choicesLoaded) await loadChoices();
++      if (!append) { list.replaceChildren(); rendered.clear(); }
++      const sections = [
++        ['opportunity', data.opportunities], ['contract', data.contracts], ['project', data.projects],
++      ];
++      sections.forEach(([kind, result]) => (result?.items || []).forEach((item) => renderLink(item, kind)));
++      page.beforeOpportunity = data.opportunities?.hasMore ? data.opportunities.nextBeforeId : 0;
++      page.beforeContract = data.contracts?.hasMore ? data.contracts.nextBeforeId : 0;
++      page.beforeProject = data.projects?.hasMore ? data.projects.nextBeforeId : 0;
++      more.hidden = Object.values(page).every((cursor) => cursor === 0);
++      const count = sections.reduce((total, [, result]) => total + (result?.items || []).length, 0);
++      setStatus(count === 0 && !append && !list.children.length ? t('No commercial dossier links recorded.') : '');
++    } catch (error) {
++      setStatus(error.message || t('Could not load commercial dossier links.'));
++    } finally {
++      busy = false;
++      more.disabled = false;
++    }
++  }
++
++  async function attach(form, kind) {
++    const body = kind === 'opportunity'
++      ? { kind, proposalId: Number(opportunityProposal.value), dealId: Number(opportunityDeal.value) }
++      : (() => {
++        const [revision, acceptanceId] = (contractAcceptance.value || '').split(':').map(Number);
++        return { kind, proposalId: Number(contractProposal.value), revision, acceptanceId, contractId: Number(contractId.value) };
++      })();
++    const statusNode = form.querySelector('[data-attach-status]');
++    const submit = form.querySelector('button[type="submit"]');
++    submit.disabled = true;
++    try {
++      const preview = await Api.post(endpoint + '/attach/preview', body);
++      const target = preview.data?.target || {};
++      const confirmation = document.createElement('button');
++      confirmation.type = 'button';
++      confirmation.className = 'crm-btn crm-btn--primary crm-btn--sm';
++      confirmation.textContent = t('Confirm link');
++      confirmation.addEventListener('click', async () => {
++        confirmation.disabled = true;
++        try {
++          await Api.post(endpoint + '/attach', { ...body, previewHash: preview.data.previewHash });
++          form.querySelector('[data-dossier-confirm]').replaceChildren();
++          await loadLinks(false);
++        } catch (error) {
++          statusNode.textContent = error.message || t('Could not attach dossier link.');
++          confirmation.disabled = false;
++        }
++      });
++      statusNode.textContent = kind === 'opportunity'
++        ? t('Preview: proposal #{proposal} to opportunity #{deal}.', { proposal: target.proposalId, deal: target.dealId })
++        : t('Preview: accepted proposal #{proposal} revision {revision} to contract #{contract}.', { proposal: target.proposalId, revision: target.revision, contract: target.contractId });
++      form.querySelector('[data-dossier-confirm]').replaceChildren(confirmation);
++    } catch (error) {
++      statusNode.textContent = error.message || t('Could not preview dossier link.');
++    } finally {
++      submit.disabled = false;
++    }
++  }
++
++  opportunityForm?.addEventListener('submit', (event) => { event.preventDefault(); attach(opportunityForm, 'opportunity'); });
++  contractProposal?.addEventListener('change', () => loadAcceptedRevisions(contractProposal.value));
++  contractForm?.addEventListener('submit', (event) => { event.preventDefault(); attach(contractForm, 'contract'); });
++  more.addEventListener('click', () => loadLinks(true));
++  loadLinks(false);
++})();
+--- /dev/null
++++ b/lib/Controller/CommercialDossierLinksApiController.php
+@@ -0,0 +1,195 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OCA\CustomerCheck\Controller;
++
++use OCA\CustomerCheck\Exception\NotFoundException;
++use OCA\CustomerCheck\Service\AcceptedProposalProjectLinkService;
++use OCA\CustomerCheck\Service\AccessControlService;
++use OCA\CustomerCheck\Service\CompanyService;
++use OCA\CustomerCheck\Service\CommercialDossierLinks;
++use OCA\CustomerCheck\Service\WorkspaceAccessService;
++use OCP\App\IAppManager;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IRequest;
++use OCP\IUserManager;
++
++/** Company-scoped native interface for reviewed commercial dossier links. */
++final class CommercialDossierLinksApiController extends Controller
++{
++	use ApiControllerTrait;
++	use WorkspaceScopedTrait;
++
++	public function __construct(
++		string $appName,
++		IRequest $request,
++		private readonly AccessControlService $accessControl,
++		private readonly WorkspaceAccessService $workspaces,
++		private readonly CompanyService $companies,
++		private readonly CommercialDossierLinks $links,
++		private readonly AcceptedProposalProjectLinkService $projectLinks,
++		private readonly IAppManager $apps,
++		private readonly IUserManager $users,
++	) {
++		parent::__construct($appName, $request);
++	}
++
++	#[NoAdminRequired]
++	public function index(int $companyId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'read');
++			if (!$this->links->supportsDossierLinks()) {
++				return $this->ok(['available' => false]);
++			}
++			$limit = max(1, min(100, (int)$this->request->getParam('limit', 20)));
++			$user = $this->users->get($ctx['uid']);
++			$contractAvailable = $user !== null && $user->isEnabled()
++				&& $this->apps->isEnabledForUser('contractcheck', $user)
++				&& \OCP\Server::get(\OCA\ContractCheck\Service\AccessService::class)->hasAppAccess($ctx['uid']);
++			$contractCanManage = $contractAvailable
++				&& \OCP\Server::get(\OCA\ContractCheck\Service\AccessService::class)->canEdit($ctx['uid']);
++			$opportunities = $this->exhausted('beforeOpportunity')
++				? ['items' => [], 'nextBeforeId' => null, 'hasMore' => false]
++				: $this->links->listForCompany($companyId, $ctx['uid'], 'opportunity', $this->cursor('beforeOpportunity'), $limit);
++			$contracts = $contractAvailable && !$this->exhausted('beforeContract')
++				? $this->links->listForCompany($companyId, $ctx['uid'], 'contract', $this->cursor('beforeContract'), $limit)
++				: ['items' => [], 'nextBeforeId' => null, 'hasMore' => false];
++			$projects = $this->projectLinks->supportsAcceptedProjectLinks() && !$this->exhausted('beforeProject')
++				? $this->links->listProjectLinksForCompany($companyId, $ctx['uid'], $this->cursor('beforeProject'), $limit)
++				: ['items' => [], 'nextBeforeId' => null, 'hasMore' => false];
++			return $this->ok([
++				'available' => true,
++				'contractAvailable' => $contractAvailable,
++				'contractCanManage' => $contractCanManage,
++				'opportunities' => $opportunities,
++				'contracts' => $contracts,
++				'projects' => $projects,
++			]);
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function previewAttach(int $companyId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'write');
++			$body = $this->request->getParams();
++			return $this->ok($this->links->previewAttach($companyId, $this->edge($body), $ctx['uid']));
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function attach(int $companyId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'write');
++			$body = $this->request->getParams();
++			return $this->ok($this->links->attach($companyId, $this->edge($body), (string)($body['previewHash'] ?? ''), $ctx['uid']));
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function previewProjectDetach(int $companyId, int $linkId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'write');
++			$body = $this->request->getParams();
++			return $this->ok($this->projectLinks->previewDetachForWorkspace(
++				$companyId,
++				$linkId,
++				(int)($body['expectedVersion'] ?? 0),
++				(string)($body['reason'] ?? ''),
++				$ctx['uid'],
++			));
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function detachProject(int $companyId, int $linkId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'write');
++			$body = $this->request->getParams();
++			return $this->ok($this->projectLinks->detachForWorkspace(
++				$companyId,
++				$linkId,
++				(int)($body['expectedVersion'] ?? 0),
++				(string)($body['reason'] ?? ''),
++				(string)($body['previewHash'] ?? ''),
++				$ctx['uid'],
++			));
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function previewDetach(int $companyId, int $linkId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'write');
++			$body = $this->request->getParams();
++			return $this->ok($this->links->previewDetach($companyId, $linkId, (int)($body['expectedVersion'] ?? 0), (string)($body['reason'] ?? ''), $ctx['uid']));
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	#[NoAdminRequired]
++	public function detach(int $companyId, int $linkId): JSONResponse
++	{
++		try {
++			$ctx = $this->requireCompanyCapability($companyId, 'write');
++			$body = $this->request->getParams();
++			return $this->ok($this->links->detach($companyId, $linkId, (int)($body['expectedVersion'] ?? 0), (string)($body['reason'] ?? ''), (string)($body['previewHash'] ?? ''), $ctx['uid']));
++		} catch (\Throwable $e) {
++			return $this->fromThrowable($e);
++		}
++	}
++
++	private function edge(array $body): array
++	{
++		$kind = (string)($body['kind'] ?? '');
++		$edge = [
++			'kind' => $kind,
++			'proposalId' => (int)($body['proposalId'] ?? 0),
++		];
++		if ($kind === 'opportunity') {
++			$edge['dealId'] = (int)($body['dealId'] ?? 0);
++		} elseif ($kind === 'contract') {
++			$edge['revision'] = (int)($body['revision'] ?? 0);
++			$edge['acceptanceId'] = (int)($body['acceptanceId'] ?? 0);
++			$edge['contractId'] = (int)($body['contractId'] ?? 0);
++		} else {
++			throw new NotFoundException('Commercial dossier endpoint not found.');
++		}
++		return $edge;
++	}
++
++	private function exhausted(string $name): bool
++	{
++		return (string)$this->request->getParam($name, '') === '0';
++	}
++
++	private function cursor(string $name): ?int
++	{
++		$value = $this->request->getParam($name);
++		if ($value === null || $value === '') {
++			return null;
++		}
++		$cursor = filter_var((string)$value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
++		return $cursor === false ? null : $cursor;
++	}
++}

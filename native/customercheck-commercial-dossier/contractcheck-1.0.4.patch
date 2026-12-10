@@ -1,0 +1,78 @@
+--- /dev/null
++++ b/lib/Facade/CommercialDossierContractFacade.php
+@@ -0,0 +1,47 @@
++<?php
++
++declare (strict_types=1);
++namespace OCA\ContractCheck\Facade;
++
++use OCA\ContractCheck\Db\Contract;
++use OCA\ContractCheck\Exception\NotFoundException;
++use OCA\ContractCheck\Service\AccessService;
++use OCA\ContractCheck\Service\ContractService;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++/** Narrow cross-app API for CustomerCheck's exact contract dossier relation. */
++class CommercialDossierContractFacade
++{
++    public function __construct(private readonly IDBConnection $db, private readonly ContractService $contracts, private readonly AccessService $access)
++    {
++    }
++    /**
++     * Current visibility is required for reads; edits require ContractCheck manager role.
++     * The row lock serializes the final snapshot check with ContractCheck mutations.
++     * @return array{id:int,revision:int,status:string,partnerId:?int}|null
++     */
++    public function inspect(int $id, string $uid, bool $lock, bool $forWrite): ?array
++    {
++        if (!$this->access->hasAppAccess($uid)) {
++            throw new NotFoundException('Contract not found');
++        }
++        if ($lock) {
++            $qb = $this->db->getQueryBuilder();
++            $qb->select('id')->from('cc_contracts')->where($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)))->forUpdate();
++            $res = $qb->executeQuery();
++            try {
++                $found = $res->fetch();
++            } finally {
++                $res->closeCursor();
++            }
++            if ($found === false) {
++                throw new NotFoundException('Contract not found');
++            }
++        }
++        $contract = $this->contracts->getForUser($id, $uid);
++        if ($forWrite && !$this->access->canEditContract($contract, $uid)) {
++            throw new NotFoundException('Contract not found');
++        }
++        return ['id' => (int) $contract->getId(), 'revision' => (int) $contract->getRevision(), 'status' => (string) $contract->getStatus(), 'partnerId' => $contract->getPartnerId() === null ? null : (int) $contract->getPartnerId()];
++    }
++}
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -70,6 +70,14 @@
+ 			return new BackupBeforeUpdate($c->get(UpgradeBackupService::class));
+ 		});
+ 
++		$context->registerService(\OCA\ContractCheck\Facade\CommercialDossierContractFacade::class, function ($c) {
++			return new \OCA\ContractCheck\Facade\CommercialDossierContractFacade(
++				$c->get(IDBConnection::class),
++				$c->get(\OCA\ContractCheck\Service\ContractService::class),
++				$c->get(AccessService::class),
++			);
++		});
++
+ 		// Session-CSRF guard: ambient cookie-session mutations must prove a
+ 		// valid requesttoken even when the client sets `OCS-APIRequest`
+ 		// (core passesCSRFCheck short-circuits on that client-controlled
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -63,7 +63,7 @@
+ - MySQL oder PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.0.4.3</version>
++	<version>1.0.4.4</version>
+ 	<licence>agpl</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de/">Software by Design GbR</author>
+ 	<namespace>ContractCheck</namespace>

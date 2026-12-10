@@ -51,6 +51,19 @@ final class CustomerCheckReader {
         return $this->list('agreement', fn (): object => $this->native->agreements(), $args, $uid);
     }
 
+    public function readAgreement(array $args, string $uid): array {
+        $workspaceId = $args['workspaceId'];
+        $this->access->workspace($uid, $workspaceId, 'read');
+        return CustomerCheckErrors::run(function () use ($args, $workspaceId): array {
+            $company = $this->access->company($workspaceId, $args['companyId']);
+            $agreement = $this->native->agreements()->get($args['agreementId']);
+            if ((int)$agreement->getCompanyId() !== (int)$company->getId()) {
+                throw new \OCA\Mcp\Mcp\Tools\Results\ToolFailure(\OCA\Mcp\Mcp\Tools\Results\ToolFailure::NOT_FOUND);
+            }
+            return ['agreement' => CustomerCheckRecords::project('agreement', $agreement)];
+        });
+    }
+
     /** @param Closure():object $service */
     private function list(string $kind, Closure $service, array $args, string $uid, bool $hidePrivateCompanyFields = false): array {
         $workspaceId = $args['workspaceId'];

@@ -26,6 +26,48 @@ final class BudgetCheckPlanRenderer {
         ], $plan);
     }
 
+    public function removeReceipt(array $plan): ?string {
+        $target = $plan['target'] ?? [];
+        if (!isset($target['fileName'], $target['receiptId'], $target['transactionTitle'], $target['workspaceName'])) {
+            return null;
+        }
+        return self::withOperation([
+            'Remove the receipt link for ' . PlanText::quoted((string)$target['fileName'])
+                . ' (ID ' . PlanText::inline((string)$target['receiptId']) . ').',
+            'Transaction · ' . PlanText::quoted((string)$target['transactionTitle'])
+                . ' in ' . PlanText::quoted((string)$target['workspaceName']),
+            'The original file remains in Nextcloud Files.',
+        ], $plan);
+    }
+
+    public function transactionDelete(array $plan): ?string {
+        $before = $plan['before'] ?? [];
+        if (!isset($before['title'], $before['transactionId'], $before['version'], $before['bookingDate'])) {
+            return null;
+        }
+        return self::withOperation([
+            'Remove BudgetCheck transaction ' . PlanText::quoted((string)$before['title'])
+                . ' (ID ' . PlanText::inline((string)$before['transactionId']) . ').',
+            'Booking date · ' . PlanText::inline((string)$before['bookingDate']),
+            'Version · ' . PlanText::inline((string)$before['version']),
+            'BudgetCheck retains the deleted ledger record and preserves original Files documents.',
+        ], $plan);
+    }
+
+    public function transactionPromote(array $plan): ?string {
+        $before = $plan['before'] ?? [];
+        if (!isset($before['title'], $before['transactionId'], $before['bookingDate'], $before['currencyCode'], $before['amountMinor'], $before['currencyDecimals'])) {
+            return null;
+        }
+        return self::withOperation([
+            'Book planned BudgetCheck transaction ' . PlanText::quoted((string)$before['title'])
+                . ' (ID ' . PlanText::inline((string)$before['transactionId']) . ').',
+            'Booking date · ' . PlanText::inline((string)$before['bookingDate']),
+            'Amount · ' . self::amount((string)$before['currencyCode'], (int)$before['currencyDecimals'], (int)$before['amountMinor']),
+            'The same ledger row is booked. Payment status remains unknown.',
+        ], $plan);
+    }
+
     public function transactionUpdate(array $plan): ?string {
         $before = $plan['before'] ?? [];
         $after = $plan['after'] ?? [];
@@ -50,7 +92,29 @@ final class BudgetCheckPlanRenderer {
             $lines[] = 'Amount · ' . self::amount($currency, $decimals, (int)$before['amountMinor'])
                 . ' → ' . self::amount($currency, $decimals, (int)$after['amountMinor']);
         }
+        $settings = [
+            'categoryId' => 'Category ID', 'direction' => 'Direction', 'bookingDate' => 'Booking date',
+            'isSpecial' => 'Special transaction', 'externalRef' => 'External reference',
+            'payeeId' => 'Counterparty ID', 'payeeName' => 'Counterparty name',
+            'bookingStatusId' => 'Booking status ID', 'entryAmountBasis' => 'Amount basis',
+            'vatRateBp' => 'VAT rate in basis points',
+        ];
+        foreach ($settings as $field => $label) {
+            if (array_key_exists($field, $after)) {
+                $lines[] = $label . ' · ' . self::transactionField($before[$field] ?? null)
+                    . ' → ' . self::transactionField($after[$field]);
+            }
+        }
         return self::withOperation($lines, $plan);
+    }
+
+    private static function transactionField(mixed $value): string {
+        return match (true) {
+            $value === null || $value === '' => 'Unset',
+            is_bool($value) => $value ? 'Yes' : 'No',
+            is_scalar($value) => PlanText::quoted((string)$value),
+            default => '',
+        };
     }
 
     public function transaction(array $plan): ?string {

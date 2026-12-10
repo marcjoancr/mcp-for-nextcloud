@@ -27,10 +27,7 @@ final class BudgetCheckAccess {
             return $user !== null
                 && $user->isEnabled()
                 && AppEnablement::forUser($this->apps, BudgetCheckNativeServices::APP, $user)
-                && in_array($this->apps->getAppVersion(BudgetCheckNativeServices::APP), [
-                    BudgetCheckNativeServices::VERSION,
-                    BudgetCheckNativeServices::COMPANION_VERSION,
-                ], true)
+                && in_array($this->apps->getAppVersion(BudgetCheckNativeServices::APP), BudgetCheckNativeServices::SUPPORTED_VERSIONS, true)
                 && $this->native->access()->canUseApp($uid);
         } catch (\Throwable) {
             return false;

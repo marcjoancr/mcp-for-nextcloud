@@ -1,0 +1,931 @@
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -58,6 +58,7 @@
+ use OCA\BudgetCheck\Service\WorkspaceService;
+ use OCA\BudgetCheck\Service\WorkspaceDeletionService;
+ use OCA\BudgetCheck\Service\ProjectWorkspaceLinkService;
++use OCA\BudgetCheck\Service\ProcurementReceiptLinkService;
+ use OCA\BudgetCheck\Settings\AdminSettings;
+ use OCP\AppFramework\App;
+ use OCP\AppFramework\Bootstrap\IBootContext;
+@@ -417,6 +418,32 @@
+ 			return new \OCA\BudgetCheck\Public\ProjectWorkspaceLinkFacade($c->query(ProjectWorkspaceLinkService::class));
+ 		});
+ 
++		$context->registerService(ProcurementReceiptLinkService::class, function ($c): ProcurementReceiptLinkService {
++			$authorizeReceipt = static function (string $actorUid, int $orderSheetId, int $movementId) use ($c): array {
++				$user = $c->query(\OCP\IUserManager::class)->get($actorUid);
++				$appManager = $c->query(\OCP\App\IAppManager::class);
++				if ($user === null || !$user->isEnabled() || !$appManager->isEnabledForUser('inventorycheck', $user)
++					|| $appManager->getAppVersion('inventorycheck') !== '1.6.0.6') {
++					throw new \OCA\BudgetCheck\Exception\AccessDeniedException();
++				}
++				try {
++					$facade = \OCP\Server::get(\OCA\InventoryCheck\Public\ProcurementReceiptReadFacade::class);
++					if (!$facade instanceof \OCA\InventoryCheck\Public\ProcurementReceiptReadFacade
++						|| $facade::FACADE_VERSION !== 1) {
++						throw new \OCA\BudgetCheck\Exception\AccessDeniedException();
++					}
++					return $facade->readOrderBackedReceipt($actorUid, $orderSheetId, $movementId);
++				} catch (\Throwable) {
++					throw new \OCA\BudgetCheck\Exception\AccessDeniedException();
++				}
++			};
++			return new ProcurementReceiptLinkService(
++				$c->query(\OCP\IDBConnection::class), $c->query(WorkspaceService::class),
++				$c->query(AccessControlService::class), $c->query(EconomicDocumentService::class),
++				$authorizeReceipt(...),
++			);
++		});
++
+ 		$context->registerService(WorkspaceDeletionService::class, function ($c): WorkspaceDeletionService {
+ 			return new WorkspaceDeletionService(
+ 				$c->query(\OCP\IDBConnection::class),
+@@ -428,6 +455,7 @@
+ 				$c->query(SummaryViewPreferencesService::class),
+ 				$c->query(\OCA\BudgetCheck\Service\AlertPreferencesService::class),
+ 				$c->query(ProjectWorkspaceLinkService::class),
++				$c->query(ProcurementReceiptLinkService::class),
+ 			);
+ 		});
+ 
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -27,6 +27,8 @@
+ 		'bc_budgets',
+ 		'bc_categories',
+ 		'bc_category_rules',
++		'bc_procurement_receipt_link_events',
++		'bc_procurement_receipt_links',
+ 		'bc_economic_doc_allocs',
+ 		'bc_economic_doc_lines',
+ 		'bc_economic_doc_payments',
+--- /dev/null
++++ b/lib/Migration/Version1039Date20261210170000.php
+@@ -0,0 +1,52 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++namespace OCA\BudgetCheck\Migration;
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++final class Version1039Date20261210170000 extends SimpleMigrationStep
++{
++ public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++ {
++  $schema=$schemaClosure();
++  if (!$schema->hasTable('bc_procurement_receipt_links')) {
++   $t=$schema->createTable('bc_procurement_receipt_links');
++   foreach (['id'=>['bigint',null,true],'workspace_id'=>['bigint',null,true],'document_id'=>['bigint',null,true],
++    'line_id'=>['bigint',null,true],'allocation_id'=>['bigint',null,true],'expense_workspace_id'=>['bigint',null,true],
++    'transaction_id'=>['bigint',null,true],'split_id'=>['bigint',null,true],'split_allocation_id'=>['bigint',null,true],
++    'amount_minor'=>['bigint',null,true],'order_sheet_id'=>['bigint',null,true],'movement_id'=>['bigint',null,true],
++    'item_id'=>['bigint',null,true],'location_id'=>['bigint',null,true],'qty'=>['bigint',null,true],
++    'lot_code'=>['string',100,false],'movement_created_at'=>['bigint',null,true],'currency_code'=>['string',3,true],
++    'state'=>['string',12,true],'revision'=>['integer',null,true],
++    'active_movement_id'=>['bigint',null,false],'active_allocation_id'=>['bigint',null,false],'created_by'=>['string',64,true],
++    'created_at'=>['datetime',null,true],'updated_by'=>['string',64,true],'updated_at'=>['datetime',null,true],
++    'detached_by'=>['string',64,false],'detached_at'=>['datetime',null,false],'detach_reason'=>['string',255,false]] as $n=>$spec) {
++    [$type,$length,$required]=$spec; $opts=['notnull'=>$required]; if ($length!==null) $opts['length']=$length; if ($n==='id') $opts['autoincrement']=true;
++    if ($n==='revision') $opts['default']=1; $t->addColumn($n,$type,$opts);
++   }
++   $t->setPrimaryKey(['id']);
++   $t->addUniqueIndex(['workspace_id','document_id','line_id','allocation_id','movement_id'],'bc_proc_pair_uidx');
++   $t->addUniqueIndex(['active_movement_id'],'bc_proc_mov_uidx');
++   $t->addUniqueIndex(['active_allocation_id'],'bc_proc_alloc_uidx');
++   $t->addIndex(['workspace_id','document_id','id'],'bc_proc_doc_idx');
++  }
++  if (!$schema->hasTable('bc_procurement_receipt_link_events')) {
++   $t=$schema->createTable('bc_procurement_receipt_link_events');
++   $t->addColumn('id','bigint',['autoincrement'=>true,'notnull'=>true]);
++   $t->addColumn('link_id','bigint',['notnull'=>true]); $t->addColumn('workspace_id','bigint',['notnull'=>true]);
++   $t->addColumn('document_id','bigint',['notnull'=>true]); $t->addColumn('allocation_id','bigint',['notnull'=>true]);
++   $t->addColumn('movement_id','bigint',['notnull'=>true]); $t->addColumn('event_type','string',['length'=>24,'notnull'=>true]);
++   $t->addColumn('actor_uid','string',['length'=>64,'notnull'=>true]); $t->addColumn('request_key','string',['length'=>100,'notnull'=>true]);
++   $t->addColumn('intent_hash','string',['length'=>64,'notnull'=>true]); $t->addColumn('preview_hash','string',['length'=>64,'notnull'=>true]);
++   $t->addColumn('reason','string',['length'=>255,'notnull'=>false]); $t->addColumn('created_at','datetime',['notnull'=>true]);
++   $t->setPrimaryKey(['id']); $t->addUniqueIndex(['actor_uid','request_key'],'bc_proc_req_uidx');
++   $t->addIndex(['workspace_id','document_id','id'],'bc_proc_evt_doc_idx');
++  }
++  return $schema;
++ }
++}
+--- a/lib/Repair/SchemaTableCatalog.php
++++ b/lib/Repair/SchemaTableCatalog.php
+@@ -28,6 +28,8 @@
+ 		'bc_budgets',
+ 		'bc_categories',
+ 		'bc_category_rules',
++		'bc_procurement_receipt_link_events',
++		'bc_procurement_receipt_links',
+ 		'bc_idempotency',
+ 		'bc_internal_debts',
+ 		'bc_internal_debt_settlements',
+--- a/lib/Repair/UninstallDropTables.php
++++ b/lib/Repair/UninstallDropTables.php
+@@ -52,6 +52,8 @@
+ 		'bc_budgets',
+ 		'bc_categories',
+ 		'bc_category_rules',
++		'bc_procurement_receipt_link_events',
++		'bc_procurement_receipt_links',
+ 		'bc_idempotency',
+ 		'bc_internal_debts',
+ 		'bc_internal_debt_settlements',
+--- /dev/null
++++ b/lib/Service/ProcurementReceiptLinkService.php
+@@ -0,0 +1,663 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use Closure;
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\ValidationException;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++
++/**
++ * Explicit one-to-one evidence relation; it creates no stock, expense, or cash effects.
++ *
++ * @param Closure(string,int,int):array $authorizeReceipt Reads one exact InventoryCheck receipt.
++ */
++final class ProcurementReceiptLinkService
++{
++	public function __construct(
++		private IDBConnection $db,
++		private WorkspaceService $workspaces,
++		private AccessControlService $access,
++		private EconomicDocumentService $documents,
++		private Closure $authorizeReceipt,
++	) {
++	}
++
++	public function supportsProcurementReceiptLinks(): bool
++	{
++		return $this->db->tableExists('bc_procurement_receipt_links')
++			&& $this->db->tableExists('bc_procurement_receipt_link_events');
++	}
++
++	public function previewLink(
++		int $workspaceId,
++		int $documentId,
++		int $lineId,
++		int $allocationId,
++		string $actorUid,
++		int $orderSheetId,
++		int $movementId,
++	): array {
++		$context = $this->validate($workspaceId, $documentId, $lineId, $allocationId, $actorUid, $orderSheetId, $movementId);
++		$existing = $this->pair($workspaceId, $documentId, $lineId, $allocationId, $movementId);
++		$occupied = $this->activeConflict($movementId, $allocationId);
++		if ($occupied !== null && (int)$occupied['id'] !== (int)($existing['id'] ?? 0)) {
++			throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The receipt or expense allocation is already linked.');
++		}
++		if (($existing['state'] ?? '') === 'active') {
++			throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This receipt and allocation are already linked.');
++		}
++
++		$before = [
++			'workspaceId' => $workspaceId,
++			'documentId' => $documentId,
++			'lineId' => $lineId,
++			'allocationId' => $allocationId,
++			'expenseWorkspaceId' => (int)$context['allocation']['expenseWorkspaceId'],
++			'transactionId' => (int)$context['allocation']['transactionId'],
++			'amountMinor' => (int)$context['allocation']['amountMinor'],
++			'currencyCode' => (string)$context['document']['currencyCode'],
++			'orderSheetId' => $orderSheetId,
++			'movementId' => $movementId,
++			'itemId' => (int)$context['receipt']['itemId'],
++			'locationId' => (int)$context['receipt']['locationId'],
++			'qty' => (int)$context['receipt']['qty'],
++			'lotCode' => $context['receipt']['lotCode'] ?? null,
++			'movementCreatedAt' => (int)$context['receipt']['createdAt'],
++			'priorRevision' => (int)($existing['revision'] ?? 0),
++		];
++
++		return [
++			'before' => $before,
++			'after' => ['state' => 'active', 'revision' => (int)($existing['revision'] ?? 0) + 1],
++			'previewHash' => self::hash($before),
++		];
++	}
++
++	public function link(
++		int $workspaceId,
++		int $documentId,
++		int $lineId,
++		int $allocationId,
++		string $actorUid,
++		int $orderSheetId,
++		int $movementId,
++		string $expectedPreviewHash,
++		string $requestKey,
++	): array {
++		$requestKey = self::requestKey($requestKey);
++		$preliminary = $this->validate($workspaceId, $documentId, $lineId, $allocationId, $actorUid, $orderSheetId, $movementId);
++		$expenseWorkspaceId = (int)$preliminary['allocation']['expenseWorkspaceId'];
++		$intentHash = self::hash([
++			'op' => 'link', 'workspaceId' => $workspaceId, 'documentId' => $documentId,
++			'lineId' => $lineId, 'allocationId' => $allocationId, 'orderSheetId' => $orderSheetId,
++			'movementId' => $movementId, 'previewHash' => $expectedPreviewHash,
++		]);
++
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
++		try {
++			$this->lockWorkspaces([$workspaceId, $expenseWorkspaceId]);
++			$this->manager($workspaceId, $actorUid);
++			$this->manager($expenseWorkspaceId, $actorUid);
++			$this->assertAppActor($actorUid);
++
++			$replay = $this->replay($actorUid, $requestKey, $intentHash);
++			if ($replay !== null) {
++				$this->authorizeRow($replay, $actorUid);
++				if ($ownsTransaction) {
++					$this->db->commit();
++				}
++				return ['link' => $this->publicRow($replay), 'replayed' => true];
++			}
++
++			$current = $this->validate($workspaceId, $documentId, $lineId, $allocationId, $actorUid, $orderSheetId, $movementId);
++			if ((int)$current['allocation']['expenseWorkspaceId'] !== $expenseWorkspaceId) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The linked expense workspace changed; review the relationship again.');
++			}
++			$plan = $this->previewLink($workspaceId, $documentId, $lineId, $allocationId, $actorUid, $orderSheetId, $movementId);
++			if (!hash_equals((string)$plan['previewHash'], $expectedPreviewHash)) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The receipt or allocation changed. Review it again.');
++			}
++
++			$pair = $this->pair($workspaceId, $documentId, $lineId, $allocationId, $movementId);
++			$now = self::now();
++			if ($pair !== null) {
++				$linkId = (int)$pair['id'];
++				$revision = (int)$pair['revision'] + 1;
++				$this->reactivatePair($linkId, $movementId, $allocationId, $revision, $actorUid, $now);
++				$eventType = 'relinked';
++			} else {
++				$revision = 1;
++				$linkId = $this->insertLink(
++					$workspaceId, $documentId, $lineId, $allocationId, $orderSheetId, $movementId,
++					$current, $actorUid, $now,
++				);
++				$eventType = 'linked';
++			}
++			$this->recordEvent($linkId, $workspaceId, $documentId, $allocationId, $movementId,
++				$eventType, $actorUid, $requestKey, $intentHash, $expectedPreviewHash, null, $now);
++
++			$row = $this->byId($linkId);
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
++			return ['link' => $this->publicRow($row), 'replayed' => false];
++		} catch (\Throwable $error) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
++				$this->db->rollBack();
++			}
++			if (self::isUniqueViolation($error)) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This receipt, allocation, or request key was concurrently claimed. Re-read the current relationship.');
++			}
++			throw $error;
++		}
++	}
++
++	/** The page includes detached rows; each row is returned only when both current endpoints are readable. */
++	public function readForDocument(int $workspaceId, int $documentId, string $actorUid, int $afterId = 0, int $limit = 25): array
++	{
++		if ($afterId < 0 || $limit < 1 || $limit > 100) {
++			throw new ValidationException('Invalid page.');
++		}
++		$this->manager($workspaceId, $actorUid);
++		$document = $this->documents->readDocument($workspaceId, $documentId, $actorUid);
++		$qb = $this->db->getQueryBuilder();
++		$qb->select('*')->from('bc_procurement_receipt_links')
++			->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('document_id', $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)))
++			->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++		$result = $qb->executeQuery();
++		$rows = [];
++		try {
++			while (($row = $result->fetch()) !== false) {
++				$rows[] = $row;
++			}
++		} finally {
++			$result->closeCursor();
++		}
++
++		$items = [];
++		foreach (array_slice($rows, 0, $limit) as $row) {
++			try {
++				$this->authorizeRow($row, $actorUid);
++				$items[] = $this->publicRow($row);
++			} catch (\Throwable) {
++				// Opaque when either live endpoint is inaccessible.
++			}
++		}
++		return [
++			'workspaceId' => $workspaceId,
++			'documentId' => (int)$document['id'],
++			'items' => $items,
++			'nextAfterId' => count($rows) > $limit ? (int)$rows[$limit - 1]['id'] : null,
++		];
++	}
++
++	public function readLinkForWorkspace(int $workspaceId, int $linkId, string $actorUid): array
++	{
++		$row = $this->byId($linkId);
++		if ((int)$row['workspace_id'] !== $workspaceId) {
++			throw new AccessDeniedException();
++		}
++		$this->authorizeRow($row, $actorUid);
++		return ['link' => $this->publicRow($row)];
++	}
++
++	public function previewDetach(int $linkId, string $actorUid): array
++	{
++		$row = $this->byId($linkId);
++		if ($row['state'] !== 'active') {
++			throw new AccessDeniedException();
++		}
++		$this->authorizeRow($row, $actorUid);
++		$before = $this->detachSnapshot($row);
++		return [
++			'before' => $before,
++			'after' => ['state' => 'detached', 'revision' => (int)$row['revision'] + 1],
++			'previewHash' => self::hash($before),
++		];
++	}
++
++	public function detach(int $linkId, string $actorUid, string $expectedPreviewHash, string $requestKey, string $reason): array
++	{
++		$requestKey = self::requestKey($requestKey);
++		$reason = trim($reason);
++		if ($reason === '' || mb_strlen($reason) > 255) {
++			throw new ValidationException('A detach reason is required.');
++		}
++		$initial = $this->byId($linkId);
++		$workspaceIds = [(int)$initial['workspace_id'], (int)$initial['expense_workspace_id']];
++		$intentHash = self::hash(['op' => 'detach', 'linkId' => $linkId, 'previewHash' => $expectedPreviewHash, 'reason' => $reason]);
++		$ownsTransaction = !$this->db->inTransaction();
++		if ($ownsTransaction) {
++			$this->db->beginTransaction();
++		}
++		try {
++			$this->lockWorkspaces($workspaceIds);
++			$row = $this->byId($linkId);
++			if ($workspaceIds !== [(int)$row['workspace_id'], (int)$row['expense_workspace_id']]) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The relationship scope changed; reload it.');
++			}
++			$this->authorizeRow($row, $actorUid);
++			$replay = $this->replay($actorUid, $requestKey, $intentHash);
++			if ($replay !== null) {
++				$this->authorizeRow($replay, $actorUid);
++				if ($ownsTransaction) {
++					$this->db->commit();
++				}
++				return ['link' => $this->publicRow($replay), 'replayed' => true];
++			}
++			if ($row['state'] !== 'active') {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Relationship is already detached.');
++			}
++			$plan = $this->previewDetach($linkId, $actorUid);
++			if (!hash_equals((string)$plan['previewHash'], $expectedPreviewHash)) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Relationship changed; review again.');
++			}
++
++			$revision = (int)$row['revision'] + 1;
++			$now = self::now();
++			$this->detachRow($linkId, $revision, $actorUid, $reason, $now);
++			$this->recordEvent($linkId, (int)$row['workspace_id'], (int)$row['document_id'],
++				(int)$row['allocation_id'], (int)$row['movement_id'], 'detached', $actorUid,
++				$requestKey, $intentHash, $expectedPreviewHash, $reason, $now);
++			$updated = $this->byId($linkId);
++			if ($ownsTransaction) {
++				$this->db->commit();
++			}
++			return ['link' => $this->publicRow($updated), 'replayed' => false];
++		} catch (\Throwable $error) {
++			if ($ownsTransaction && $this->db->inTransaction()) {
++				$this->db->rollBack();
++			}
++			if (self::isUniqueViolation($error)) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This request was concurrently applied. Re-read the relationship.');
++			}
++			throw $error;
++		}
++	}
++
++	/** Other endpoint workspace IDs to include in a sorted deletion lock set. */
++	public function workspaceIdsAffectedByDeletion(int $workspaceId): array
++	{
++		$result = $this->db->executeQuery(
++			'SELECT workspace_id, expense_workspace_id FROM *PREFIX*bc_procurement_receipt_links WHERE state = ? AND (workspace_id = ? OR expense_workspace_id = ?)',
++			['active', $workspaceId, $workspaceId],
++		);
++		$ids = [];
++		try {
++			while (($row = $result->fetch()) !== false) {
++				$ids[] = (int)$row['workspace_id'];
++				$ids[] = (int)$row['expense_workspace_id'];
++			}
++		} finally {
++			$result->closeCursor();
++		}
++		$ids = array_values(array_unique(array_filter($ids, static fn (int $id): bool => $id > 0 && $id !== $workspaceId)));
++		sort($ids, SORT_NUMERIC);
++		return $ids;
++	}
++
++	public function countActiveAffectedByWorkspace(int $workspaceId): int
++	{
++		$result = $this->db->executeQuery(
++			'SELECT COUNT(*) FROM *PREFIX*bc_procurement_receipt_links WHERE state = ? AND (workspace_id = ? OR expense_workspace_id = ?)',
++			['active', $workspaceId, $workspaceId],
++		);
++		try {
++			return (int)$result->fetchOne();
++		} finally {
++			$result->closeCursor();
++		}
++	}
++
++	/** Caller owns a transaction and has locked both endpoint workspaces in ascending order. */
++	public function detachForWorkspaceDeletion(int $workspaceId, string $actorUid): void
++	{
++		if (!$this->db->inTransaction()) {
++			throw new \LogicException('Procurement link cleanup requires the workspace deletion transaction.');
++		}
++		$result = $this->db->executeQuery(
++			'SELECT * FROM *PREFIX*bc_procurement_receipt_links WHERE state = ? AND (workspace_id = ? OR expense_workspace_id = ?) ORDER BY id ASC',
++			['active', $workspaceId, $workspaceId],
++		);
++		$rows = [];
++		try {
++			while (($row = $result->fetch()) !== false) {
++				$rows[] = $row;
++			}
++		} finally {
++			$result->closeCursor();
++		}
++		$now = self::now();
++		foreach ($rows as $row) {
++			$linkId = (int)$row['id'];
++			$revision = (int)$row['revision'] + 1;
++			$this->detachRow($linkId, $revision, $actorUid, 'workspace_deleted', $now);
++			$requestKey = 'lifecycle-link-' . $linkId . '-' . $revision . '-' . bin2hex(random_bytes(8));
++			$previewHash = self::hash($this->detachSnapshot($row));
++			$intentHash = self::hash(['op' => 'workspace_deleted', 'linkId' => $linkId, 'revision' => $revision]);
++			$this->recordEvent($linkId, (int)$row['workspace_id'], (int)$row['document_id'],
++				(int)$row['allocation_id'], (int)$row['movement_id'], 'workspace_deleted', $actorUid,
++				$requestKey, $intentHash, $previewHash, 'workspace_deleted', $now);
++		}
++	}
++
++	private function validate(int $workspaceId, int $documentId, int $lineId, int $allocationId, string $actorUid, int $orderSheetId, int $movementId): array
++	{
++		$this->manager($workspaceId, $actorUid);
++		$this->assertAppActor($actorUid);
++		if (min($documentId, $lineId, $allocationId, $orderSheetId, $movementId) < 1) {
++			throw new ValidationException('IDs must be positive.');
++		}
++		$document = $this->documents->readDocument($workspaceId, $documentId, $actorUid);
++		if ($document['direction'] !== 'expense') {
++			throw new ValidationException('Only incoming expense documents can link an order receipt.');
++		}
++		$lineExists = false;
++		foreach ($document['lines'] as $line) {
++			if ((int)$line['id'] === $lineId) {
++				$lineExists = true;
++				break;
++			}
++		}
++		if (!$lineExists) {
++			throw new AccessDeniedException();
++		}
++		$allocation = null;
++		foreach ($document['expenseReferences'] as $reference) {
++			if ((int)$reference['id'] === $allocationId && (int)$reference['lineId'] === $lineId) {
++				$allocation = $reference;
++				break;
++			}
++		}
++		if ($allocation === null) {
++			throw new AccessDeniedException();
++		}
++		$this->manager((int)$allocation['expenseWorkspaceId'], $actorUid);
++		$receipt = ($this->authorizeReceipt)($actorUid, $orderSheetId, $movementId);
++		if (!is_array($receipt) || (int)($receipt['orderSheetId'] ?? 0) !== $orderSheetId
++			|| (int)($receipt['movementId'] ?? 0) !== $movementId) {
++			throw new AccessDeniedException();
++		}
++		return ['document' => $document, 'allocation' => $allocation, 'receipt' => $receipt];
++	}
++
++	private function authorizeRow(array $row, string $actorUid): void
++	{
++		$this->manager((int)$row['workspace_id'], $actorUid);
++		$this->manager((int)$row['expense_workspace_id'], $actorUid);
++		$document = $this->documents->readDocument((int)$row['workspace_id'], (int)$row['document_id'], $actorUid);
++		if ($document['direction'] !== 'expense') {
++			throw new AccessDeniedException();
++		}
++		$allocation = null;
++		foreach ($document['expenseReferences'] as $reference) {
++			if ((int)$reference['id'] === (int)$row['allocation_id'] && (int)$reference['lineId'] === (int)$row['line_id']) {
++				$allocation = $reference;
++				break;
++			}
++		}
++		if ($allocation === null
++			|| (int)$allocation['expenseWorkspaceId'] !== (int)$row['expense_workspace_id']
++			|| (int)$allocation['transactionId'] !== (int)$row['transaction_id']
++			|| (int)$allocation['splitId'] !== (int)$row['split_id']
++			|| (int)$allocation['splitAllocationId'] !== (int)$row['split_allocation_id']
++			|| (int)$allocation['amountMinor'] !== (int)$row['amount_minor']) {
++			throw new AccessDeniedException();
++		}
++		$this->assertAppActor($actorUid);
++		$receipt = ($this->authorizeReceipt)($actorUid, (int)$row['order_sheet_id'], (int)$row['movement_id']);
++		if (!is_array($receipt)
++			|| (int)($receipt['movementId'] ?? 0) !== (int)$row['movement_id']
++			|| (int)($receipt['orderSheetId'] ?? 0) !== (int)$row['order_sheet_id']
++			|| (int)($receipt['itemId'] ?? 0) !== (int)$row['item_id']
++			|| (int)($receipt['locationId'] ?? 0) !== (int)$row['location_id']
++			|| (int)($receipt['qty'] ?? 0) !== (int)$row['qty']
++			|| (int)($receipt['createdAt'] ?? 0) !== (int)$row['movement_created_at']
++			|| ($receipt['lotCode'] ?? null) !== ($row['lot_code'] === null ? null : (string)$row['lot_code'])) {
++			throw new AccessDeniedException();
++		}
++	}
++
++	private function manager(int $workspaceId, string $actorUid): array
++	{
++		$this->assertAppActor($actorUid);
++		$workspace = $this->workspaces->getForUser($workspaceId, $actorUid);
++		if (($workspace['role'] ?? '') !== AccessControlService::ROLE_MANAGER) {
++			throw new AccessDeniedException();
++		}
++		return $workspace;
++	}
++
++	private function assertAppActor(string $actorUid): void
++	{
++		if ($actorUid === '' || $this->access->currentUserId() !== $actorUid || !$this->access->canUseApp($actorUid)) {
++			throw new AccessDeniedException();
++		}
++	}
++
++	private function lockWorkspaces(array $workspaceIds): void
++	{
++		$workspaceIds = array_values(array_unique(array_filter(array_map('intval', $workspaceIds), static fn (int $id): bool => $id > 0)));
++		sort($workspaceIds, SORT_NUMERIC);
++		foreach ($workspaceIds as $workspaceId) {
++			WorkspaceRowLock::acquire($this->db, $workspaceId);
++		}
++	}
++
++	private function pair(int $workspaceId, int $documentId, int $lineId, int $allocationId, int $movementId): ?array
++	{
++		return $this->one(
++			'SELECT * FROM *PREFIX*bc_procurement_receipt_links WHERE workspace_id = ? AND document_id = ? AND line_id = ? AND allocation_id = ? AND movement_id = ?',
++			[$workspaceId, $documentId, $lineId, $allocationId, $movementId],
++		);
++	}
++
++	private function activeConflict(int $movementId, int $allocationId): ?array
++	{
++		return $this->one(
++			'SELECT * FROM *PREFIX*bc_procurement_receipt_links WHERE state = ? AND (active_movement_id = ? OR active_allocation_id = ?)',
++			['active', $movementId, $allocationId],
++		);
++	}
++
++	private function byId(int $linkId): array
++	{
++		$row = $this->one('SELECT * FROM *PREFIX*bc_procurement_receipt_links WHERE id = ?', [$linkId]);
++		if ($row === null) {
++			throw new AccessDeniedException();
++		}
++		return $row;
++	}
++
++	private function replay(string $actorUid, string $requestKey, string $intentHash): ?array
++	{
++		$event = $this->one(
++			'SELECT * FROM *PREFIX*bc_procurement_receipt_link_events WHERE actor_uid = ? AND request_key = ?',
++			[$actorUid, $requestKey],
++		);
++		if ($event === null) {
++			return null;
++		}
++		if (!hash_equals((string)$event['intent_hash'], $intentHash)) {
++			throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Request key was used for another operation.');
++		}
++		return $this->byId((int)$event['link_id']);
++	}
++
++	private function insertLink(int $workspaceId, int $documentId, int $lineId, int $allocationId, int $orderSheetId, int $movementId, array $context, string $actorUid, string $now): int
++	{
++		$allocation = $context['allocation'];
++		$receipt = $context['receipt'];
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('bc_procurement_receipt_links')->values([
++			'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++			'document_id' => $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT),
++			'line_id' => $qb->createNamedParameter($lineId, IQueryBuilder::PARAM_INT),
++			'allocation_id' => $qb->createNamedParameter($allocationId, IQueryBuilder::PARAM_INT),
++			'expense_workspace_id' => $qb->createNamedParameter((int)$allocation['expenseWorkspaceId'], IQueryBuilder::PARAM_INT),
++			'transaction_id' => $qb->createNamedParameter((int)$allocation['transactionId'], IQueryBuilder::PARAM_INT),
++			'split_id' => $qb->createNamedParameter((int)$allocation['splitId'], IQueryBuilder::PARAM_INT),
++			'split_allocation_id' => $qb->createNamedParameter((int)$allocation['splitAllocationId'], IQueryBuilder::PARAM_INT),
++			'amount_minor' => $qb->createNamedParameter((int)$allocation['amountMinor'], IQueryBuilder::PARAM_INT),
++			'order_sheet_id' => $qb->createNamedParameter($orderSheetId, IQueryBuilder::PARAM_INT),
++			'movement_id' => $qb->createNamedParameter($movementId, IQueryBuilder::PARAM_INT),
++			'item_id' => $qb->createNamedParameter((int)$receipt['itemId'], IQueryBuilder::PARAM_INT),
++			'location_id' => $qb->createNamedParameter((int)$receipt['locationId'], IQueryBuilder::PARAM_INT),
++			'qty' => $qb->createNamedParameter((int)$receipt['qty'], IQueryBuilder::PARAM_INT),
++			'lot_code' => $qb->createNamedParameter($receipt['lotCode'] ?? null),
++			'movement_created_at' => $qb->createNamedParameter((int)$receipt['createdAt'], IQueryBuilder::PARAM_INT),
++			'currency_code' => $qb->createNamedParameter((string)$context['document']['currencyCode']),
++			'state' => $qb->createNamedParameter('active'),
++			'revision' => $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT),
++			'active_movement_id' => $qb->createNamedParameter($movementId, IQueryBuilder::PARAM_INT),
++			'active_allocation_id' => $qb->createNamedParameter($allocationId, IQueryBuilder::PARAM_INT),
++			'created_by' => $qb->createNamedParameter($actorUid),
++			'created_at' => $qb->createNamedParameter($now),
++			'updated_by' => $qb->createNamedParameter($actorUid),
++			'updated_at' => $qb->createNamedParameter($now),
++		]);
++		$qb->executeStatement();
++		return (int)$this->db->lastInsertId('bc_procurement_receipt_links');
++	}
++
++	private function reactivatePair(int $linkId, int $movementId, int $allocationId, int $revision, string $actorUid, string $now): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('bc_procurement_receipt_links')
++			->set('state', $qb->createNamedParameter('active'))
++			->set('revision', $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT))
++			->set('active_movement_id', $qb->createNamedParameter($movementId, IQueryBuilder::PARAM_INT))
++			->set('active_allocation_id', $qb->createNamedParameter($allocationId, IQueryBuilder::PARAM_INT))
++			->set('updated_by', $qb->createNamedParameter($actorUid))
++			->set('updated_at', $qb->createNamedParameter($now))
++			->set('detached_by', $qb->createNamedParameter(null))
++			->set('detached_at', $qb->createNamedParameter(null))
++			->set('detach_reason', $qb->createNamedParameter(null))
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)));
++		if ($qb->executeStatement() !== 1) {
++			throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The prior relationship changed. Review it again.');
++		}
++	}
++
++	private function detachRow(int $linkId, int $revision, string $actorUid, string $reason, string $now): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->update('bc_procurement_receipt_links')
++			->set('state', $qb->createNamedParameter('detached'))
++			->set('active_movement_id', $qb->createNamedParameter(null))
++			->set('active_allocation_id', $qb->createNamedParameter(null))
++			->set('revision', $qb->createNamedParameter($revision, IQueryBuilder::PARAM_INT))
++			->set('updated_by', $qb->createNamedParameter($actorUid))
++			->set('updated_at', $qb->createNamedParameter($now))
++			->set('detached_by', $qb->createNamedParameter($actorUid))
++			->set('detached_at', $qb->createNamedParameter($now))
++			->set('detach_reason', $qb->createNamedParameter($reason))
++			->where($qb->expr()->eq('id', $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT)))
++			->andWhere($qb->expr()->eq('state', $qb->createNamedParameter('active')));
++		if ($qb->executeStatement() !== 1) {
++			throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'The relationship was changed concurrently.');
++		}
++	}
++
++	private function recordEvent(int $linkId, int $workspaceId, int $documentId, int $allocationId, int $movementId, string $eventType, string $actorUid, string $requestKey, string $intentHash, string $previewHash, ?string $reason, string $now): void
++	{
++		$qb = $this->db->getQueryBuilder();
++		$qb->insert('bc_procurement_receipt_link_events')->values([
++			'link_id' => $qb->createNamedParameter($linkId, IQueryBuilder::PARAM_INT),
++			'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++			'document_id' => $qb->createNamedParameter($documentId, IQueryBuilder::PARAM_INT),
++			'allocation_id' => $qb->createNamedParameter($allocationId, IQueryBuilder::PARAM_INT),
++			'movement_id' => $qb->createNamedParameter($movementId, IQueryBuilder::PARAM_INT),
++			'event_type' => $qb->createNamedParameter($eventType),
++			'actor_uid' => $qb->createNamedParameter($actorUid),
++			'request_key' => $qb->createNamedParameter($requestKey),
++			'intent_hash' => $qb->createNamedParameter($intentHash),
++			'preview_hash' => $qb->createNamedParameter($previewHash),
++			'reason' => $qb->createNamedParameter($reason),
++			'created_at' => $qb->createNamedParameter($now),
++		]);
++		$qb->executeStatement();
++	}
++
++	private function one(string $sql, array $params): ?array
++	{
++		$result = $this->db->executeQuery($sql, $params);
++		try {
++			$row = $result->fetch();
++			return $row === false ? null : $row;
++		} finally {
++			$result->closeCursor();
++		}
++	}
++
++	private function detachSnapshot(array $row): array
++	{
++		return [
++			'linkId' => (int)$row['id'],
++			'workspaceId' => (int)$row['workspace_id'],
++			'documentId' => (int)$row['document_id'],
++			'lineId' => (int)$row['line_id'],
++			'allocationId' => (int)$row['allocation_id'],
++			'expenseWorkspaceId' => (int)$row['expense_workspace_id'],
++			'movementId' => (int)$row['movement_id'],
++			'orderSheetId' => (int)$row['order_sheet_id'],
++			'revision' => (int)$row['revision'],
++		];
++	}
++
++	private function publicRow(array $row): array
++	{
++		return [
++			'id' => (int)$row['id'], 'workspaceId' => (int)$row['workspace_id'],
++			'documentId' => (int)$row['document_id'], 'lineId' => (int)$row['line_id'],
++			'allocationId' => (int)$row['allocation_id'], 'expenseWorkspaceId' => (int)$row['expense_workspace_id'],
++			'transactionId' => (int)$row['transaction_id'], 'splitId' => (int)$row['split_id'],
++			'splitAllocationId' => (int)$row['split_allocation_id'], 'amountMinor' => (int)$row['amount_minor'],
++			'currencyCode' => (string)$row['currency_code'], 'orderSheetId' => (int)$row['order_sheet_id'],
++			'movementId' => (int)$row['movement_id'], 'itemId' => (int)$row['item_id'],
++			'locationId' => (int)$row['location_id'], 'qty' => (int)$row['qty'],
++			'lotCode' => $row['lot_code'] === null ? null : (string)$row['lot_code'],
++			'movementCreatedAt' => (int)$row['movement_created_at'], 'state' => (string)$row['state'],
++			'revision' => (int)$row['revision'], 'detachReason' => $row['detach_reason'] === null ? null : (string)$row['detach_reason'],
++		];
++	}
++
++	private static function isUniqueViolation(\Throwable $error): bool
++	{
++		return $error instanceof \Doctrine\DBAL\Exception\UniqueConstraintViolationException
++			|| $error->getPrevious() instanceof \Doctrine\DBAL\Exception\UniqueConstraintViolationException;
++	}
++
++	private static function hash(array $value): string
++	{
++		return hash('sha256', json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
++	}
++
++	private static function requestKey(string $value): string
++	{
++		$value = trim($value);
++		if (!preg_match('/^[A-Za-z0-9._:-]{8,100}$/', $value)) {
++			throw new ValidationException('Invalid request key.');
++		}
++		return $value;
++	}
++
++	private static function now(): string
++	{
++		return gmdate('Y-m-d H:i:s');
++	}
++}
+--- a/lib/Service/UpgradeBackupCatalog.php
++++ b/lib/Service/UpgradeBackupCatalog.php
+@@ -43,6 +43,8 @@
+ 		'bc_budgets',
+ 		'bc_categories',
+ 		'bc_category_rules',
++		'bc_procurement_receipt_link_events',
++		'bc_procurement_receipt_links',
+ 		'bc_idempotency',
+ 		'bc_mobile_push',
+ 		'bc_monthly_snapshots',
+@@ -65,6 +67,8 @@
+ 		'bc_budgets',
+ 		'bc_categories',
+ 		'bc_category_rules',
++		'bc_procurement_receipt_link_events',
++		'bc_procurement_receipt_links',
+ 		'bc_idempotency',
+ 		'bc_mobile_push',
+ 		'bc_monthly_snapshots',
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -25,7 +25,10 @@
+  */
+ class WorkspaceDeletionService
+ {
+-	/** Child tables deleted by workspace_id (attachments handled separately). */
++	/**
++	 * Child tables deleted by workspace_id (attachments handled separately).
++	 * Procurement links are retained as detached history after both endpoints are locked.
++	 */
+ 	public const CHILD_TABLES = [
+ 		'bc_annual_plan_actuals',
+ 		'bc_annual_plan_months',
+@@ -71,6 +74,7 @@
+ 		private SummaryViewPreferencesService $summaryViewPrefs,
+ 		private AlertPreferencesService $alertPreferences,
+ 		private ProjectWorkspaceLinkService $projectLinks,
++		private ProcurementReceiptLinkService $procurementLinks,
+ 	) {
+ 	}
+ 
+@@ -89,7 +93,8 @@
+ 	 *   billableInvoicedCount:int,
+ 	 *   billablePaidCount:int,
+ 	 *   hasInvoiceCheckLinks:bool,
+-	 *   projectLinkCount:int
++	 *   projectLinkCount:int,
++	 *   procurementLinkCount:int
+ 	 * }
+ 	 */
+ 	public function previewImpact(int $workspaceId, string $userId): array
+@@ -123,7 +128,8 @@
+ 		$attachmentFiles = [];
+ 		$linkedProjectIds = $this->projectLinks->activeProjectIdsForWorkspace($workspaceId);
+ 		$linkedExpenseWorkspaces = $this->linkedExpenseWorkspacesForOpeningDebt($workspaceId);
+-		$workspaceLocks = array_values(array_unique(array_merge([$workspaceId], $linkedExpenseWorkspaces)));
++		$procurementWorkspaceIds = $this->procurementLinks->workspaceIdsAffectedByDeletion($workspaceId);
++		$workspaceLocks = array_values(array_unique(array_merge([$workspaceId], $linkedExpenseWorkspaces, $procurementWorkspaceIds)));
+ 		sort($workspaceLocks, SORT_NUMERIC);
+ 		$this->db->beginTransaction();
+ 		try {
+@@ -143,11 +149,16 @@
+ 			if (array_diff($currentLinked, $workspaceLocks) !== []) {
+ 				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'An expense split was added during workspace deletion. Retry the deletion.');
+ 			}
++			$currentProcurementWorkspaceIds = $this->procurementLinks->workspaceIdsAffectedByDeletion($workspaceId);
++			if (array_diff($currentProcurementWorkspaceIds, $workspaceLocks) !== []) {
++				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'A procurement receipt relationship changed during workspace deletion. Retry the deletion.');
++			}
+ 			$currentProjectIds = $this->projectLinks->activeProjectIdsForWorkspace($workspaceId);
+ 			if (array_diff($currentProjectIds, $linkedProjectIds) !== []) {
+ 				throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'A ProjectCheck relationship changed during workspace deletion. Retry the deletion.');
+ 			}
+ 			$this->projectLinks->detachForWorkspaceDeletion($workspaceId, $userId);
++			$this->procurementLinks->detachForWorkspaceDeletion($workspaceId, $userId);
+ 			$this->detachContractBudgetDocumentLinksForWorkspace($workspaceId, $userId);
+ 			$this->clearExternalOpeningDebtReferences($workspaceId);
+ 			$attachmentFiles = $this->attachments->collectAndDeleteRowsForWorkspace($workspaceId);
+@@ -170,6 +181,7 @@
+ 					'attachmentCount' => $impact['attachmentCount'],
+ 					'billableInvoicedCount' => $impact['billableInvoicedCount'],
+ 					'billablePaidCount' => $impact['billablePaidCount'],
++					'procurementLinkCount' => $impact['procurementLinkCount'],
+ 				],
+ 				$workspaceId,
+ 			);
+@@ -236,7 +248,8 @@
+ 	 *   billableInvoicedCount:int,
+ 	 *   billablePaidCount:int,
+ 	 *   hasInvoiceCheckLinks:bool,
+-	 *   projectLinkCount:int
++	 *   projectLinkCount:int,
++	 *   procurementLinkCount:int
+ 	 * }
+ 	 */
+ 	private function buildImpact(array $workspace): array
+@@ -260,6 +273,7 @@
+ 			'billablePaidCount' => $paid,
+ 			'hasInvoiceCheckLinks' => ($invoiced + $paid) > 0,
+ 			'projectLinkCount' => $this->projectLinks->countActiveForWorkspace($workspaceId),
++			'procurementLinkCount' => $this->procurementLinks->countActiveAffectedByWorkspace($workspaceId),
+ 		];
+ 	}
+ 
+--- a/js/settings.js
++++ b/js/settings.js
+@@ -704,12 +704,18 @@
+ 					const tx = Number(impact?.transactionCount || 0);
+ 					const att = Number(impact?.attachmentCount || 0);
+ 					const closed = Number(impact?.closedMonthCount || 0);
++					const procurementLinks = Number(impact?.procurementLinkCount || 0);
+ 					stats.appendChild(C.createElement('li', {
+ 						text: n('budgetcheck', '%n booking (including planned and deleted drafts)', '{count} bookings (including planned and deleted drafts)', tx, { count: tx }),
+ 					}));
+ 					stats.appendChild(C.createElement('li', {
+ 						text: n('budgetcheck', '%n attachment', '{count} attachments', att, { count: att }),
+ 					}));
++					if (procurementLinks > 0) {
++						stats.appendChild(C.createElement('li', {
++							text: n('budgetcheck', '%n linked order receipt', '{count} linked order receipts', procurementLinks, { count: procurementLinks }),
++						}));
++					}
+ 					if (closed > 0) {
+ 						stats.appendChild(C.createElement('li', {
+ 							text: n('budgetcheck', '%n closed month', '{count} closed months', closed, { count: closed }),

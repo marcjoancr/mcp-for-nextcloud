@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace OCA\Mcp\Mcp\Guide;
 
 use OCA\Mcp\Mcp\Tools\ToolModule;
+use OCA\Mcp\Mcp\Diagnostics\StatusTool;
+use OCA\Mcp\Mcp\Protocol\ProtocolMetadata;
 use OCA\Mcp\Mcp\Confirmation\WriteGate;
 use OCA\Mcp\Mcp\Tools\Discovery\ToolPresentation;
 use OCA\Mcp\Mcp\Tools\Results\ToolFailure;
@@ -85,6 +87,9 @@ final class ToolGuide {
      * @throws ToolFailure when the caller names a module or a tool it cannot see
      */
     public function result(array $definitions, array $arguments): array {
+        if (($arguments['tool'] ?? null) === ProtocolMetadata::TOOL) {
+            return $this->oneTool([StatusTool::definition()], ProtocolMetadata::TOOL);
+        }
         return isset($arguments['tool'])
             ? $this->oneTool($definitions, (string)$arguments['tool'])
             : (isset($arguments['module'])

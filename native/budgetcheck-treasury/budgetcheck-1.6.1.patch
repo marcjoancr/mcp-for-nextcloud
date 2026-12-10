@@ -1,0 +1,1629 @@
+--- a/appinfo/info.xml
++++ b/appinfo/info.xml
+@@ -223,7 +223,7 @@
+ - MySQL eller PostgreSQL
+ 	]]></description>
+ 
+-	<version>1.6.1.2</version>
++	<version>1.6.1.3</version>
+ 	<licence>AGPL-3.0-or-later</licence>
+ 	<author mail="info@software-by-design.de" homepage="https://nextcloud.software-by-design.de">Software by Design GbR</author>
+ 	<namespace>BudgetCheck</namespace>
+--- a/appinfo/routes.php
++++ b/appinfo/routes.php
+@@ -10,6 +10,7 @@
+ 		['name' => 'page#dashboard',    'url' => '/dashboard',    'verb' => 'GET'],
+ 		['name' => 'page#transactions', 'url' => '/transactions', 'verb' => 'GET'],
+ 		['name' => 'page#debts', 'url' => '/debts', 'verb' => 'GET'],
++		['name' => 'page#treasury', 'url' => '/treasury', 'verb' => 'GET'],
+ 		['name' => 'page#import',       'url' => '/import',       'verb' => 'GET'],
+ 		['name' => 'page#budgets',      'url' => '/budgets',      'verb' => 'GET'],
+ 		['name' => 'page#monthly',      'url' => '/monthly',      'verb' => 'GET'],
+@@ -76,6 +77,16 @@
+ 		['name' => 'expense_split#previewOpeningBalance', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/opening-balance/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
+ 		['name' => 'expense_split#markOpeningBalance', 'url' => '/api/internal-debts/{workspaceId}/{debtId}/opening-balance', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+', 'debtId' => '\\d+']],
+ 
++		// Native treasury cash accounts and reviewed cash events (separate from transactions).
++		['name' => 'treasury_api#listAccounts', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'treasury_api#createAccount', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'treasury_api#previewAccount', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'treasury_api#readAccount', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts/{accountId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'accountId' => '\\d+']],
++		['name' => 'treasury_api#listAccountEvents', 'url' => '/api/workspaces/{workspaceId}/treasury/accounts/{accountId}/events', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'accountId' => '\\d+']],
++		['name' => 'treasury_api#previewEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/preview', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'treasury_api#confirmEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/confirm', 'verb' => 'POST', 'requirements' => ['workspaceId' => '\\d+']],
++		['name' => 'treasury_api#readEvent', 'url' => '/api/workspaces/{workspaceId}/treasury/events/{eventId}', 'verb' => 'GET', 'requirements' => ['workspaceId' => '\\d+', 'eventId' => '\\d+']],
++
+ 		// Transactions
+ 		['name' => 'api#listTransactions',   'url' => '/api/transactions',                 'verb' => 'GET'],
+ 		['name' => 'api#createTransaction',  'url' => '/api/transactions',                 'verb' => 'POST'],
+--- a/lib/AppInfo/Application.php
++++ b/lib/AppInfo/Application.php
+@@ -30,6 +30,7 @@
+ use OCA\BudgetCheck\Service\HouseholdYearlyExportService;
+ use OCA\BudgetCheck\Service\ImportPreferencesService;
+ use OCA\BudgetCheck\Service\InternalDebtService;
++use OCA\BudgetCheck\Service\TreasuryService;
+ use OCA\BudgetCheck\Service\ExpenseSplitService;
+ use OCA\BudgetCheck\Service\SummaryViewPreferencesService;
+ use OCA\BudgetCheck\Service\LocaleFormatService;
+@@ -204,6 +205,17 @@
+ 			);
+ 		});
+ 
++		$context->registerService(TreasuryService::class, function ($c): TreasuryService {
++			return new TreasuryService(
++				$c->query(\OCP\IDBConnection::class),
++				$c->query(AccessControlService::class),
++				$c->query(WorkspaceService::class),
++				$c->query(MoneyService::class),
++				$c->query(AuditLogService::class),
++				$c->query(\OCP\AppFramework\Utility\ITimeFactory::class),
++			);
++		});
++
+ 		$context->registerService(WorkspaceService::class, function ($c): WorkspaceService {
+ 			return new WorkspaceService(
+ 				$c->query(\OCP\IDBConnection::class),
+--- a/lib/Controller/PageController.php
++++ b/lib/Controller/PageController.php
+@@ -6,6 +6,7 @@
+ 
+ use OCA\BudgetCheck\AppInfo\Application;
+ use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\CurrencyCatalog;
+ use OCA\BudgetCheck\Service\AppSettingsSectionCatalog;
+ use OCA\BudgetCheck\Service\LocaleFormatService;
+ use OCA\BudgetCheck\Service\InternalDebtService;
+@@ -52,6 +53,7 @@
+ 		private \OCA\BudgetCheck\ConfigTransfer\TransferReceiptStore $transferReceipts,
+ 		private \OCA\BudgetCheck\Agent\AgentSettingsPayload $agentSettings,
+ 		private InternalDebtService $internalDebts,
++		private CurrencyCatalog $currencies,
+ 	) {
+ 		parent::__construct($appName, $request);
+ 	}
+@@ -81,6 +83,23 @@
+ 
+ 	#[NoAdminRequired]
+ 	#[NoCSRFRequired]
++	public function treasury(): TemplateResponse
++	{
++		$ctx = $this->resolveWorkspace();
++		$workspace = $ctx['workspace'];
++		if ($workspace !== null) {
++			$workspaceId = (int)$workspace['id'];
++			$ctx['treasuryApi'] = $this->urlGenerator->linkToRoute('budgetcheck.treasury_api.listAccounts', ['workspaceId' => $workspaceId]);
++			if ($workspace['role'] === AccessControlService::ROLE_MANAGER && $workspace['isActive'] && !$workspace['isClosed']) {
++				$ctx['treasuryCurrencies'] = $this->currencies->options();
++				$ctx['debtMembers'] = $this->internalDebts->selectableMembers($workspaceId, $this->access->currentUserId());
++			}
++		}
++		return $this->page('treasury', $this->l10n->t('Treasury'), $this->l10n->t('Review cash accounts and confirmed cash events.'), $ctx, 'treasury');
++	}
++
++	#[NoAdminRequired]
++	#[NoCSRFRequired]
+ 	public function debts(): TemplateResponse
+ 	{
+ 		$ctx = $this->resolveWorkspace();
+@@ -521,6 +540,8 @@
+ 			'favoriteWorkspaceIds' => $ctx['favoriteWorkspaceIds'] ?? [],
+ 			'canManageWorkspace' => $canManage,
+ 			'debtMembers' => $ctx['debtMembers'] ?? [],
++			'treasuryApi' => $ctx['treasuryApi'] ?? '',
++			'treasuryCurrencies' => $ctx['treasuryCurrencies'] ?? [],
+ 			'canShowDebtBalance' => $ctx['canShowDebtBalance'] ?? false,
+ 			'debtId' => $ctx['debtId'] ?? 0,
+ 			'canManagePrivacy' => $canManagePrivacy,
+@@ -698,6 +719,7 @@
+ 		$items = [
+ 			['id' => 'dashboard',    'label' => $this->l10n->t('Dashboard'),      'icon' => 'layout-grid',    'route' => 'budgetcheck.page.dashboard',    'show' => true,                                 'hint' => $this->l10n->t('Quick overview')],
+ 			['id' => 'debts',        'label' => $this->l10n->t('Internal debts'),  'icon' => 'users',         'route' => 'budgetcheck.page.debts',        'show' => $workspace !== null, 'hint' => $this->l10n->t('Member balances and settlements')],
++			['id' => 'treasury', 'label' => $this->l10n->t('Treasury'), 'icon' => 'wallet', 'route' => 'budgetcheck.page.treasury', 'show' => $workspace !== null, 'hint' => $this->l10n->t('Cash accounts and events')],
+ 			['id' => 'transactions', 'label' => $this->l10n->t('Transactions'),   'icon' => 'list',           'route' => 'budgetcheck.page.transactions', 'show' => $workspace !== null,                  'hint' => $this->l10n->t('Income and expenses')],
+ 			['id' => 'import',       'label' => $this->l10n->t('Import'),         'icon' => 'upload',         'route' => 'budgetcheck.page.import',       'show' => $workspace !== null && $canContribute, 'hint' => $this->l10n->t('Guided CSV import with validation')],
+ 			['id' => 'budgets',      'label' => $this->l10n->t('Budgets'),        'icon' => 'wallet',         'route' => 'budgetcheck.page.budgets',      'show' => $workspace !== null,                  'hint' => $this->l10n->t('Category budgets and savings targets')],
+--- /dev/null
++++ b/lib/Controller/TreasuryApiController.php
+@@ -0,0 +1,174 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Controller;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCA\BudgetCheck\Exception\NotAuthenticatedException;
++use OCA\BudgetCheck\Service\AccessControlService;
++use OCA\BudgetCheck\Service\TreasuryService;
++use OCP\AppFramework\Controller;
++use OCP\AppFramework\Http\Attribute\NoAdminRequired;
++use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
++use OCP\AppFramework\Http\JSONResponse;
++use OCP\IL10N;
++use OCP\IRequest;
++
++/** Workspace-scoped API for cash accounts and reviewed, non-commercial treasury events. */
++class TreasuryApiController extends Controller
++{
++    public function __construct(
++        string $appName,
++        IRequest $request,
++        private TreasuryService $treasury,
++        private AccessControlService $access,
++        private IL10N $l10n,
++    ) { parent::__construct($appName, $request); }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function listAccounts(int $workspaceId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->listAccountsForWorkspace(
++            $workspaceId, $uid, $this->integer('afterId', 0), $this->integer('limit', 50),
++        ));
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function readAccount(int $workspaceId, int $accountId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->readAccountForWorkspace($workspaceId, $accountId, $uid));
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function listAccountEvents(int $workspaceId, int $accountId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->listAccountEventsForWorkspace(
++            $workspaceId, $accountId, $uid, $this->integer('afterId', 0), $this->integer('limit', 50),
++        ));
++    }
++
++    #[NoAdminRequired]
++    public function previewAccount(int $workspaceId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->previewAccountForWorkspace($workspaceId, $uid, $this->accountInput()));
++    }
++
++    #[NoAdminRequired]
++    public function createAccount(int $workspaceId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->createAccountForWorkspace($workspaceId, $uid, $this->accountInput(), $this->text('previewHash')), 201);
++    }
++
++    private function accountInput(): array
++    {
++        return [
++            'accountIdentity' => $this->optionalText('accountIdentity'),
++            'name' => $this->text('name'),
++            'scope' => $this->text('scope'),
++            'openingBalanceMinor' => $this->signedInteger('openingBalanceMinor'),
++            'openingEffectiveDate' => $this->text('openingEffectiveDate'),
++            'currencyCode' => $this->text('currencyCode'),
++            'ownerUid' => $this->optionalText('ownerUid'),
++        ];
++    }
++
++    #[NoAdminRequired]
++    #[NoCSRFRequired]
++    public function readEvent(int $workspaceId, int $eventId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->readEventForWorkspace($workspaceId, $eventId, $uid));
++    }
++
++    #[NoAdminRequired]
++    public function previewEvent(int $workspaceId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->previewCashEvent($workspaceId, $uid, $this->eventInput()));
++    }
++
++    #[NoAdminRequired]
++    public function confirmEvent(int $workspaceId): JSONResponse
++    {
++        return $this->respond(fn (string $uid): array => $this->treasury->confirmCashEvent(
++            $workspaceId, $uid, $this->eventInput(), $this->text('previewHash'),
++        ), 201);
++    }
++
++    private function respond(callable $action, int $status = 200): JSONResponse
++    {
++        try { return new JSONResponse($action($this->access->currentUserId()), $status); }
++        catch (NotAuthenticatedException) { return $this->error('not_authenticated', $this->l10n->t('Log in to continue.'), 401); }
++        catch (AccessDeniedException) { return $this->error('access_denied', $this->l10n->t('This treasury operation is not available to you.'), 403); }
++        catch (ConflictException $error) { return $this->error($error->getErrorCode(), $this->l10n->t($error->getMessage()), 409); }
++        catch (\InvalidArgumentException $error) { return $this->error('invalid_input', $this->l10n->t($error->getMessage()), 400); }
++    }
++
++    private function eventInput(): array
++    {
++        return [
++            'eventIdentity' => $this->text('eventIdentity'),
++            'eventKind' => $this->text('eventKind'),
++            'eventDate' => $this->text('eventDate'),
++            'amountMinor' => $this->signedInteger('amountMinor'),
++            'fromAccountId' => $this->optionalInteger('fromAccountId'),
++            'toAccountId' => $this->optionalInteger('toAccountId'),
++            'partnerUid' => $this->optionalText('partnerUid'),
++            'concept' => $this->optionalText('concept'),
++            'linkedDebtId' => $this->optionalInteger('linkedDebtId'),
++            'linkedSettlementId' => $this->optionalInteger('linkedSettlementId'),
++        ];
++    }
++
++    private function integer(string $key, int $default): int
++    {
++        $value = $this->request->getParam($key, $default);
++        $parsed = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++        if ($parsed === false || $parsed < 0) { throw new \InvalidArgumentException('Invalid treasury account page.'); }
++        return $parsed;
++    }
++
++    private function signedInteger(string $key): int
++    {
++        $value = $this->request->getParam($key);
++        $parsed = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++        if ($parsed === false) { throw new \InvalidArgumentException($key . ' must be an integer.'); }
++        return $parsed;
++    }
++
++    private function optionalInteger(string $key): ?int
++    {
++        $value = $this->request->getParam($key);
++        if ($value === null || $value === '') { return null; }
++        $parsed = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
++        if ($parsed === false || $parsed < 1) { throw new \InvalidArgumentException($key . ' must be a positive integer.'); }
++        return $parsed;
++    }
++
++    private function text(string $key): string
++    {
++        $value = $this->request->getParam($key);
++        if (!is_string($value) || trim($value) === '') { throw new \InvalidArgumentException('Enter the required treasury details.'); }
++        return trim($value);
++    }
++
++    private function optionalText(string $key): ?string
++    {
++        $value = $this->request->getParam($key);
++        if ($value === null || $value === '') { return null; }
++        if (!is_string($value)) { throw new \InvalidArgumentException('Enter valid treasury text.'); }
++        return trim($value);
++    }
++
++    private function error(string $code, string $message, int $status): JSONResponse
++    {
++        return new JSONResponse(['error' => $code, 'message' => $message], $status);
++    }
++}
+--- a/lib/Migration/BudgetCheckTableCatalog.php
++++ b/lib/Migration/BudgetCheckTableCatalog.php
+@@ -34,6 +34,8 @@
+ 		'bc_recurring_rules',
+ 		'bc_savings_targets',
+ 		'bc_transactions',
++		'bc_treasury_accounts',
++		'bc_treasury_events',
+ 		'bc_tx_attachments',
+ 		'bc_tx_split_allocs',
+ 		'bc_tx_split_sets',
+--- /dev/null
++++ b/lib/Migration/Version1032Date20261209120000.php
+@@ -0,0 +1,72 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Migration;
++
++use Closure;
++use OCP\DB\ISchemaWrapper;
++use OCP\Migration\IOutput;
++use OCP\Migration\SimpleMigrationStep;
++
++/** Separate cash accounts and reviewed treasury events from commercial transactions. */
++class Version1032Date20261209120000 extends SimpleMigrationStep
++{
++    public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper
++    {
++        $schema = $schemaClosure();
++        if (!$schema->hasTable('bc_treasury_accounts')) {
++            $table = $schema->createTable('bc_treasury_accounts');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('account_identity', 'string', ['length' => 100, 'notnull' => false]);
++            $table->addColumn('intent_hash', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('name', 'string', ['length' => 120, 'notnull' => true]);
++            $table->addColumn('scope', 'string', ['length' => 12, 'notnull' => true]);
++            $table->addColumn('owner_uid', 'string', ['length' => 64, 'notnull' => false]);
++            $table->addColumn('opening_balance_minor', 'bigint', ['notnull' => true]);
++            $table->addColumn('opening_effective_date', 'date', ['notnull' => true]);
++            $table->addColumn('currency_code', 'string', ['length' => 3, 'notnull' => true]);
++            $table->addColumn('currency_decimals', 'smallint', ['notnull' => true]);
++            $table->addColumn('created_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', 'datetime', ['notnull' => true]);
++            $table->addColumn('updated_at', 'datetime', ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_treas_acct_pk');
++            $table->addUniqueIndex(['workspace_id', 'account_identity'], 'bc_treas_acct_ident_uidx');
++            $table->addIndex(['workspace_id', 'scope', 'id'], 'bc_treas_acct_ws_idx');
++            $table->addIndex(['workspace_id', 'owner_uid'], 'bc_treas_acct_owner_idx');
++        }
++        if (!$schema->hasTable('bc_treasury_events')) {
++            $table = $schema->createTable('bc_treasury_events');
++            $table->addColumn('id', 'bigint', ['autoincrement' => true, 'notnull' => true]);
++            $table->addColumn('workspace_id', 'bigint', ['notnull' => true]);
++            $table->addColumn('event_identity', 'string', ['length' => 100, 'notnull' => true]);
++            $table->addColumn('event_kind', 'string', ['length' => 32, 'notnull' => true]);
++            $table->addColumn('event_date', 'date', ['notnull' => true]);
++            $table->addColumn('amount_minor', 'bigint', ['notnull' => true]);
++            $table->addColumn('currency_code', 'string', ['length' => 3, 'notnull' => true]);
++            $table->addColumn('currency_decimals', 'smallint', ['notnull' => true]);
++            $table->addColumn('from_account_id', 'bigint', ['notnull' => false]);
++            $table->addColumn('to_account_id', 'bigint', ['notnull' => false]);
++            $table->addColumn('partner_uid', 'string', ['length' => 64, 'notnull' => false]);
++            $table->addColumn('concept', 'string', ['length' => 500, 'notnull' => false]);
++            $table->addColumn('linked_debt_id', 'bigint', ['notnull' => false]);
++            $table->addColumn('linked_settlement_id', 'bigint', ['notnull' => false]);
++            $table->addColumn('intent_hash', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('preview_hash', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_by', 'string', ['length' => 64, 'notnull' => true]);
++            $table->addColumn('created_at', 'datetime', ['notnull' => true]);
++            $table->setPrimaryKey(['id'], 'bc_treas_event_pk');
++            $table->addUniqueIndex(['workspace_id', 'event_identity'], 'bc_treas_event_identity_uidx');
++            $table->addUniqueIndex(['linked_settlement_id'], 'bc_treas_event_settle_uidx');
++            $table->addIndex(['workspace_id', 'id'], 'bc_treas_event_ws_id_idx');
++            $table->addIndex(['workspace_id', 'from_account_id', 'event_date'], 'bc_treas_event_from_idx');
++            $table->addIndex(['workspace_id', 'to_account_id', 'event_date'], 'bc_treas_event_to_idx');
++        }
++        return $schema;
++    }
++}
+--- a/lib/Service/WorkspaceDeletionService.php
++++ b/lib/Service/WorkspaceDeletionService.php
+@@ -27,6 +27,8 @@
+ {
+ 	/** Child tables deleted by workspace_id (attachments handled separately). */
+ 	public const CHILD_TABLES = [
++		'bc_treasury_events',
++		'bc_treasury_accounts',
+ 		'bc_tx_split_allocs',
+ 		'bc_tx_split_sets',
+ 		'bc_transactions',
+--- /dev/null
++++ b/lib/Service/TreasuryService.php
+@@ -0,0 +1,717 @@
++<?php
++/*
++ * SPDX-FileCopyrightText: 2026 Sintax (Jhonatan Jaworski) <contato@sintax.tech>
++ * SPDX-FileCopyrightText: 2026 MCP for Nextcloud contributors
++ * SPDX-License-Identifier: AGPL-3.0-or-later
++ */
++declare(strict_types=1);
++
++namespace OCA\BudgetCheck\Service;
++
++use OCA\BudgetCheck\Exception\AccessDeniedException;
++use OCA\BudgetCheck\Exception\ConflictException;
++use OCP\AppFramework\Utility\ITimeFactory;
++use OCP\DB\QueryBuilder\IQueryBuilder;
++use OCP\IDBConnection;
++
++/** Workspace cash records kept outside the commercial income/expense ledger. */
++class TreasuryService
++{
++    private const ACCOUNTS = 'bc_treasury_accounts';
++    private const EVENTS = 'bc_treasury_events';
++    private const KINDS = ['payment', 'receipt', 'partner_contribution', 'partner_withdrawal', 'partner_reimbursement', 'internal_transfer', 'personal_advance'];
++
++    public function __construct(
++        private readonly IDBConnection $db,
++        private readonly AccessControlService $access,
++        private readonly WorkspaceService $workspaces,
++        private readonly MoneyService $money,
++        private readonly AuditLogService $audit,
++        private readonly ITimeFactory $timeFactory,
++    ) {}
++
++    public function supportsTreasury(): bool
++    {
++        return $this->db->tableExists(self::ACCOUNTS) && $this->db->tableExists(self::EVENTS);
++    }
++
++    /** @param array{name:string,scope:string,openingBalanceMinor:int,openingEffectiveDate:string,currencyCode:string,accountIdentity?:?string,ownerUid?:?string} $input */
++    public function previewAccountForWorkspace(int $workspaceId, string $uid, array $input): array
++    {
++        $workspace = $this->assertManager($workspaceId, $uid);
++        if (!$this->supportsTreasury()) { throw new \RuntimeException('Treasury schema is pending.'); }
++        $normalized = $this->normaliseAccountInput($workspace, $uid, $input);
++        $existing = $normalized['accountIdentity'] === null ? null : $this->findAccountByIdentity($workspaceId, $normalized['accountIdentity']);
++        if ($existing !== null) {
++            $this->assertSameAccountIntent($existing, $normalized);
++            return ['workspaceId' => $workspaceId, 'alreadyApplied' => true, 'account' => $this->accountView($existing)] + $this->accountCreationPlan($workspaceId, $uid, $normalized);
++        }
++        return $this->accountCreationPlan($workspaceId, $uid, $normalized);
++    }
++
++    /** @param array{name:string,scope:string,openingBalanceMinor:int,openingEffectiveDate:string,currencyCode:string,accountIdentity?:?string,ownerUid?:?string} $input */
++    public function createAccountForWorkspace(int $workspaceId, string $userId, array $input, string $expectedPreviewHash): array
++    {
++        $workspace = $this->assertManager($workspaceId, $userId);
++        if (!$this->supportsTreasury()) { throw new \RuntimeException('Treasury schema is pending.'); }
++        $normalized = $this->normaliseAccountInput($workspace, $userId, $input);
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $workspace = $this->assertManager($workspaceId, $userId);
++            $normalized = $this->normaliseAccountInput($workspace, $userId, $input);
++            $plan = $this->accountCreationPlan($workspaceId, $userId, $normalized);
++            if (!hash_equals((string)$plan['previewHash'], $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Account details changed after review. Preview the account again.');
++            }
++            if ($normalized['accountIdentity'] !== null) {
++                $existing = $this->findAccountByIdentity($workspaceId, $normalized['accountIdentity']);
++                if ($existing !== null) {
++                    $this->assertSameAccountIntent($existing, $normalized);
++                    $id = (int)$existing['id'];
++                    $this->db->commit();
++                    return $this->readAccountForWorkspace($workspaceId, $id, $userId) + ['replayed' => true];
++                }
++            }
++            $now = $this->now();
++            $qb = $this->db->getQueryBuilder();
++            $qb->insert(self::ACCOUNTS)->values([
++                'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++                'account_identity' => $qb->createNamedParameter($normalized['accountIdentity'], $normalized['accountIdentity'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++                'intent_hash' => $qb->createNamedParameter($this->accountIntentHash($normalized)),
++                'name' => $qb->createNamedParameter($normalized['name']),
++                'scope' => $qb->createNamedParameter($normalized['scope']),
++                'owner_uid' => $qb->createNamedParameter($normalized['ownerUid'], $normalized['ownerUid'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++                'opening_balance_minor' => $qb->createNamedParameter($normalized['openingBalanceMinor'], IQueryBuilder::PARAM_INT),
++                'opening_effective_date' => $qb->createNamedParameter($normalized['openingEffectiveDate']),
++                'currency_code' => $qb->createNamedParameter($normalized['currencyCode']),
++                'currency_decimals' => $qb->createNamedParameter($normalized['currencyDecimals'], IQueryBuilder::PARAM_INT),
++                'created_by' => $qb->createNamedParameter($userId),
++                'created_at' => $qb->createNamedParameter($now),
++                'updated_at' => $qb->createNamedParameter($now),
++            ])->executeStatement();
++            $id = (int)$this->db->lastInsertId(self::ACCOUNTS);
++            $this->audit->record($userId, 'treasury_account_created', 'treasury_account', (string)$id, [
++                'scope' => $normalized['scope'], 'openingBalanceMinor' => $normalized['openingBalanceMinor'],
++                'openingEffectiveDate' => $normalized['openingEffectiveDate'], 'currencyCode' => $normalized['currencyCode'],
++            ], $workspaceId);
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return $this->readAccountForWorkspace($workspaceId, $id, $userId);
++    }
++
++    private function normaliseAccountInput(array $workspace, string $userId, array $input): array
++    {
++        if (isset($input['accountIdentity']) && !is_string($input['accountIdentity'])) { throw new \InvalidArgumentException('accountIdentity must be text.'); }
++        $identity = isset($input['accountIdentity']) ? trim($input['accountIdentity']) : null;
++        if ($identity === '') { $identity = null; }
++        if ($identity !== null && (strlen($identity) > 100 || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]*$/', $identity))) { throw new \InvalidArgumentException('accountIdentity must be at most 100 safe characters.'); }
++        if (isset($input['name']) && !is_string($input['name'])) { throw new \InvalidArgumentException('Account name must be text.'); }
++        $name = trim((string)($input['name'] ?? ''));
++        if ($name === '' || mb_strlen($name) > 120) { throw new \InvalidArgumentException('Account name must be 1-120 characters.'); }
++        $scope = $input['scope'] ?? '';
++        if (!is_string($scope) || !in_array($scope, ['common', 'personal'], true)) { throw new \InvalidArgumentException('Account scope must be common or personal.'); }
++        $opening = $input['openingBalanceMinor'] ?? null;
++        if (!is_int($opening) || $opening < -MoneyService::MAX_AMOUNT_MINOR || $opening > MoneyService::MAX_AMOUNT_MINOR) {
++            throw new \InvalidArgumentException('Opening balance must be a signed minor-unit integer within the supported native range.');
++        }
++        if (!is_string($input['openingEffectiveDate'] ?? null)) { throw new \InvalidArgumentException('openingEffectiveDate must be a date string.'); }
++        $effectiveDate = self::date($input['openingEffectiveDate'], 'openingEffectiveDate');
++        $this->assertNotFutureDate($workspace, $effectiveDate, 'openingEffectiveDate');
++        if (!is_string($input['currencyCode'] ?? null)) { throw new \InvalidArgumentException('Choose a supported account currency.'); }
++        $currency = strtoupper(trim($input['currencyCode']));
++        if (!$this->money->isSupportedCurrency($currency)) { throw new \InvalidArgumentException('Choose a supported account currency.'); }
++        if ($scope === 'personal' && array_key_exists('ownerUid', $input) && $input['ownerUid'] !== null && (!is_string($input['ownerUid']) || $input['ownerUid'] !== $userId)) {
++            throw new AccessDeniedException();
++        }
++        if ($scope === 'common' && !empty($input['ownerUid'])) { throw new \InvalidArgumentException('Common accounts do not have a personal owner.'); }
++        return [
++            'accountIdentity' => $identity, 'name' => $name, 'scope' => $scope, 'ownerUid' => $scope === 'personal' ? $userId : null,
++            'openingBalanceMinor' => $opening, 'openingEffectiveDate' => $effectiveDate,
++            'currencyCode' => $currency, 'currencyDecimals' => $this->money->decimalsFor($currency),
++        ];
++    }
++
++    private function accountCreationPlan(int $workspaceId, string $userId, array $normalized): array
++    {
++        $after = ['workspaceId' => $workspaceId] + $normalized;
++        $hash = hash('sha256', json_encode(['actorUid' => $userId, 'after' => $after], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++        return ['workspaceId' => $workspaceId, 'after' => $after, 'previewHash' => $hash];
++    }
++
++    private function accountIntentHash(array $normalized): string
++    {
++        return hash('sha256', json_encode($normalized, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++    }
++
++    private function assertSameAccountIntent(array $existing, array $normalized): void
++    {
++        if (!hash_equals((string)$existing['intent_hash'], $this->accountIntentHash($normalized))) {
++            throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Account identity is already used for different account details.');
++        }
++    }
++
++    private function findAccountByIdentity(int $workspaceId, string $identity): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::ACCOUNTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('account_identity', $qb->createNamedParameter($identity)))
++            ->setMaxResults(1);
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    /** @return array{items:list<array<string,mixed>>,nextAfterId:?int} */
++    public function listAccountsForWorkspace(int $workspaceId, string $userId, int $afterId = 0, int $limit = 50): array
++    {
++        $workspace = $this->readWorkspace($workspaceId, $userId);
++        if ($afterId < 0 || $limit < 1 || $limit > 100) { throw new \InvalidArgumentException('Invalid treasury account page.'); }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::ACCOUNTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)));
++        if (($workspace['role'] ?? null) !== AccessControlService::ROLE_MANAGER) {
++            $qb->andWhere($qb->expr()->orX(
++                $qb->expr()->neq('scope', $qb->createNamedParameter('personal')),
++                $qb->expr()->eq('owner_uid', $qb->createNamedParameter($userId)),
++            ));
++        }
++        $qb->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++        $result = $qb->executeQuery();
++        try { $rows = $result->fetchAll(); } finally { $result->closeCursor(); }
++        $hasMore = count($rows) > $limit;
++        if ($hasMore) { array_pop($rows); }
++        $items = [];
++        foreach ($rows as $row) {
++            if (!$this->canReadAccount($row, $workspace, $userId)) { continue; }
++            $items[] = $this->accountView($row);
++        }
++        return ['items' => $items, 'nextAfterId' => $hasMore && $items !== [] ? (int)$items[count($items) - 1]['id'] : null];
++    }
++
++    public function readAccountForWorkspace(int $workspaceId, int $accountId, string $userId): array
++    {
++        $workspace = $this->readWorkspace($workspaceId, $userId);
++        $account = $this->loadAccount($workspaceId, $accountId);
++        if (!$this->canReadAccount($account, $workspace, $userId)) { throw new AccessDeniedException(); }
++        $view = $this->accountView($account);
++        $asOfDate = $this->workspaceTodayIso($workspace);
++        $view['calculatedBalanceMinor'] = $this->calculatedBalance($account, $asOfDate);
++        $view['balanceMethod'] = 'calculated_from_declared_opening_and_treasury_events';
++        $view['calculationAsOfDate'] = $asOfDate;
++        $view['calculationTimezone'] = (string)$workspace['timezone'];
++        $view['calculatedAt'] = $this->timeFactory->getDateTime('now', new \DateTimeZone('UTC'))->format(DATE_ATOM);
++        $view['reconciliation'] = ['status' => 'absent', 'reconciledBalanceMinor' => null, 'differenceMinor' => null];
++        $view['movementHistory'] = $this->accountEventPage($workspaceId, $accountId, $userId, $account, $workspace, 0, 50);
++        return ['account' => $view];
++    }
++
++    /** Return a read-only event plan with exact account effects and reviewed state. */
++    public function previewCashEvent(int $workspaceId, string $userId, array $input): array
++    {
++        $workspace = $this->assertManager($workspaceId, $userId);
++        if (!$this->supportsTreasury()) { throw new \RuntimeException('Treasury schema is pending.'); }
++        $intent = $this->normaliseEvent($workspaceId, $userId, $input, $workspace);
++        $existing = $this->findEventByIdentity($workspaceId, $intent['eventIdentity']);
++        if ($existing !== null) {
++            if (!hash_equals((string)$existing['intent_hash'], $intent['intentHash'])) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Event identity is already used for a different treasury event.');
++            }
++            return ['workspaceId' => $workspaceId, 'alreadyApplied' => true, 'event' => $this->eventView($this->withSettlementStatus([$existing])[0])];
++        }
++        return $this->buildEventPreview($workspace, $userId, $intent);
++    }
++
++    /** Confirm exactly one reviewed native treasury event, idempotent by eventIdentity. */
++    public function confirmCashEvent(int $workspaceId, string $userId, array $input, string $expectedPreviewHash): array
++    {
++        $workspace = $this->managerWorkspace($workspaceId, $userId);
++        if (!$this->supportsTreasury()) { throw new \RuntimeException('Treasury schema is pending.'); }
++        $intent = $this->normaliseEvent($workspaceId, $userId, $input, $workspace);
++        $this->db->beginTransaction();
++        try {
++            WorkspaceRowLock::acquire($this->db, $workspaceId);
++            $workspace = $this->managerWorkspace($workspaceId, $userId);
++            $intent = $this->normaliseEvent($workspaceId, $userId, $input, $workspace);
++            $existing = $this->findEventByIdentity($workspaceId, $intent['eventIdentity']);
++            if ($existing !== null) {
++                if (!hash_equals((string)$existing['intent_hash'], $intent['intentHash'])) {
++                    throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Event identity is already used for a different treasury event.');
++                }
++                $this->db->commit();
++                return ['workspaceId' => $workspaceId, 'replayed' => true, 'event' => $this->eventView($this->withSettlementStatus([$existing])[0])];
++            }
++            if (empty($workspace['isActive']) || !empty($workspace['isClosed'])) { throw new AccessDeniedException(); }
++            $preview = $this->buildEventPreview($workspace, $userId, $intent, true);
++            if (!hash_equals((string)$preview['previewHash'], $expectedPreviewHash)) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'Treasury state changed after review. Preview the event again.');
++            }
++            $now = $this->now();
++            $qb = $this->db->getQueryBuilder();
++            $qb->insert(self::EVENTS)->values([
++                'workspace_id' => $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT),
++                'event_identity' => $qb->createNamedParameter($intent['eventIdentity']),
++                'event_kind' => $qb->createNamedParameter($intent['eventKind']),
++                'event_date' => $qb->createNamedParameter($intent['eventDate']),
++                'amount_minor' => $qb->createNamedParameter($intent['amountMinor'], IQueryBuilder::PARAM_INT),
++                'currency_code' => $qb->createNamedParameter((string)$preview['currencyCode']),
++                'currency_decimals' => $qb->createNamedParameter((int)$preview['currencyDecimals'], IQueryBuilder::PARAM_INT),
++                'from_account_id' => $qb->createNamedParameter($intent['fromAccountId'], $intent['fromAccountId'] === null ? \PDO::PARAM_NULL : IQueryBuilder::PARAM_INT),
++                'to_account_id' => $qb->createNamedParameter($intent['toAccountId'], $intent['toAccountId'] === null ? \PDO::PARAM_NULL : IQueryBuilder::PARAM_INT),
++                'partner_uid' => $qb->createNamedParameter($intent['partnerUid'], $intent['partnerUid'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++                'concept' => $qb->createNamedParameter($intent['concept'], $intent['concept'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_STR),
++                'linked_debt_id' => $qb->createNamedParameter($intent['linkedDebtId'], $intent['linkedDebtId'] === null ? \PDO::PARAM_NULL : IQueryBuilder::PARAM_INT),
++                'linked_settlement_id' => $qb->createNamedParameter($intent['linkedSettlementId'], $intent['linkedSettlementId'] === null ? \PDO::PARAM_NULL : IQueryBuilder::PARAM_INT),
++                'intent_hash' => $qb->createNamedParameter($intent['intentHash']),
++                'preview_hash' => $qb->createNamedParameter($expectedPreviewHash),
++                'created_by' => $qb->createNamedParameter($userId),
++                'created_at' => $qb->createNamedParameter($now),
++            ])->executeStatement();
++            $id = (int)$this->db->lastInsertId(self::EVENTS);
++            $this->audit->record($userId, 'treasury_event_confirmed', 'treasury_event', (string)$id, [
++                'eventIdentity' => $intent['eventIdentity'], 'eventKind' => $intent['eventKind'],
++                'eventDate' => $intent['eventDate'], 'amountMinor' => $intent['amountMinor'],
++                'currencyCode' => $preview['currencyCode'], 'fromAccountId' => $intent['fromAccountId'],
++                'toAccountId' => $intent['toAccountId'], 'linkedSettlementId' => $intent['linkedSettlementId'],
++            ], $workspaceId);
++            $event = $this->loadEvent($workspaceId, $id);
++            $this->db->commit();
++        } catch (\Throwable $error) {
++            if ($this->db->inTransaction()) { $this->db->rollBack(); }
++            throw $error;
++        }
++        return ['workspaceId' => $workspaceId, 'replayed' => false, 'event' => $this->eventView($this->withSettlementStatus([$event])[0])];
++    }
++
++    private function buildEventPreview(array $workspace, string $userId, array $intent, bool $lockAccounts = false): array
++    {
++        $workspaceId = (int)$workspace['id'];
++        $from = $intent['fromAccountId'] === null ? null : $this->loadAccount($workspaceId, $intent['fromAccountId'], $lockAccounts);
++        $to = $intent['toAccountId'] === null ? null : $this->loadAccount($workspaceId, $intent['toAccountId'], $lockAccounts);
++        foreach ([$from, $to] as $account) {
++            if ($account !== null && !$this->canReadAccount($account, $workspace, $userId)) { throw new AccessDeniedException(); }
++        }
++        $primary = $from ?? $to;
++        if ($primary === null) { throw new \InvalidArgumentException('Select a treasury account.'); }
++        $kind = $intent['eventKind'];
++        if (in_array($kind, ['payment', 'partner_withdrawal', 'partner_reimbursement'], true) && ($from['scope'] ?? null) !== 'common') {
++            throw new \InvalidArgumentException('Payments and partner withdrawals must use a common cash account.');
++        }
++        if (in_array($kind, ['receipt', 'partner_contribution'], true) && ($to['scope'] ?? null) !== 'common') {
++            throw new \InvalidArgumentException('Receipts and partner contributions must use a common cash account.');
++        }
++        if ($kind === 'personal_advance' && (($from['scope'] ?? null) !== 'personal' || (string)($from['owner_uid'] ?? '') !== $userId)) {
++            throw new AccessDeniedException();
++        }
++        if ($kind === 'internal_transfer') {
++            if (($from['scope'] ?? null) !== ($to['scope'] ?? null)) {
++                throw new \InvalidArgumentException('Internal transfers must stay within the same account scope.');
++            }
++            if (($from['scope'] ?? null) === 'personal' && ((string)$from['owner_uid'] !== $userId || (string)$to['owner_uid'] !== $userId)) {
++                throw new AccessDeniedException();
++            }
++        }
++        $currency = (string)$primary['currency_code'];
++        $decimals = (int)$primary['currency_decimals'];
++        if ($to !== null && ((string)$to['currency_code'] !== $currency || (int)$to['currency_decimals'] !== $decimals)) {
++            throw new \InvalidArgumentException('Internal transfers require matching account currencies.');
++        }
++        foreach ([$from, $to] as $account) {
++            if ($account !== null && $intent['eventDate'] < (string)$account['opening_effective_date']) {
++                throw new \InvalidArgumentException('Event date must be on or after each account opening effective date.');
++            }
++        }
++        $settlement = null;
++        if ($intent['linkedSettlementId'] !== null) {
++            $settlement = $this->loadSettlementLink($workspaceId, $intent['linkedDebtId'], $intent['linkedSettlementId']);
++            if ($this->settlementAlreadyLinked($workspaceId, $intent['linkedSettlementId'])) {
++                throw new ConflictException(ConflictException::CODE_VERSION_CONFLICT, 'This native obligation settlement is already linked to a treasury event.');
++            }
++            if ($intent['eventKind'] !== 'partner_reimbursement'
++                || (string)$settlement['settlement_type'] !== 'payment'
++                || (string)$settlement['creditor_uid'] !== $intent['partnerUid']
++                || (int)$settlement['amount_minor'] !== $intent['amountMinor']
++                || (string)$settlement['paid_on'] !== $intent['eventDate']
++                || (string)$settlement['currency_code'] !== $currency
++                || (int)$settlement['currency_decimals'] !== $decimals) {
++                throw new \InvalidArgumentException('A reimbursement must match its existing payment settlement, recipient, date, amount, and currency.');
++            }
++        }
++        $before = [];
++        $after = [];
++        foreach ([$from, $to] as $account) {
++            if ($account === null) { continue; }
++            $id = (int)$account['id'];
++            $before[$id] = $this->calculatedBalance($account, $this->workspaceTodayIso($workspace));
++            $delta = 0;
++            if ($from !== null && $id === (int)$from['id']) { $delta -= $intent['amountMinor']; }
++            if ($to !== null && $id === (int)$to['id']) { $delta += $intent['amountMinor']; }
++            $after[$id] = $before[$id] + $delta;
++            if ($after[$id] < -MoneyService::MAX_AMOUNT_MINOR || $after[$id] > MoneyService::MAX_AMOUNT_MINOR) {
++                throw new \InvalidArgumentException('Event would move the account balance outside the supported native range.');
++            }
++        }
++        $snapshot = [
++            'workspaceId' => $workspaceId,
++            'intentHash' => $intent['intentHash'],
++            'accounts' => array_map(static fn (array $account, int $id): array => [
++                'id' => $id,
++                'scope' => (string)$account['scope'],
++                'ownerUid' => $account['owner_uid'] === null ? null : (string)$account['owner_uid'],
++                'currencyCode' => (string)$account['currency_code'],
++                'currencyDecimals' => (int)$account['currency_decimals'],
++                'openingBalanceMinor' => (int)$account['opening_balance_minor'],
++                'openingEffectiveDate' => (string)$account['opening_effective_date'],
++                'beforeMinor' => $before[$id], 'afterMinor' => $after[$id],
++            ], array_values(array_filter([$from, $to])), array_values(array_unique(array_filter([$intent['fromAccountId'], $intent['toAccountId']])))),
++            'settlement' => $settlement === null ? null : ['id' => (int)$settlement['id'], 'debtId' => (int)$settlement['debt_id'], 'amountMinor' => (int)$settlement['amount_minor']],
++        ];
++        $previewHash = hash('sha256', json_encode($snapshot, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++        return [
++            'workspaceId' => $workspaceId,
++            'eventIdentity' => $intent['eventIdentity'],
++            'eventKind' => $intent['eventKind'],
++            'eventDate' => $intent['eventDate'],
++            'amountMinor' => $intent['amountMinor'],
++            'currencyCode' => $currency,
++            'currencyDecimals' => $decimals,
++            'fromAccountId' => $intent['fromAccountId'],
++            'toAccountId' => $intent['toAccountId'],
++            'partnerUid' => $intent['partnerUid'],
++            'concept' => $intent['concept'],
++            'accountBalancesBeforeMinor' => $before,
++            'accountBalancesAfterMinor' => $after,
++            'commonCashEffectMinor' => $this->commonCashEffect($from, $to, $intent['amountMinor']),
++            'obligationSettlementLink' => $settlement === null
++                ? ['status' => 'not_linked', 'reason' => 'No existing native obligation payment settlement was selected.']
++                : ['status' => 'linked', 'debtId' => (int)$settlement['debt_id'], 'settlementId' => (int)$settlement['id']],
++            'previewHash' => $previewHash,
++            'ledgerEffect' => 'Treasury event only; no commercial income/expense transaction will be created.',
++        ];
++    }
++
++    private function normaliseEvent(int $workspaceId, string $userId, array $input, array $workspace): array
++    {
++        if (!is_string($input['eventIdentity'] ?? null)) { throw new \InvalidArgumentException('eventIdentity must be text.'); }
++        $identity = trim($input['eventIdentity']);
++        if ($identity === '' || strlen($identity) > 100 || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]*$/', $identity)) {
++            throw new \InvalidArgumentException('eventIdentity must be 1-100 safe characters.');
++        }
++        $kind = $input['eventKind'] ?? '';
++        if (!is_string($kind)) { throw new \InvalidArgumentException('Unsupported treasury event kind.'); }
++        if (!in_array($kind, self::KINDS, true)) { throw new \InvalidArgumentException('Unsupported treasury event kind.'); }
++        if (!is_string($input['eventDate'] ?? null)) { throw new \InvalidArgumentException('eventDate must be text.'); }
++        $eventDate = self::date($input['eventDate'], 'eventDate');
++        $this->assertNotFutureDate($workspace, $eventDate, 'eventDate');
++        $amount = $input['amountMinor'] ?? null;
++        if (!is_int($amount) || $amount < MoneyService::MIN_AMOUNT_MINOR || $amount > MoneyService::MAX_AMOUNT_MINOR) {
++            throw new \InvalidArgumentException('amountMinor must be a positive native minor-unit integer within range.');
++        }
++        $fromId = isset($input['fromAccountId']) ? self::positiveId($input['fromAccountId'], 'fromAccountId') : null;
++        $toId = isset($input['toAccountId']) ? self::positiveId($input['toAccountId'], 'toAccountId') : null;
++        if (isset($input['partnerUid']) && !is_string($input['partnerUid'])) { throw new \InvalidArgumentException('partnerUid must be text.'); }
++        if (isset($input['concept']) && !is_string($input['concept'])) { throw new \InvalidArgumentException('concept must be text.'); }
++        $partner = isset($input['partnerUid']) ? trim($input['partnerUid']) : null;
++        $concept = isset($input['concept']) ? trim($input['concept']) : null;
++        if ($concept === '') { $concept = null; }
++        if ($concept !== null && mb_strlen($concept) > 500) { throw new \InvalidArgumentException('concept must be at most 500 characters.'); }
++        $debtId = isset($input['linkedDebtId']) ? self::positiveId($input['linkedDebtId'], 'linkedDebtId') : null;
++        $settlementId = isset($input['linkedSettlementId']) ? self::positiveId($input['linkedSettlementId'], 'linkedSettlementId') : null;
++        if (($debtId === null) !== ($settlementId === null)) { throw new \InvalidArgumentException('linkedDebtId and linkedSettlementId must be supplied together.'); }
++        if (in_array($kind, ['payment', 'partner_withdrawal', 'partner_reimbursement', 'personal_advance'], true) && ($fromId === null || $toId !== null)) {
++            throw new \InvalidArgumentException('This event requires only a source account.');
++        }
++        if (in_array($kind, ['receipt', 'partner_contribution'], true) && ($toId === null || $fromId !== null)) {
++            throw new \InvalidArgumentException('This event requires only a destination account.');
++        }
++        if ($kind === 'internal_transfer' && ($fromId === null || $toId === null || $fromId === $toId)) {
++            throw new \InvalidArgumentException('Internal transfer requires two different accounts.');
++        }
++        if (in_array($kind, ['partner_contribution', 'partner_withdrawal', 'partner_reimbursement'], true)) {
++            if ($partner === null || $partner === '' || $this->access->role($workspaceId, $partner) === null) {
++                throw new \InvalidArgumentException('Select a workspace member for this partner cash event.');
++            }
++        } elseif ($partner !== null) {
++            throw new \InvalidArgumentException('partnerUid is only valid for partner contributions and withdrawals.');
++        }
++        if (($debtId !== null || $settlementId !== null) && $kind !== 'partner_reimbursement') {
++            throw new \InvalidArgumentException('Native obligation settlement links are only supported for partner reimbursements.');
++        }
++        if ($kind === 'partner_reimbursement' && ($debtId === null || $settlementId === null)) {
++            throw new \InvalidArgumentException('A partner reimbursement must link an existing native payment settlement.');
++        }
++        $normalized = [
++            'workspaceId' => $workspaceId, 'eventIdentity' => $identity, 'eventKind' => $kind,
++            'eventDate' => $eventDate, 'amountMinor' => $amount, 'fromAccountId' => $fromId,
++            'toAccountId' => $toId, 'partnerUid' => $partner, 'concept' => $concept,
++            'linkedDebtId' => $debtId, 'linkedSettlementId' => $settlementId,
++        ];
++        $normalized['intentHash'] = hash('sha256', json_encode($normalized, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
++        return $normalized;
++    }
++
++    private function calculatedBalance(array $account, string $asOfDate): int
++    {
++        $workspaceId = (int)$account['workspace_id'];
++        $accountId = (int)$account['id'];
++        $effectiveDate = (string)$account['opening_effective_date'];
++        if ($effectiveDate > $asOfDate) { return 0; }
++        $incoming = $this->sumEvents($workspaceId, 'to_account_id', $accountId, $effectiveDate, $asOfDate);
++        $outgoing = $this->sumEvents($workspaceId, 'from_account_id', $accountId, $effectiveDate, $asOfDate);
++        return (int)$account['opening_balance_minor'] + $incoming - $outgoing;
++    }
++
++    private function sumEvents(int $workspaceId, string $accountColumn, int $accountId, string $effectiveDate, string $asOfDate): int
++    {
++        if (!in_array($accountColumn, ['from_account_id', 'to_account_id'], true)) { throw new \LogicException('Invalid treasury account side.'); }
++        $qb = $this->db->getQueryBuilder();
++        $qb->selectAlias($qb->func()->sum('amount_minor'), 'total')->from(self::EVENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq($accountColumn, $qb->createNamedParameter($accountId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gte('event_date', $qb->createNamedParameter($effectiveDate)))
++            ->andWhere($qb->expr()->lte('event_date', $qb->createNamedParameter($asOfDate)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); return (int)($row['total'] ?? 0); } finally { $result->closeCursor(); }
++    }
++
++    private function commonCashEffect(?array $from, ?array $to, int $amount): int
++    {
++        return (($to['scope'] ?? null) === 'common' ? $amount : 0) - (($from['scope'] ?? null) === 'common' ? $amount : 0);
++    }
++
++    private function accountView(array $row): array
++    {
++        return [
++            'id' => (int)$row['id'], 'workspaceId' => (int)$row['workspace_id'], 'accountIdentity' => $row['account_identity'] === null ? null : (string)$row['account_identity'], 'name' => (string)$row['name'],
++            'scope' => (string)$row['scope'], 'ownerUid' => $row['owner_uid'] === null ? null : (string)$row['owner_uid'],
++            'openingBalanceMinor' => (int)$row['opening_balance_minor'], 'openingBalanceSource' => 'declared', 'openingEffectiveDate' => (string)$row['opening_effective_date'],
++            'currencyCode' => (string)$row['currency_code'], 'currencyDecimals' => (int)$row['currency_decimals'],
++            'reconciliationStatus' => 'absent',
++        ];
++    }
++
++    private function eventView(array $row): array
++    {
++        return [
++            'id' => (int)$row['id'], 'workspaceId' => (int)$row['workspace_id'],
++            'eventIdentity' => (string)$row['event_identity'], 'eventKind' => (string)$row['event_kind'],
++            'eventDate' => (string)$row['event_date'], 'amountMinor' => (int)$row['amount_minor'],
++            'currencyCode' => (string)$row['currency_code'], 'currencyDecimals' => (int)$row['currency_decimals'],
++            'fromAccountId' => $row['from_account_id'] === null ? null : (int)$row['from_account_id'],
++            'toAccountId' => $row['to_account_id'] === null ? null : (int)$row['to_account_id'],
++            'partnerUid' => $row['partner_uid'] === null ? null : (string)$row['partner_uid'],
++            'concept' => $row['concept'] === null ? null : (string)$row['concept'],
++            'linkedDebtId' => $row['linked_debt_id'] === null ? null : (int)$row['linked_debt_id'],
++            'linkedSettlementId' => $row['linked_settlement_id'] === null ? null : (int)$row['linked_settlement_id'],
++            'createdBy' => (string)$row['created_by'], 'createdAt' => (string)$row['created_at'],
++            'linkedSettlementStatus' => (string)($row['_linked_settlement_status'] ?? ($row['linked_settlement_id'] === null ? 'not_linked' : 'unknown')),
++            'cashRecordEffect' => 'unchanged_by_settlement_status',
++        ];
++    }
++
++    /** @return array{accountId:int,items:list<array<string,mixed>>,nextAfterId:?int} */
++    public function listAccountEventsForWorkspace(int $workspaceId, int $accountId, string $userId, int $afterId = 0, int $limit = 50): array
++    {
++        $workspace = $this->readWorkspace($workspaceId, $userId);
++        $account = $this->loadAccount($workspaceId, $accountId);
++        if (!$this->canReadAccount($account, $workspace, $userId)) { throw new AccessDeniedException(); }
++        if ($afterId < 0 || $limit < 1 || $limit > 100) { throw new \InvalidArgumentException('Invalid treasury movement history page.'); }
++        return $this->accountEventPage($workspaceId, $accountId, $userId, $account, $workspace, $afterId, $limit);
++    }
++
++    private function accountEventPage(int $workspaceId, int $accountId, string $userId, array $account, array $workspace, int $afterId, int $limit): array
++    {
++        if (!$this->canReadAccount($account, $workspace, $userId)) { throw new AccessDeniedException(); }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::EVENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->gt('id', $qb->createNamedParameter($afterId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->orX(
++                $qb->expr()->eq('from_account_id', $qb->createNamedParameter($accountId, IQueryBuilder::PARAM_INT)),
++                $qb->expr()->eq('to_account_id', $qb->createNamedParameter($accountId, IQueryBuilder::PARAM_INT)),
++            ))->orderBy('id', 'ASC')->setMaxResults($limit + 1);
++        $result = $qb->executeQuery();
++        try { $rows = $result->fetchAll(); } finally { $result->closeCursor(); }
++        $hasMore = count($rows) > $limit;
++        if ($hasMore) { array_pop($rows); }
++        $rows = $this->withSettlementStatus($rows);
++        $items = array_map(fn (array $row): array => $this->eventView($row), $rows);
++        return ['accountId' => $accountId, 'items' => $items, 'nextAfterId' => $hasMore && $items !== [] ? (int)$items[count($items) - 1]['id'] : null];
++    }
++
++    private function loadAccount(int $workspaceId, int $accountId, bool $forUpdate = false): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::ACCOUNTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($accountId, IQueryBuilder::PARAM_INT)));
++        if ($forUpdate) { $qb->forUpdate(); }
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function loadSettlementLink(int $workspaceId, int $debtId, int $settlementId): array
++    {
++        if (!$this->db->tableExists('bc_internal_debt_settlements') || !$this->db->tableExists('bc_internal_debts') || !$this->db->tableExists('bc_internal_debt_reversals')) {
++            throw new \InvalidArgumentException('Native obligation settlement linking requires the internal debt extension.');
++        }
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('s.id', 's.debt_id', 's.amount_minor', 's.paid_on', 's.settlement_type', 'd.currency_code', 'd.currency_decimals', 'd.creditor_uid')
++            ->from('bc_internal_debt_settlements', 's')
++            ->innerJoin('s', 'bc_internal_debts', 'd', $qb->expr()->eq('d.id', 's.debt_id'))
++            ->leftJoin('s', 'bc_internal_debt_reversals', 'r', $qb->expr()->eq('r.settlement_id', 's.id'))
++            ->where($qb->expr()->eq('d.workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('d.id', $qb->createNamedParameter($debtId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('s.id', $qb->createNamedParameter($settlementId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->isNull('r.id'));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new AccessDeniedException(); }
++        return $row;
++    }
++
++    private function settlementAlreadyLinked(int $workspaceId, int $settlementId): bool
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('id')->from(self::EVENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('linked_settlement_id', $qb->createNamedParameter($settlementId, IQueryBuilder::PARAM_INT)))
++            ->setMaxResults(1);
++        $result = $qb->executeQuery();
++        try { return $result->fetch() !== false; } finally { $result->closeCursor(); }
++    }
++
++    public function readEventForWorkspace(int $workspaceId, int $eventId, string $userId): array
++    {
++        $workspace = $this->readWorkspace($workspaceId, $userId);
++        $event = $this->loadEvent($workspaceId, $eventId);
++        foreach (['from_account_id', 'to_account_id'] as $column) {
++            if ($event[$column] === null) { continue; }
++            $account = $this->loadAccount($workspaceId, (int)$event[$column]);
++            if (!$this->canReadAccount($account, $workspace, $userId)) { throw new AccessDeniedException(); }
++        }
++        $event = $this->withSettlementStatus([$event])[0];
++        return ['workspaceId' => $workspaceId, 'event' => $this->eventView($event)];
++    }
++
++    /** Add current obligation settlement state without changing the historical treasury cash record. */
++    private function withSettlementStatus(array $rows): array
++    {
++        $linkedIds = [];
++        foreach ($rows as $row) {
++            if (($row['linked_settlement_id'] ?? null) !== null) { $linkedIds[] = (int)$row['linked_settlement_id']; }
++        }
++        $linkedIds = array_values(array_unique($linkedIds));
++        $reversed = [];
++        $settlementTablePresent = $this->db->tableExists('bc_internal_debt_settlements');
++        $reversalTablePresent = $this->db->tableExists('bc_internal_debt_reversals');
++        if ($linkedIds !== [] && $settlementTablePresent && $reversalTablePresent) {
++            $qb = $this->db->getQueryBuilder();
++            $qb->select('settlement_id')->from('bc_internal_debt_reversals')
++                ->where($qb->expr()->in('settlement_id', $qb->createNamedParameter($linkedIds, IQueryBuilder::PARAM_INT_ARRAY)));
++            $result = $qb->executeQuery();
++            try {
++                while (($row = $result->fetch()) !== false) { $reversed[(int)$row['settlement_id']] = true; }
++            } finally { $result->closeCursor(); }
++        }
++        foreach ($rows as &$row) {
++            $settlementId = $row['linked_settlement_id'] ?? null;
++            if ($settlementId === null) { $row['_linked_settlement_status'] = 'not_linked'; }
++            elseif (!$settlementTablePresent || !$reversalTablePresent) { $row['_linked_settlement_status'] = 'unknown'; }
++            else { $row['_linked_settlement_status'] = isset($reversed[(int)$settlementId]) ? 'reversed' : 'not_reversed'; }
++        }
++        unset($row);
++        return $rows;
++    }
++
++    private function findEventByIdentity(int $workspaceId, string $identity): ?array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::EVENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('event_identity', $qb->createNamedParameter($identity)))
++            ->setMaxResults(1);
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        return $row === false ? null : $row;
++    }
++
++    private function loadEvent(int $workspaceId, int $id): array
++    {
++        $qb = $this->db->getQueryBuilder();
++        $qb->select('*')->from(self::EVENTS)
++            ->where($qb->expr()->eq('workspace_id', $qb->createNamedParameter($workspaceId, IQueryBuilder::PARAM_INT)))
++            ->andWhere($qb->expr()->eq('id', $qb->createNamedParameter($id, IQueryBuilder::PARAM_INT)));
++        $result = $qb->executeQuery();
++        try { $row = $result->fetch(); } finally { $result->closeCursor(); }
++        if ($row === false) { throw new \RuntimeException('Treasury event insert could not be read back.'); }
++        return $row;
++    }
++
++    private function readWorkspace(int $workspaceId, string $userId): array
++    {
++        return $this->workspaces->getForUser($workspaceId, $userId);
++    }
++
++    private function managerWorkspace(int $workspaceId, string $userId): array
++    {
++        $workspace = $this->workspaces->getForUser($workspaceId, $userId);
++        $this->access->ensureMinimumRole($workspaceId, $userId, AccessControlService::ROLE_MANAGER);
++        return $workspace;
++    }
++
++    private function assertManager(int $workspaceId, string $userId): array
++    {
++        $workspace = $this->managerWorkspace($workspaceId, $userId);
++        if (empty($workspace['isActive']) || !empty($workspace['isClosed'])) { throw new AccessDeniedException(); }
++        return $workspace;
++    }
++
++    private function canReadAccount(array $account, array $workspace, string $userId): bool
++    {
++        return ($workspace['role'] ?? null) === AccessControlService::ROLE_MANAGER
++            || ($account['scope'] ?? null) !== 'personal'
++            || (string)($account['owner_uid'] ?? '') === $userId;
++    }
++
++    private static function positiveId(mixed $value, string $field): int
++    {
++        if (!is_int($value) && !(is_string($value) && ctype_digit($value))) { throw new \InvalidArgumentException($field . ' must be a positive integer.'); }
++        $id = (int)$value;
++        if ($id < 1) { throw new \InvalidArgumentException($field . ' must be a positive integer.'); }
++        return $id;
++    }
++
++    private static function date(string $value, string $field): string
++    {
++        if (!preg_match('/^(\\d{4})-(\\d{2})-(\\d{2})$/', $value, $m) || !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
++            throw new \InvalidArgumentException($field . ' must be a valid YYYY-MM-DD date.');
++        }
++        return $value;
++    }
++
++    private function workspaceTodayIso(array $workspace): string
++    {
++        $timezone = new \DateTimeZone((string)$workspace['timezone']);
++        return $this->timeFactory->getDateTime('now', $timezone)->format('Y-m-d');
++    }
++
++    private function assertNotFutureDate(array $workspace, string $date, string $field): void
++    {
++        if ($date > $this->workspaceTodayIso($workspace)) {
++            throw new \InvalidArgumentException($field . ' cannot be in the future for this workspace.');
++        }
++    }
++
++    private function now(): string
++    {
++        return $this->timeFactory->getDateTime('now', new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
++    }
++}
+--- a/templates/common/page-start.php
++++ b/templates/common/page-start.php
+@@ -51,6 +51,7 @@
+ $pageIcons = [
+ 	'dashboard' => 'layout-grid',
+ 	'debts' => 'users',
++	'treasury' => 'wallet',
+ 	'transactions' => 'list',
+ 	'import' => 'upload',
+ 	'budgets' => 'wallet',
+--- /dev/null
++++ b/templates/treasury.php
+@@ -0,0 +1,100 @@
++<?php
++/** @var array $_ */
++/** @var \OCP\IL10N $l */
++$workspace = $_['workspace'] ?? null;
++$canManage = !empty($_['canManageWorkspace']) && !empty($workspace['isActive']) && empty($workspace['isClosed']);
++$eventKinds = [
++	'payment' => $l->t('Payment'),
++	'receipt' => $l->t('Receipt of funds'),
++	'partner_contribution' => $l->t('Partner contribution'),
++	'partner_withdrawal' => $l->t('Partner withdrawal'),
++	'partner_reimbursement' => $l->t('Partner reimbursement'),
++	'internal_transfer' => $l->t('Internal transfer'),
++	'personal_advance' => $l->t('Personal advance'),
++];
++?>
++<?php include __DIR__ . '/common/page-start.php'; ?>
++
++<?php if ($workspace !== null): ?>
++<div data-bc-treasury data-api-base="<?php p($_['treasuryApi']); ?>"
++	 data-event-kinds="<?php p(json_encode($eventKinds, JSON_THROW_ON_ERROR)); ?>"
++	 data-workspace-currency="<?php p($workspace['currencyCode']); ?>">
++	<section class="bc-card bc-section" aria-labelledby="bc-treasury-accounts-title">
++		<h2 id="bc-treasury-accounts-title"><?php p($l->t('Cash accounts')); ?></h2>
++		<p data-treasury-account-status class="bc-callout bc-callout--info" role="status"><?php p($l->t('Loading…')); ?></p>
++		<label class="bc-field" data-treasury-account-picker hidden>
++			<span class="bc-field__label"><?php p($l->t('Account')); ?></span>
++			<select class="bc-input" data-treasury-account-select><option value=""><?php p($l->t('Select an account')); ?></option></select>
++		</label>
++		<button class="button" type="button" data-treasury-accounts-more hidden><?php p($l->t('Load more accounts')); ?></button>
++		<button class="button" type="button" data-treasury-accounts-retry hidden><?php p($l->t('Retry')); ?></button>
++		<div data-treasury-account-detail hidden>
++			<dl>
++				<dt><?php p($l->t('Declared opening balance')); ?></dt><dd data-treasury-declared></dd>
++				<dt><?php p($l->t('Calculated balance')); ?></dt><dd data-treasury-calculated></dd>
++				<dt><?php p($l->t('Reconciled balance')); ?></dt><dd data-treasury-reconciled></dd>
++			</dl>
++			<h3><?php p($l->t('Cash events')); ?></h3>
++			<div class="bc-table-scroll" tabindex="0" role="region" aria-label="<?php p($l->t('Cash events')); ?>">
++				<table class="bc-table"><thead><tr>
++					<th scope="col"><?php p($l->t('Date')); ?></th>
++					<th scope="col"><?php p($l->t('Type')); ?></th>
++					<th scope="col"><?php p($l->t('Concept')); ?></th>
++					<th scope="col" class="bc-table__col--num"><?php p($l->t('Amount')); ?></th>
++				</tr></thead><tbody data-treasury-events></tbody></table>
++			</div>
++			<button class="button" type="button" data-treasury-events-more hidden><?php p($l->t('Load more events')); ?></button>
++		</div>
++	</section>
++
++	<?php if ($canManage): ?>
++	<section class="bc-card bc-section" aria-labelledby="bc-treasury-opening-title">
++		<h2 id="bc-treasury-opening-title"><?php p($l->t('Add cash account')); ?></h2>
++		<form class="bc-form-grid" data-treasury-opening>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Name')); ?></span><input class="bc-input" name="name" maxlength="120" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Account scope')); ?></span>
++				<select class="bc-input" name="scope"><option value="common"><?php p($l->t('Common')); ?></option><option value="personal"><?php p($l->t('Personal')); ?></option></select>
++			</label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Currency')); ?></span><select class="bc-input" name="currencyCode">
++				<?php foreach ($_['treasuryCurrencies'] as $currency): ?>
++					<option value="<?php p($currency['code']); ?>" data-decimals="<?php p((string)$currency['decimals']); ?>" <?php if ($currency['code'] === $workspace['currencyCode']): ?>selected<?php endif; ?>><?php p($currency['code']); ?></option>
++				<?php endforeach; ?>
++			</select></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Declared opening balance')); ?></span><input class="bc-input" name="openingAmount" type="number" step="any" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Opening balance date')); ?></span><input class="bc-input" name="openingEffectiveDate" type="date" required></label>
++			<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Review account')); ?></button></div>
++			<div class="bc-field" data-treasury-review hidden aria-live="polite"></div>
++			<button class="button primary" type="button" data-treasury-confirm hidden><?php p($l->t('Confirm account')); ?></button>
++			<p class="bc-callout bc-callout--info" data-treasury-form-status role="status" hidden></p>
++		</form>
++	</section>
++	<section class="bc-card bc-section" aria-labelledby="bc-treasury-event-title">
++		<h2 id="bc-treasury-event-title"><?php p($l->t('Record cash event')); ?></h2>
++		<form class="bc-form-grid" data-treasury-event>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Type')); ?></span><select class="bc-input" name="eventKind">
++				<?php foreach ($eventKinds as $kind => $label): ?><option value="<?php p($kind); ?>"><?php p($label); ?></option><?php endforeach; ?>
++			</select></label>
++			<label class="bc-field" data-treasury-source><span class="bc-field__label"><?php p($l->t('Source account')); ?></span><select class="bc-input" name="fromAccountId" required></select></label>
++			<label class="bc-field" data-treasury-destination hidden><span class="bc-field__label"><?php p($l->t('Destination account')); ?></span><select class="bc-input" name="toAccountId" disabled></select></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Date')); ?></span><input class="bc-input" name="eventDate" type="date" required></label>
++			<label class="bc-field"><span class="bc-field__label" data-treasury-event-amount-label><?php p($l->t('Amount')); ?></span><input class="bc-input" name="amount" type="number" step="any" required></label>
++			<label class="bc-field"><span class="bc-field__label"><?php p($l->t('Concept')); ?></span><input class="bc-input" name="concept" maxlength="500"></label>
++			<label class="bc-field" data-treasury-partner hidden><span class="bc-field__label"><?php p($l->t('Partner')); ?></span><select class="bc-input" name="partnerUid" disabled>
++				<option value=""><?php p($l->t('Select a member')); ?></option>
++				<?php foreach ($_['debtMembers'] as $member): ?><option value="<?php p($member['id']); ?>"><?php p($member['name']); ?></option><?php endforeach; ?>
++			</select></label>
++			<label class="bc-field" data-treasury-link hidden><span class="bc-field__label"><?php p($l->t('Debt ID')); ?></span><input class="bc-input" name="linkedDebtId" type="number" min="1" disabled></label>
++			<label class="bc-field" data-treasury-link hidden><span class="bc-field__label"><?php p($l->t('Settlement ID')); ?></span><input class="bc-input" name="linkedSettlementId" type="number" min="1" disabled></label>
++			<div class="bc-form-actions"><button class="button" type="submit"><?php p($l->t('Review cash event')); ?></button></div>
++			<div class="bc-field" data-treasury-review hidden aria-live="polite"></div>
++			<button class="button primary" type="button" data-treasury-confirm hidden><?php p($l->t('Confirm cash event')); ?></button>
++			<p class="bc-callout bc-callout--info" data-treasury-form-status role="status" hidden></p>
++		</form>
++	</section>
++	<?php endif; ?>
++</div>
++<?php else: ?>
++	<section class="bc-card bc-empty"><h2><?php p($l->t('Select a workspace')); ?></h2></section>
++<?php endif; ?>
++
++<?php include __DIR__ . '/common/page-end.php'; ?>
+--- /dev/null
++++ b/js/treasury.js
+@@ -0,0 +1,291 @@
++(function () {
++	'use strict';
++
++	const root = document.querySelector('[data-bc-treasury]');
++	if (!root) return;
++	const select = (name, container = root) => container.querySelector(`[data-treasury-${name}]`);
++	const t = (message) => typeof window.t === 'function' ? window.t('budgetcheck', message) : message;
++	const locale = document.documentElement.lang || undefined;
++	const types = JSON.parse(root.dataset.eventKinds);
++	const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' });
++	const accounts = new Map();
++	const picker = select('account-select');
++	const detail = select('account-detail');
++	const rows = select('events');
++	const accountStatus = select('account-status');
++	const opening = select('opening');
++	const event = select('event');
++	let accountCursor = null;
++	let failedCursor = 0;
++	let eventCursor = null;
++	let requestNumber = 0;
++
++	async function request(path, data, cursor = null) {
++		const url = new URL(root.dataset.apiBase.replace(/\/$/, '') + path, location.href);
++		if (cursor !== null) url.searchParams.set('afterId', String(cursor));
++		const init = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
++		if (data !== undefined) {
++			init.method = 'POST';
++			init.headers['Content-Type'] = 'application/json';
++			init.headers.requesttoken = window.OC?.requestToken || '';
++			init.body = JSON.stringify(data);
++		}
++		const response = await fetch(url, init);
++		const body = await response.json().catch(() => null);
++		if (!response.ok || !body) throw new Error(body?.message || `${t('The treasury request failed.')} (${response.status})`);
++		return body;
++	}
++
++	function status(node, message, error = false) {
++		node.hidden = !message;
++		node.textContent = message;
++		node.classList.toggle('bc-callout--error', error);
++		node.classList.toggle('bc-callout--info', !error);
++	}
++
++	function money(minor, code, decimals) {
++		return new Intl.NumberFormat(locale, {
++			style: 'currency', currency: code, minimumFractionDigits: decimals, maximumFractionDigits: decimals,
++		}).format(minor / 10 ** decimals);
++	}
++
++	function civilDate(value) {
++		return value ? dateFormat.format(new Date(`${value}T00:00:00Z`)) : '—';
++	}
++
++	function minorUnits(value, decimals) {
++		const match = /^(-?)([0-9]+)(?:\.([0-9]+))?$/.exec(value);
++		if (!match) throw new Error(t('Enter a valid amount.'));
++		const fraction = match[3] || '';
++		if (fraction.length > decimals) throw new Error(t('Amount has too many decimal places.'));
++		const exact = BigInt(match[2]) * 10n ** BigInt(decimals) + BigInt(fraction.padEnd(decimals, '0') || '0');
++		if (exact > 9999999999999n) throw new Error(t('Amount exceeds the supported range.'));
++		return Number(match[1] ? -exact : exact);
++	}
++
++	function renderOptions(input, list) {
++		const selected = input.value;
++		input.replaceChildren(new Option(t('Select an account'), ''), ...list.map(account =>
++			new Option(`${account.name} (${account.currencyCode})`, String(account.id))));
++		input.value = list.some(account => account.id === Number(selected)) ? selected : '';
++	}
++
++	async function loadAccounts(cursor = 0) {
++		failedCursor = cursor;
++		const more = select('accounts-more');
++		const retry = select('accounts-retry');
++		more.hidden = retry.hidden = true;
++		status(accountStatus, t('Loading…'));
++		try {
++			const page = await request('', undefined, cursor);
++			if (cursor === 0) accounts.clear();
++			for (const account of page.items) accounts.set(account.id, account);
++			accountCursor = page.nextAfterId;
++			select('account-picker').hidden = !accounts.size;
++			renderOptions(picker, [...accounts.values()]);
++			if (event) configureEvent();
++			more.hidden = accountCursor === null;
++			status(accountStatus, accounts.size ? '' : t('No cash accounts to display.'));
++		} catch (error) {
++			retry.hidden = false;
++			status(accountStatus, error.message, true);
++		}
++	}
++
++	function renderEvents(items, accountId) {
++		for (const item of items) {
++			const row = rows.insertRow();
++			row.dataset.eventId = item.id;
++			const signed = item.fromAccountId === accountId ? -item.amountMinor : item.amountMinor;
++			for (const value of [civilDate(item.eventDate), types[item.eventKind] ?? item.eventKind,
++				item.concept ?? '—', money(signed, item.currencyCode, item.currencyDecimals)]) {
++				row.insertCell().textContent = value;
++			}
++		}
++	}
++
++	async function loadAccountEvents(id, token, cursor = 0) {
++		const more = select('events-more');
++		more.disabled = true;
++		try {
++			const page = await request(`/${id}/events`, undefined, cursor);
++			if (token !== requestNumber) return;
++			eventCursor = page.nextAfterId;
++			renderEvents(page.items, id);
++			if (!rows.rows.length) {
++				const empty = rows.insertRow().insertCell();
++				empty.colSpan = 4;
++				empty.textContent = t('No cash events to display.');
++			}
++			more.hidden = eventCursor === null;
++		} finally {
++			more.disabled = false;
++		}
++	}
++
++	async function showAccount(id) {
++		const token = ++requestNumber;
++		detail.hidden = true;
++		select('events-more').hidden = true;
++		rows.replaceChildren();
++		if (!id) return;
++		try {
++			status(accountStatus, t('Loading…'));
++			const { account } = await request(`/${id}`);
++			if (token !== requestNumber) return;
++			const format = (amount) => money(amount, account.currencyCode, account.currencyDecimals);
++			select('declared').textContent = `${format(account.openingBalanceMinor)} • ${civilDate(account.openingEffectiveDate)}`;
++			select('calculated').textContent = `${format(account.calculatedBalanceMinor)} • ${civilDate(account.calculationAsOfDate)}`;
++			select('reconciled').textContent = account.reconciliation.reconciledBalanceMinor === null
++				? t('No reconciled balance yet.') : format(account.reconciliation.reconciledBalanceMinor);
++			await loadAccountEvents(id, token);
++			if (token !== requestNumber) return;
++			detail.hidden = false;
++			status(accountStatus, '');
++		} catch (error) {
++			if (token === requestNumber) {
++				status(accountStatus, error.message, true);
++				select('accounts-retry').hidden = false;
++			}
++		}
++	}
++
++	function toggleField(input, visible, required = false) {
++		input.closest('label').hidden = !visible;
++		input.disabled = !visible;
++		input.required = visible && required;
++	}
++
++	function configureEvent() {
++		const fields = event.elements;
++		const kind = fields.eventKind.value;
++		const incoming = ['receipt', 'partner_contribution'].includes(kind);
++		const transfer = kind === 'internal_transfer';
++		const personal = kind === 'personal_advance';
++		const reimbursement = kind === 'partner_reimbursement';
++		const accountList = [...accounts.values()];
++		const forSource = accountList.filter(account => transfer || account.scope === (personal ? 'personal' : 'common'));
++		renderOptions(fields.fromAccountId, forSource);
++		const source = accounts.get(Number(fields.fromAccountId.value));
++		const forDestination = accountList.filter(account => transfer
++			? source && source.id !== account.id && source.scope === account.scope && source.currencyCode === account.currencyCode
++			: account.scope === 'common');
++		renderOptions(fields.toAccountId, forDestination);
++		toggleField(fields.fromAccountId, !incoming, true);
++		toggleField(fields.toAccountId, incoming || transfer, true);
++		toggleField(fields.partnerUid, ['partner_contribution', 'partner_withdrawal', 'partner_reimbursement'].includes(kind), true);
++		toggleField(fields.linkedDebtId, reimbursement, true);
++		toggleField(fields.linkedSettlementId, reimbursement, true);
++		const selected = incoming ? accounts.get(Number(fields.toAccountId.value)) : source;
++		select('event-amount-label').textContent = selected ? `${t('Amount')} (${selected.currencyCode})` : t('Amount');
++	}
++
++	function reviewForm(form, prepare, previewPath, confirmPath, describe, resourceId) {
++		const review = select('review', form);
++		const confirm = select('confirm', form);
++		const feedback = select('form-status', form);
++		const submit = form.querySelector('[type=submit]');
++		let sequence = 0;
++		let approved;
++		let busy = false;
++		function invalidate() {
++			++sequence;
++			approved = undefined;
++			review.hidden = confirm.hidden = true;
++		}
++		form.addEventListener('input', invalidate);
++		form.addEventListener('submit', async (e) => {
++			e.preventDefault();
++			if (busy) return;
++			invalidate();
++			const token = sequence;
++			submit.disabled = true;
++			try {
++				const input = prepare(form.elements);
++				const plan = await request(previewPath, input);
++				if (token !== sequence) return;
++				approved = { input, plan };
++				review.replaceChildren(...describe(plan));
++				review.hidden = confirm.hidden = false;
++				status(feedback, '');
++			} catch (error) {
++				if (token === sequence) status(feedback, error.message, true);
++			} finally {
++				submit.disabled = false;
++			}
++		});
++		confirm.addEventListener('click', async () => {
++			if (!approved || busy) return;
++			busy = confirm.disabled = submit.disabled = true;
++			const token = sequence;
++			try {
++				const { input, plan } = approved;
++				const response = await request(confirmPath, { ...input, ...(plan.previewHash ? { previewHash: plan.previewHash } : {}) });
++				if (token === sequence) {
++					form.reset();
++					invalidate();
++				}
++				status(feedback, t('Saved.'));
++				await loadAccounts();
++				const id = resourceId(response);
++				if (accounts.has(id)) picker.value = String(id);
++				await showAccount(Number(picker.value));
++			} catch (error) {
++				status(feedback, error.message, true);
++			} finally {
++				busy = confirm.disabled = submit.disabled = false;
++			}
++		});
++	}
++
++	function textLine(text) {
++		const line = document.createElement('p');
++		line.textContent = text;
++		return line;
++	}
++
++	if (opening) {
++		reviewForm(opening, fields => ({
++			accountIdentity: `ui-${crypto.randomUUID()}`, name: fields.name.value, scope: fields.scope.value,
++			currencyCode: fields.currencyCode.value, openingEffectiveDate: fields.openingEffectiveDate.value,
++			openingBalanceMinor: minorUnits(fields.openingAmount.value, Number(fields.currencyCode.selectedOptions[0].dataset.decimals)),
++		}), '/preview', '', plan => {
++			const account = plan.account ?? plan.after;
++			return [textLine(account.name), textLine(`${money(account.openingBalanceMinor, account.currencyCode, account.currencyDecimals)} • ${civilDate(account.openingEffectiveDate)}`)];
++		}, response => response.account.id);
++	}
++
++	if (event) {
++		event.addEventListener('change', configureEvent);
++		reviewForm(event, fields => {
++			const input = {
++				eventIdentity: `ui-${crypto.randomUUID()}`, eventKind: fields.eventKind.value, eventDate: fields.eventDate.value,
++				concept: fields.concept.value,
++			};
++			for (const name of ['fromAccountId', 'toAccountId', 'linkedDebtId', 'linkedSettlementId']) {
++				if (!fields[name].disabled && fields[name].value) input[name] = Number(fields[name].value);
++			}
++			if (!fields.partnerUid.disabled) input.partnerUid = fields.partnerUid.value;
++			const account = accounts.get(input.fromAccountId ?? input.toAccountId);
++			if (!account) throw new Error(t('Select an account'));
++			input.amountMinor = minorUnits(fields.amount.value, account.currencyDecimals);
++			return input;
++		}, '/../events/preview', '/../events/confirm', plan => {
++			const format = amount => money(amount, plan.currencyCode, plan.currencyDecimals);
++			return [textLine(`${types[plan.eventKind]} • ${format(plan.amountMinor)} • ${civilDate(plan.eventDate)}`),
++				...Object.entries(plan.accountBalancesBeforeMinor).map(([id, before]) =>
++					textLine(`${accounts.get(Number(id))?.name ?? id} • ${format(before)} → ${format(plan.accountBalancesAfterMinor[id])}`)),
++				textLine(`${t('Effect on common cash')} • ${format(plan.commonCashEffectMinor)}`)];
++		}, response => response.event.toAccountId ?? response.event.fromAccountId);
++	}
++
++	select('accounts-more').addEventListener('click', () => loadAccounts(accountCursor));
++	select('accounts-retry').addEventListener('click', async () => {
++		await loadAccounts(failedCursor);
++		await showAccount(Number(picker.value));
++	});
++	select('events-more').addEventListener('click', () => loadAccountEvents(Number(picker.value), requestNumber, eventCursor)
++		.catch(error => status(accountStatus, error.message, true)));
++	picker.addEventListener('change', () => showAccount(Number(picker.value)));
++	loadAccounts();
++})();
+--- a/l10n/es.js
++++ b/l10n/es.js
+@@ -49,6 +49,49 @@
+ 		"Remove filter: {label}": "Quitar filtro: {label}",
+ 	"budgetcheck",
+ 	{
++	"Treasury" : "Tesorería",
++	"Cash accounts" : "Cuentas de tesorería",
++	"Review cash accounts and confirmed cash events." : "Consulta las cuentas de tesorería y sus movimientos confirmados.",
++	"Cash accounts and events" : "Cuentas y movimientos de tesorería",
++	"Cash events" : "Movimientos de tesorería",
++	"Account scope" : "Ámbito de la cuenta",
++	"Account" : "Cuenta",
++	"Common" : "Común",
++	"Personal" : "Personal",
++	"Select an account" : "Selecciona una cuenta",
++	"Add cash account" : "Añadir cuenta de tesorería",
++	"Declared opening balance" : "Saldo inicial declarado",
++	"Opening balance date" : "Fecha del saldo inicial",
++	"Calculated balance" : "Saldo calculado",
++	"Reconciled balance" : "Saldo conciliado",
++	"No reconciled balance yet." : "Aún no hay un saldo conciliado.",
++	"No cash accounts to display." : "No hay cuentas de tesorería.",
++	"No cash events to display." : "No hay movimientos de tesorería.",
++	"Review account" : "Revisar cuenta",
++	"Confirm account" : "Confirmar cuenta",
++	"Record cash event" : "Registrar movimiento de tesorería",
++	"Review cash event" : "Revisar movimiento de tesorería",
++	"Confirm cash event" : "Confirmar movimiento de tesorería",
++	"Payment" : "Pago",
++	"Receipt of funds" : "Cobro",
++	"Partner contribution" : "Aportación de socio",
++	"Partner withdrawal" : "Retirada de socio",
++	"Partner reimbursement" : "Reembolso a un socio",
++	"Personal advance" : "Anticipo personal",
++	"Internal transfer" : "Traspaso interno",
++	"Partner" : "Socio",
++	"Debt ID" : "ID de la deuda",
++	"Settlement ID" : "ID de la liquidación",
++	"Source account" : "Cuenta de origen",
++	"Destination account" : "Cuenta de destino",
++	"Effect on common cash" : "Efecto sobre la tesorería común",
++	"Load more accounts" : "Cargar más cuentas",
++	"Load more events" : "Cargar más movimientos",
++	"The treasury request failed." : "La solicitud de tesorería ha fallado.",
++	"Amount exceeds the supported range." : "El importe supera el intervalo admitido.",
++	"This treasury operation is not available to you." : "No tienes permiso para esta operación de tesorería.",
++	"A partner reimbursement must link an existing native payment settlement." : "Un reembolso debe vincularse a una liquidación de pago existente.",
++	"A reimbursement must match its existing payment settlement, recipient, date, amount, and currency." : "El reembolso debe coincidir con la liquidación de pago existente en destinatario, fecha, importe y moneda.",
+ 	"Back to internal debts" : "Volver a las deudas internas",
+ 	"Cancellation reason" : "Motivo de cancelación",
+ 	"Cancel debt" : "Cancelar deuda",
+--- a/l10n/es.json
++++ b/l10n/es.json
+@@ -1,5 +1,48 @@
+ {
+ 	"translations": {
++	"Treasury" : "Tesorería",
++	"Cash accounts" : "Cuentas de tesorería",
++	"Review cash accounts and confirmed cash events." : "Consulta las cuentas de tesorería y sus movimientos confirmados.",
++	"Cash accounts and events" : "Cuentas y movimientos de tesorería",
++	"Cash events" : "Movimientos de tesorería",
++	"Account scope" : "Ámbito de la cuenta",
++	"Account" : "Cuenta",
++	"Common" : "Común",
++	"Personal" : "Personal",
++	"Select an account" : "Selecciona una cuenta",
++	"Add cash account" : "Añadir cuenta de tesorería",
++	"Declared opening balance" : "Saldo inicial declarado",
++	"Opening balance date" : "Fecha del saldo inicial",
++	"Calculated balance" : "Saldo calculado",
++	"Reconciled balance" : "Saldo conciliado",
++	"No reconciled balance yet." : "Aún no hay un saldo conciliado.",
++	"No cash accounts to display." : "No hay cuentas de tesorería.",
++	"No cash events to display." : "No hay movimientos de tesorería.",
++	"Review account" : "Revisar cuenta",
++	"Confirm account" : "Confirmar cuenta",
++	"Record cash event" : "Registrar movimiento de tesorería",
++	"Review cash event" : "Revisar movimiento de tesorería",
++	"Confirm cash event" : "Confirmar movimiento de tesorería",
++	"Payment" : "Pago",
++	"Receipt of funds" : "Cobro",
++	"Partner contribution" : "Aportación de socio",
++	"Partner withdrawal" : "Retirada de socio",
++	"Partner reimbursement" : "Reembolso a un socio",
++	"Personal advance" : "Anticipo personal",
++	"Internal transfer" : "Traspaso interno",
++	"Partner" : "Socio",
++	"Debt ID" : "ID de la deuda",
++	"Settlement ID" : "ID de la liquidación",
++	"Source account" : "Cuenta de origen",
++	"Destination account" : "Cuenta de destino",
++	"Effect on common cash" : "Efecto sobre la tesorería común",
++	"Load more accounts" : "Cargar más cuentas",
++	"Load more events" : "Cargar más movimientos",
++	"The treasury request failed." : "La solicitud de tesorería ha fallado.",
++	"Amount exceeds the supported range." : "El importe supera el intervalo admitido.",
++	"This treasury operation is not available to you." : "No tienes permiso para esta operación de tesorería.",
++	"A partner reimbursement must link an existing native payment settlement." : "Un reembolso debe vincularse a una liquidación de pago existente.",
++	"A reimbursement must match its existing payment settlement, recipient, date, amount, and currency." : "El reembolso debe coincidir con la liquidación de pago existente en destinatario, fecha, importe y moneda.",
+ 		"Partner split": "Reparto entre socios",
+ 		"Confirmed split": "Reparto confirmado",
+ 		"This expense has no confirmed partner split.": "Este gasto no tiene un reparto confirmado.",

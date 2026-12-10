@@ -66,7 +66,7 @@ final class CheckLocalWrite {
                 }
                 $result = $apply($state, $uid);
                 $refs = self::ownedReferences($references($result), $prefix);
-                $this->journal->checkpoint($refs);
+                $this->journal->checkpoint($refs + ['check_effect_committed' => true]);
                 return $result;
             }, function () use ($tool, $arguments, $uid, $authorize, &$refs): void {
                 $this->assertGrant($tool, $uid);
