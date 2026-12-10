@@ -13,10 +13,10 @@ const moduleLabels = {
     tasks: 'Tasks', people: 'People', talk: 'Talk', logs: 'Server log', mail: 'Mail', forms: 'Forms',
 }
 
-export function mountConnectionTools(root, request, t) {
+export function mountConnectionTools(root, request, localize) {
     const current = shallowRef(null)
-    const translate = (message, params) => t('mcp', message, params, undefined, { escape: false })
-    const moduleLabel = module => translate(moduleLabels[module] || module)
+    const t = (app, message, params) => localize(app, message, params, undefined, { escape: false })
+    const moduleLabel = module => t('mcp', moduleLabels[module] || module)
 
     async function open(id, trigger) {
         const session = reactive({
@@ -27,7 +27,7 @@ export function mountConnectionTools(root, request, t) {
             query: '',
             expanded: new Set(['files']),
             saving: false,
-            message: translate('Loading tools…'),
+            message: t('mcp', 'Loading tools…'),
         })
         current.value = session
         try {
@@ -36,7 +36,7 @@ export function mountConnectionTools(root, request, t) {
             session.selection = normalizeToolSelection(loaded)
             session.message = ''
         } catch {
-            if (current.value === session) session.message = translate('Could not load this connection’s tools.')
+            if (current.value === session) session.message = t('mcp', 'Could not load this connection’s tools.')
         }
     }
 
@@ -45,29 +45,29 @@ export function mountConnectionTools(root, request, t) {
         const { selection } = session
         const { payload, missingVariants } = toolSelectionPayload(selection)
         if (missingVariants) {
-            session.message = translate('Choose at least one allowed action for {tool}.', { tool: missingVariants.title })
+            session.message = t('mcp', 'Choose at least one allowed action for {tool}.', { tool: missingVariants.title })
             return
         }
         session.saving = true
-        session.message = translate('Saving selection…')
+        session.message = t('mcp', 'Saving selection…')
         try {
             const saved = await request('PUT', session.endpoint, payload, { uncertainWrite: true })
             if (current.value !== session) return
             session.selection = normalizeToolSelection({ ...selection, ...saved })
-            session.message = translate('Tool selection saved.')
+            session.message = t('mcp', 'Tool selection saved.')
         } catch (failure) {
             if (current.value !== session) return
             session.message = failure.message === '409'
-                ? translate('Available tools changed. Reload this selection before saving.')
-                : translate('Could not save this selection. Your changes are still here.')
+                ? t('mcp', 'Available tools changed. Reload this selection before saving.')
+                : t('mcp', 'Could not save this selection. Your changes are still here.')
         } finally {
             if (current.value === session) session.saving = false
         }
     }
 
     function variantLabel(variant) {
-        if (variant === 'share') return translate('People and groups')
-        if (variant === 'link') return translate('Public links')
+        if (variant === 'share') return t('mcp', 'People and groups')
+        if (variant === 'link') return t('mcp', 'Public links')
         return variant
     }
 
@@ -84,7 +84,7 @@ export function mountConnectionTools(root, request, t) {
                 },
             }, { default: () => h('strong', tool.title) }),
             tool.approvedVariants?.length ? h('fieldset', { class: 'mcp-connection-tools__variants' }, [
-                h('legend', translate('Allowed actions')),
+                h('legend', t('mcp', 'Allowed actions')),
                 ...tool.approvedVariants.map(variant => h(NcCheckboxRadioSwitch, {
                     key: variant,
                     value: variant,
@@ -118,30 +118,30 @@ export function mountConnectionTools(root, request, t) {
                 else session.expanded.delete(module)
             },
         }, [
-            h('summary', translate('{catalog} · {count} tools', { catalog: moduleLabel(module), count: tools.length })),
+            h('summary', t('mcp', '{catalog} · {count} tools', { catalog: moduleLabel(module), count: tools.length })),
             ...tools.map(tool => toolRow(session, tool)),
         ]))
         const blocked = selection.blockedTools.filter(matches)
         if (blocked.length) {
             panels.push(h('details', { key: 'blocked', open: !!query }, [
-                h('summary', translate('Blocked by your administrator')),
+                h('summary', t('mcp', 'Blocked by your administrator')),
                 h('ul', blocked.map(tool => h('li', { key: tool.name },
-                    tool.title + ' — ' + (tool.reason || translate('Not available'))))),
+                    tool.title + ' — ' + (tool.reason || t('mcp', 'Not available'))))),
             ]))
         }
-        return panels.length ? panels : h('p', translate('No tools match these filters.'))
+        return panels.length ? panels : h('p', t('mcp', 'No tools match these filters.'))
     }
 
     function dialogContent(session) {
         const { selection } = session
         return [
             h('p', { class: 'mcp-connection-tools__hint' }, session.sharedProfile
-                ? translate('This selection is shared by app-password and other connections that do not identify a separate OAuth client.')
-                : translate('Choose the tools this client may use. Your administrator decides which tools are available.')),
+                ? t('mcp', 'This selection is shared by app-password and other connections that do not identify a separate OAuth client.')
+                : t('mcp', 'Choose the tools this client may use. Your administrator decides which tools are available.')),
             selection ? h(NcTextField, {
                 class: 'mcp-connection-tools__search',
                 type: 'search',
-                label: translate('Search'),
+                label: t('mcp', 'Search'),
                 modelValue: session.query,
                 'onUpdate:modelValue': query => { session.query = query },
             }) : null,
@@ -155,15 +155,15 @@ export function mountConnectionTools(root, request, t) {
         const selected = selection?.tools.length ?? 0
         return [
             selection ? h('div', { class: 'mcp-connection-tools__count', 'aria-live': 'polite' }, [
-                h('div', translate('{selected} of {available} available tools selected', {
+                h('div', t('mcp', '{selected} of {available} available tools selected', {
                     selected, available: selection.allowedTools.length,
                 })),
-                selected === 0 ? h('div', translate('With no data tools selected, only built-in MCP guidance and status tools remain; they reveal no user resources.')) : null,
+                selected === 0 ? h('div', t('mcp', 'With no data tools selected, only built-in MCP guidance and status tools remain; they reveal no user resources.')) : null,
             ]) : null,
             h('div', { class: 'mcp-connection-tools__buttons' }, [
-                h(NcButton, { disabled: session.saving, onClick: dismiss }, { default: () => translate('Cancel') }),
+                h(NcButton, { disabled: session.saving, onClick: dismiss }, { default: () => t('mcp', 'Cancel') }),
                 h(NcButton, { variant: 'primary', disabled: !selection || session.saving, onClick: () => save(session) },
-                    { default: () => translate('Save selection') }),
+                    { default: () => t('mcp', 'Save selection') }),
             ]),
         ]
     }
@@ -174,7 +174,7 @@ export function mountConnectionTools(root, request, t) {
             if (!session) return null
             const dismiss = () => { if (current.value === session) current.value = null }
             return h(NcDialog, {
-                name: translate('Tools for this connection'),
+                name: t('mcp', 'Tools for this connection'),
                 size: 'normal',
                 dialogClasses: 'mcp-connection-tools',
                 contentClasses: 'mcp-connection-tools__content',
