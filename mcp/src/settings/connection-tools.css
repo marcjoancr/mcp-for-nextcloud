@@ -17,6 +17,15 @@
     margin-block: 4px 8px;
 }
 
+.mcp-connection-tools__bulk-all {
+    flex-shrink: 0;
+    margin-block-end: 4px;
+}
+
+.mcp-connection-tools__bulk {
+    font-weight: 600;
+}
+
 #mcp-tool-selection-status:not(:empty) {
     margin-block: 4px 8px;
 }

@@ -8,6 +8,8 @@ import NcTextField from '@nextcloud/vue/components/NcTextField'
 import { normalizeToolSelection, toolSelectionPayload } from './connection-tools-selection.js'
 import './connection-tools.css'
 
+const toolRowId = name => 'mcp-connection-tool-' + name
+
 const moduleLabels = {
     files: 'Files', notes: 'Notes', deck: 'Deck', calendar: 'Calendar', contacts: 'Contacts',
     tasks: 'Tasks', people: 'People', talk: 'Talk', logs: 'Server log', mail: 'Mail', forms: 'Forms',
@@ -46,6 +48,12 @@ export function mountConnectionTools(root, request, localize) {
         const { payload, missingVariants } = toolSelectionPayload(selection)
         if (missingVariants) {
             session.message = t('mcp', 'Choose at least one allowed action for {tool}.', { tool: missingVariants.title })
+            session.query = ''
+            session.expanded.add(missingVariants.module)
+            await nextTick()
+            if (session === current.value) {
+                document.getElementById(toolRowId(missingVariants.name))?.querySelector('fieldset input')?.focus()
+            }
             return
         }
         session.saving = true
@@ -74,7 +82,7 @@ export function mountConnectionTools(root, request, localize) {
     function toolRow(session, tool) {
         const { selection } = session
         const selected = selection.tools.includes(tool.name)
-        return h('div', { class: 'mcp-connection-tools__row', key: tool.name }, [
+        return h('div', { class: 'mcp-connection-tools__row', id: toolRowId(tool.name), key: tool.name }, [
             h(NcCheckboxRadioSwitch, {
                 value: tool.name, modelValue: selection.tools, description: tool.description,
                 disabled: session.saving,
@@ -99,19 +107,37 @@ export function mountConnectionTools(root, request, localize) {
         ])
     }
 
-    function toolGroups(session) {
-        const { selection } = session
-        const query = session.query.trim().toLocaleLowerCase()
-        const matches = tool => !query || [tool.title, tool.description, tool.name, moduleLabel(tool.module)]
-            .some(value => value?.toLocaleLowerCase().includes(query))
+    function bulkToggle(session, tools, label, ariaLabel = label) {
+        const selected = new Set(session.selection.tools)
+        const names = tools.map(tool => tool.name)
+        const count = names.filter(name => selected.has(name)).length
+        return h(NcCheckboxRadioSwitch, {
+            class: 'mcp-connection-tools__bulk',
+            ariaLabel,
+            modelValue: count === names.length,
+            indeterminate: count > 0 && count < names.length,
+            disabled: session.saving,
+            'onUpdate:modelValue': checked => {
+                const updated = new Set(session.selection.tools)
+                for (const name of names) {
+                    if (checked) updated.add(name)
+                    else updated.delete(name)
+                }
+                session.selection.tools = [...updated]
+                session.message = ''
+            },
+        }, { default: () => label })
+    }
+
+    function toolGroups(session, available, blocked, filtered) {
         const groups = new Map()
-        for (const tool of selection.allowedTools.filter(matches)) {
+        for (const tool of available) {
             if (!groups.has(tool.module)) groups.set(tool.module, [])
             groups.get(tool.module).push(tool)
         }
         const panels = Array.from(groups, ([module, tools]) => h('details', {
             key: module,
-            open: !!query || session.expanded.has(module),
+            open: filtered || session.expanded.has(module),
             onToggle: event => {
                 if (session.query.trim()) return
                 if (event.currentTarget.open) session.expanded.add(module)
@@ -119,11 +145,11 @@ export function mountConnectionTools(root, request, localize) {
             },
         }, [
             h('summary', t('mcp', '{catalog} · {count} tools', { catalog: moduleLabel(module), count: tools.length })),
+            bulkToggle(session, tools, t('mcp', 'Select section'), t('mcp', 'Select section {catalog}', { catalog: moduleLabel(module) })),
             ...tools.map(tool => toolRow(session, tool)),
         ]))
-        const blocked = selection.blockedTools.filter(matches)
         if (blocked.length) {
-            panels.push(h('details', { key: 'blocked', open: !!query }, [
+            panels.push(h('details', { key: 'blocked', open: filtered }, [
                 h('summary', t('mcp', 'Blocked by your administrator')),
                 h('ul', blocked.map(tool => h('li', { key: tool.name },
                     tool.title + ' — ' + (tool.reason || t('mcp', 'Not available'))))),
@@ -134,6 +160,11 @@ export function mountConnectionTools(root, request, localize) {
 
     function dialogContent(session) {
         const { selection } = session
+        const query = session.query.trim().toLocaleLowerCase()
+        const matches = tool => !query || [tool.title, tool.description, tool.name, moduleLabel(tool.module)]
+            .some(value => value?.toLocaleLowerCase().includes(query))
+        const available = selection?.allowedTools.filter(matches) ?? []
+        const blocked = selection?.blockedTools.filter(matches) ?? []
         return [
             h('p', { class: 'mcp-connection-tools__hint' }, session.sharedProfile
                 ? t('mcp', 'This selection is shared by app-password and other connections that do not identify a separate OAuth client.')
@@ -145,8 +176,11 @@ export function mountConnectionTools(root, request, localize) {
                 modelValue: session.query,
                 'onUpdate:modelValue': query => { session.query = query },
             }) : null,
+            available.length ? h('div', { class: 'mcp-connection-tools__bulk-all' }, [
+                bulkToggle(session, available, query ? t('mcp', 'Select results') : t('mcp', 'Select all')),
+            ]) : null,
             h('div', { id: 'mcp-tool-selection-status', role: 'status' }, session.message),
-            h('div', { id: 'mcp-tool-selection-list' }, selection ? toolGroups(session) : []),
+            h('div', { id: 'mcp-tool-selection-list' }, selection ? toolGroups(session, available, blocked, !!query) : []),
         ]
     }
 

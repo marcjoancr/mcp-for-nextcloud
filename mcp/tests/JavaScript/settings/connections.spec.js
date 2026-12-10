@@ -247,3 +247,67 @@ test('closing the selector before its opening transition returns focus to the tr
 	await expect(dialog).toBeHidden()
 	await expect(trigger).toBeFocused()
 })
+
+test('bulk selection toggles a section, the catalog and search results without selecting blocked tools', async ({ page, app }) => {
+	const rows = [
+		{ name: 'files_read', module: 'files', title: 'Read file', available: true, selected: true },
+		{ name: 'files_move', module: 'files', title: 'Move file', available: true, selected: false },
+		{ name: 'files_copy', module: 'files', title: 'Move file copy', available: false, selected: false },
+		{ name: 'deck_read', module: 'deck', title: 'Read boards', available: true, selected: false },
+	]
+	const endpoint = '/settings/my/connections/1/tools'
+	app.on('GET', endpoint, () => ({ body: { revision: '0:0', tools: rows } }))
+	app.on('PUT', endpoint, ({ body }) => ({
+		body: { revision: '0:1', tools: rows.map(tool => ({ ...tool, selected: body.tools.includes(tool.name) })) },
+	}))
+	await app.open('/personal')
+	await page.getByRole('button', { name: 'Manage tools for client.example' }).first().click()
+	const dialog = page.getByRole('dialog', { name: 'Tools for this connection' })
+	const section = dialog.getByRole('checkbox', { name: 'Select section Files' })
+	await expect(section).toHaveJSProperty('indeterminate', true)
+	await section.press('Space')
+	await expect(dialog.getByText('2 of 3 available tools selected')).toBeVisible()
+	const all = dialog.getByRole('checkbox', { name: 'Select all', exact: true })
+	await all.press('Space')
+	await expect(dialog.getByText('3 of 3 available tools selected')).toBeVisible()
+	await all.press('Space')
+	await expect(dialog.getByText('0 of 3 available tools selected')).toBeVisible()
+	await all.press('Space')
+
+	await dialog.getByRole('searchbox').fill('Move file')
+	const results = dialog.getByRole('checkbox', { name: 'Select results', exact: true })
+	await expect(results).toBeChecked()
+	await results.press('Space')
+	await expect(dialog.getByText('2 of 3 available tools selected')).toBeVisible()
+	await dialog.getByRole('button', { name: 'Save selection' }).click()
+	await expect(dialog.getByText('Tool selection saved.')).toBeVisible()
+	expect(app.calls.find(call => call.method === 'PUT').body.tools.sort()).toEqual(['deck_read', 'files_read'])
+})
+
+test('bulk selection keeps sharing choices explicit and reveals a missing action on save', async ({ page, app }) => {
+	const rows = [
+		{ name: 'files_share', module: 'files', title: 'Share file', available: true, selected: true, approvedVariants: ['share', 'link'], variants: ['share'] },
+		{ name: 'files_other', module: 'files', title: 'Other sharing tool', available: true, selected: false, approvedVariants: ['share', 'link'], variants: [] },
+	]
+	const endpoint = '/settings/my/connections/0/tools'
+	app.on('GET', endpoint, () => ({ body: { revision: '0:0', tools: rows } }))
+	app.on('PUT', endpoint, ({ body }) => ({ body: { ...body, revision: '0:1' } }))
+	await app.open('/personal')
+	await page.getByRole('button', { name: 'Manage available tools' }).click()
+	const dialog = page.getByRole('dialog', { name: 'Tools for this connection' })
+	await dialog.getByRole('checkbox', { name: 'Select all', exact: true }).press('Space')
+	await dialog.getByRole('searchbox').fill('Share file')
+	await dialog.getByRole('button', { name: 'Save selection' }).click()
+	await expect(dialog.getByRole('status')).toHaveText('Choose at least one allowed action for Other sharing tool.')
+	expect(app.calls.some(call => call.method === 'PUT')).toBe(false)
+	const people = dialog.getByRole('checkbox', { name: 'People and groups' })
+	const links = dialog.getByRole('checkbox', { name: 'Public links' })
+	await expect(people.first()).toBeChecked()
+	await expect(people.last()).toBeFocused()
+	await expect(people.last()).not.toBeChecked()
+	await expect(links.last()).not.toBeChecked()
+	await people.last().press('Space')
+	await dialog.getByRole('button', { name: 'Save selection' }).click()
+	await expect(dialog.getByText('Tool selection saved.')).toBeVisible()
+	expect(app.calls.find(call => call.method === 'PUT').body.variants).toEqual({ files_share: ['share'], files_other: ['share'] })
+})
