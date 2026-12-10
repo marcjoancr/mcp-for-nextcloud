@@ -27,6 +27,8 @@ build() {
     for directory in "$@"; do
         patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$stage/$app" < "$patches/$directory/$app-$upstream_version.patch"
     done
+    # Patching invalidates the publisher's integrity signature.
+    rm -f -- "$stage/$app/appinfo/signature.json"
     local patch_artifact
     patch_artifact=$(find "$stage/$app" -type f \( -name '*.orig' -o -name '*.rej' \) -print -quit)
     if [[ -n "$patch_artifact" ]]; then

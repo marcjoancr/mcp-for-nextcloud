@@ -7,7 +7,7 @@ The companions in this directory add behavior to pinned upstream Nextcloud apps.
 
 ## Reproduce the rehearsal packages
 
-Place the upstream release archives in one directory with their names shown below. Run the assembler from the repository root with GNU tar, patch, gzip, and SHA-256 tools. It verifies all source digests, applies patches in dependency order with zero fuzz, and creates archives with deterministic timestamps, owner and file permissions.
+Place the upstream release archives in one directory with their names shown below. Run the assembler from the repository root with GNU tar, patch, gzip, and SHA-256 tools. It verifies all source digests, applies patches in dependency order with zero fuzz, removes the invalidated upstream integrity signatures, and creates archives with deterministic timestamps, owner and file permissions.
 
 ```bash
 bash native/build-check-companions.sh /path/to/archives /path/to/output
