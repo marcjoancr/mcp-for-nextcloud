@@ -2,6 +2,10 @@
 
 All notable changes to the native Nextcloud app (`mcp/`). Versions follow `mcp/appinfo/info.xml`.
 
+## 2.21.0
+
+- Review commercial and financial items pending for a customer or project, with native record links and per-source access and pagination status.
+
 ## 2.20.2
 
 - Select or clear the available tools for a connection in bulk, by module or from the current search results. Keep sharing actions explicitly selectable.
