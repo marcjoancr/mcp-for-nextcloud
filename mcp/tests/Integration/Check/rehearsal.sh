@@ -6,7 +6,7 @@ umask 077
 
 if (($# != 4)); then
     printf 'Usage: %s COMPANIONS_DIRECTORY MCP_ARCHIVE TASKS_ARCHIVE SCENARIO\n' "$0" >&2
-    printf 'Scenarios: p0 budget company project contracts inventory payments closing renewal tracking intake statement-chain statement-browser pending profitability margin-review transaction-import specialist-cross specialist-maintenance specialist-defect specialist-expense specialist-reimbursement project-price crm-links asset-files asset-files-browser cash-outlook cash-browser procurement procurement-browser accepted-project billing-batch upgrade-budget upgrade-dossier dossier dossier-base dossier-browser integrity business-audit dossier-audit invoice-workflow contract-workflow\n' >&2
+    printf 'Scenarios: p0 budget company project contracts inventory payments closing renewal tracking intake statement-chain statement-browser pending profitability margin-review transaction-import specialist-cross specialist-maintenance specialist-defect specialist-expense specialist-expense-104 specialist-reimbursement project-price crm-links asset-files asset-files-browser cash-outlook cash-browser procurement procurement-browser accepted-project billing-batch upgrade-budget upgrade-dossier dossier dossier-base dossier-browser integrity business-audit dossier-audit invoice-workflow contract-workflow\n' >&2
     exit 2
 fi
 companions=$(realpath -- "$1")
@@ -14,7 +14,7 @@ mcp_package=$(realpath -- "$2")
 tasks_package=$(realpath -- "$3")
 scenario=$4
 case "$scenario" in
-    p0|budget|company|project|contracts|inventory|payments|closing|renewal|tracking|intake|statement-chain|statement-browser|pending|profitability|margin-review|transaction-import|specialist-cross|specialist-maintenance|specialist-defect|specialist-expense|specialist-reimbursement|project-price|crm-links|asset-files|asset-files-browser|cash-outlook|cash-browser|procurement|procurement-browser|accepted-project|billing-batch|upgrade-budget|upgrade-dossier|dossier|dossier-base|dossier-browser|integrity|business-audit|dossier-audit|invoice-workflow|contract-workflow) ;;
+    p0|budget|company|project|contracts|inventory|payments|closing|renewal|tracking|intake|statement-chain|statement-browser|pending|profitability|margin-review|transaction-import|specialist-cross|specialist-maintenance|specialist-defect|specialist-expense|specialist-expense-104|specialist-reimbursement|project-price|crm-links|asset-files|asset-files-browser|cash-outlook|cash-browser|procurement|procurement-browser|accepted-project|billing-batch|upgrade-budget|upgrade-dossier|dossier|dossier-base|dossier-browser|integrity|business-audit|dossier-audit|invoice-workflow|contract-workflow) ;;
     *) printf 'Unknown rehearsal: %s\n' "$scenario" >&2; exit 2 ;;
 esac
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -26,7 +26,12 @@ if [[ "$scenario" == upgrade-dossier ]]; then
     customer_baseline=$(realpath -- "${CHECK_REHEARSAL_CUSTOMER_BASELINE:?Set CHECK_REHEARSAL_CUSTOMER_BASELINE to the CustomerCheck 1.7.0.3 rehearsal archive}")
 fi
 specialist_archives=()
-if [[ "$scenario" == specialist-* ]]; then
+if [[ "$scenario" == specialist-expense-104 ]]; then
+    specialists=$(realpath -- "${CHECK_REHEARSAL_SPECIALIST_ARCHIVES:?Set CHECK_REHEARSAL_SPECIALIST_ARCHIVES to the directory containing the official ExpenseCheck 1.0.4 archive}")
+    native_archive="$specialists/expensecheck-1.0.4.tar.gz"
+    printf '%s  %s\n' 1996c000ad24ab328e6d89640118279f795dae3a7fa15355a4a8d6a6dc2c29d4 "$native_archive" | sha256sum --check
+    specialist_archives+=("expensecheck:$native_archive")
+elif [[ "$scenario" == specialist-* ]]; then
     specialists=$(realpath -- "${CHECK_REHEARSAL_SPECIALIST_ARCHIVES:?Set CHECK_REHEARSAL_SPECIALIST_ARCHIVES to the four pinned app archives}")
     for artifact in \
         'ticketcheck:2.7.0:685466d50811176e81d42cf14b5dc8786b26bfb50bf470e083f65ada9fa6d444' \
@@ -251,6 +256,7 @@ specialist-cross)
 specialist-maintenance) mcp_case specialist-maintenance inventorycheck ;;
 specialist-defect) mcp_case specialist-defect defectcheck ;;
 specialist-expense) mcp_case specialist-expense expensecheck ;;
+specialist-expense-104) mcp_case specialist-expense-104 expensecheck ;;
 specialist-reimbursement) mcp_case specialist-reimbursement budgetcheck ;;
 project-price) mcp_case project-price-report projectcheck ;;
 crm-links) mcp_case customer-project-link customercheck ;;

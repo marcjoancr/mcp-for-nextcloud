@@ -90,6 +90,22 @@ use PHPUnit\Framework\TestCase;
 final class BudgetCheckModuleTest extends TestCase {
     use \OCA\Mcp\Tests\Support\Mcp\AssertsReadablePlans;
 
+    public function testExpenseCheck104DoesNotEnableReimbursementLinks(): void {
+        $resolved = [];
+        $native = new BudgetCheckNativeServices(static function (string $service) use (&$resolved): object {
+            $resolved[] = $service;
+            return new class {
+                public function supportsExpenseReimbursementLinks(): bool {
+                    return true;
+                }
+            };
+        });
+
+        self::assertSame('native_extension_required', $native->reimbursementLinkStatus('1.0.4'));
+        self::assertSame([], $resolved);
+        self::assertSame('available', $native->reimbursementLinkStatus('1.0.3.2'));
+    }
+
     public function testReceiptAttachmentIsDiscoverableAndRequiresFilesRead(): void {
         $tools = BudgetCheckToolCatalog::definitions();
         self::assertArrayHasKey('budgetcheck_attach_transaction_receipt', $tools);
