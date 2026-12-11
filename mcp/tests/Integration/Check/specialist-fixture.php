@@ -235,6 +235,21 @@ function verifyScopedPendingWork(McpClient $client, string $uid): void {
         'documentId' => $doc, 'amountMinor' => 5000, 'requestKey' => 'scoped-pending-payment',
     ]);
 
+    $account = writeTool($client, 'budgetcheck_create_treasury_account', $budget + [
+        'name' => 'Scoped pending cash', 'scope' => 'common', 'currencyCode' => 'EUR',
+        'openingBalanceMinor' => 0, 'openingEffectiveDate' => '2026-01-01',
+    ])['account']['id'];
+    $forecast = $budget + ['accountId' => $account, 'expectedDate' => null];
+    $outgoing = writeTool($client, 'budgetcheck_create_cash_commitment', $forecast + [
+        'direction' => 'outflow', 'amountMinor' => 2000, 'commitmentIdentity' => 'scoped-pending-expected-payment',
+    ], true)['commitment']['id'];
+    $receipts = [];
+    foreach ([50000, 30000, 14000] as $amount) {
+        $receipts[] = writeTool($client, 'budgetcheck_create_cash_commitment', $forecast + [
+            'direction' => 'inflow', 'amountMinor' => $amount, 'commitmentIdentity' => 'scoped-pending-expected-receipt-' . $amount,
+        ], true)['commitment']['id'];
+    }
+
     $projectTool = 'projectcheck_read_project_pending_work';
     $customerTool = 'customercheck_read_customer_pending_work';
     $byProject = readTool($client, $projectTool, $project)['sources'];
@@ -250,9 +265,29 @@ function verifyScopedPendingWork(McpClient $client, string $uid): void {
     check($byCustomer['projects']['nextOffset'] === 1
         && $byCustomer['projects']['items'][0]['sources']['economicDocuments']['items'] === $items,
         'The customer report lost its independent project cursor or returned different economic records.');
+    $expected = $byProject['expectedReceipts'];
+    check($expected['status'] === 'available' && !$expected['hasMore']
+        && array_column($expected['items'], 'id') === $receipts
+        && array_sum(array_column($expected['items'], 'amountMinor')) === 94000
+        && $expected['items'][0]['expectedDate'] === null && $expected['items'][0]['dueState'] === 'unknown_date'
+        && str_contains($expected['items'][0]['recordUrl'], '/apps/budgetcheck/api/workspaces/' . $budget['workspaceId'] . '/treasury/commitments/' . $receipts[0])
+        && $byCustomer['projects']['items'][0]['sources']['expectedReceipts'] === $expected,
+        'The reports disagreed on expected receipts, included an outgoing payment or lost the native record links.');
+    $first = readTool($client, $customerTool, $customer + ['receiptsLimit' => 1])['sources']['projects']['items'][0]['sources']['expectedReceipts'];
+    check($first['status'] === 'available' && $first['items'] === [] && $first['hasMore'] && $first['nextAfterId'] === $outgoing,
+        'Filtering out an expected payment lost the native cursor.');
+    $afterOutgoing = readTool($client, $projectTool, $project + ['receiptsAfterId' => $first['nextAfterId'], 'receiptsLimit' => 1])['sources']['expectedReceipts'];
+    check(array_column($afterOutgoing['items'], 'id') === [$receipts[0]] && $afterOutgoing['nextAfterId'] === $receipts[0],
+        'The project report did not continue the receipt page independently.');
     $next = readTool($client, $customerTool, $customer + ['projectOffset' => 1])['sources']['projects'];
     check(array_column($next['items'], 'projectId') === [$second] && !$next['hasMore'],
         'The exact customer project page returned an unrelated project.');
+    denySpecialistRead($uid, 'budgetcheck_read_treasury_cash_outlook');
+    $restrictedReceipts = readTool($client, $projectTool, $project)['sources'];
+    check($restrictedReceipts['expectedReceipts']['status'] === 'unavailable'
+        && !isset($restrictedReceipts['expectedReceipts']['items'])
+        && $restrictedReceipts['economicDocuments']['items'] === $items,
+        'Removing permission to read cash outlook revealed expected receipts or hid authorized document amounts.');
     denySpecialistRead($uid, 'budgetcheck_read_economic_document');
     $restricted = readTool($client, $projectTool, $project)['sources'];
     check($restricted['economicDocuments']['status'] === 'partial' && $restricted['economicDocuments']['items'] === []
@@ -263,5 +298,5 @@ function verifyScopedPendingWork(McpClient $client, string $uid): void {
     check($scoped['projects']['status'] === 'partial' && $scoped['projects']['items'] === []
         && $scoped['commercialTerms']['items'][0]['id'] === $terms,
         'Removing ProjectCheck access hid commercial work or retained restricted project identities.');
-    echo "Customer and project pending work preserved exact native links, pagination and outstanding amounts, and respected revoked source grants.\n";
+    echo "Customer and project pending work returned separate native expected receipts and outstanding documents, preserved pagination and respected revoked source grants.\n";
 }

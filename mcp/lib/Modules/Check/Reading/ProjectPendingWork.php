@@ -15,6 +15,7 @@ final class ProjectPendingWork {
     private const LINK = 'budgetcheck_read_project_workspace_link';
     private const DOCUMENTS = 'budgetcheck_list_economic_documents';
     private const DOCUMENT = 'budgetcheck_read_economic_document';
+    private const CASH_OUTLOOK = 'budgetcheck_read_treasury_cash_outlook';
 
     public function __construct(private CheckSourceReader $reader, private IURLGenerator $urls) {}
 
@@ -27,6 +28,7 @@ final class ProjectPendingWork {
                 'project' => ['tool' => self::PROJECT, 'status' => 'unavailable'],
                 'workspaceLink' => ['tool' => self::LINK, 'status' => 'not_checked'],
                 'economicDocuments' => ['tool' => self::DOCUMENTS, 'status' => 'not_checked'],
+                'expectedReceipts' => ['tool' => self::CASH_OUTLOOK, 'status' => 'not_checked'],
             ]];
         }
         $record = array_intersect_key($project, array_flip(['id', 'name', 'status', 'projectType', 'commercialPrice', 'endDate', 'customer', 'url']));
@@ -38,6 +40,7 @@ final class ProjectPendingWork {
                 'commercialPriceCoverage' => isset($project['commercialPrice']) ? 'available' : 'unavailable'],
             'workspaceLink' => ['tool' => self::LINK, 'status' => 'unavailable'],
             'economicDocuments' => ['tool' => self::DOCUMENTS, 'status' => 'not_checked'],
+            'expectedReceipts' => ['tool' => self::CASH_OUTLOOK, 'status' => 'not_checked'],
         ];
         $lookup = $this->reader->readAllowed(self::LINK, $scope, $uid);
         if ($lookup === null) {
@@ -55,7 +58,37 @@ final class ProjectPendingWork {
             'url' => $this->urls->linkToRouteAbsolute('budgetcheck.page.dashboard', ['workspaceId' => $workspaceId]),
         ]];
         $sources['economicDocuments'] = $this->documents($workspaceId, $args, $uid);
+        $sources['expectedReceipts'] = $this->expectedReceipts($workspaceId, $args, $uid);
         return $scope + ['sources' => $sources];
+    }
+
+    private function expectedReceipts(int $workspaceId, array $args, string $uid): array {
+        $scope = ['workspaceId' => $workspaceId];
+        $page = $this->reader->readAllowed(self::CASH_OUTLOOK, $scope + [
+            'afterId' => $args['receiptsAfterId'] ?? 0, 'limit' => $args['receiptsLimit'] ?? 5,
+        ], $uid);
+        if (($page['workspaceId'] ?? null) !== $workspaceId) {
+            return ['tool' => self::CASH_OUTLOOK, 'status' => 'unavailable'];
+        }
+        $items = [];
+        $url = $this->urls->linkToRouteAbsolute('budgetcheck.page.treasury', $scope);
+        foreach ($page['items'] as $row) {
+            if ($row['workspaceId'] !== $workspaceId || $row['direction'] !== 'inflow' || $row['state'] !== 'open') {
+                continue;
+            }
+            $items[] = array_intersect_key($row, array_flip([
+                'id', 'accountId', 'accountName', 'concept', 'amountMinor', 'currencyCode', 'currencyDecimals',
+                'direction', 'state', 'expectedDate', 'dueState', 'matchingEventReviewRequired',
+            ])) + [
+                'recordUrl' => $this->urls->linkToRouteAbsolute('budgetcheck.future_cash_commitment.read', $scope + ['commitmentId' => $row['id']]),
+                'url' => $url,
+            ];
+        }
+        // The native page can contain outgoing commitments. Keep its cursor even when none of its rows is a receipt.
+        return [
+            'tool' => self::CASH_OUTLOOK, 'status' => 'available', 'workspaceId' => $workspaceId,
+            'items' => $items, 'nextAfterId' => $page['nextAfterId'], 'hasMore' => $page['hasMore'],
+        ];
     }
 
     private function documents(int $workspaceId, array $args, string $uid): array {

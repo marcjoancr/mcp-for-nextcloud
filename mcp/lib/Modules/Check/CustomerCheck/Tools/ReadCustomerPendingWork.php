@@ -22,13 +22,14 @@ final class ReadCustomerPendingWork implements Tool {
         $offset = ['type' => 'integer', 'minimum' => 0, 'maximum' => 10000];
         return CustomerCheckToolDefinition::build(
             'customercheck_read_customer_pending_work', 'read',
-            'Read pending commercial work and documented amounts for one CustomerCheck company. Uses exact visible links to ProjectCheck customers, projects, BudgetCheck workspaces and ContractCheck records. Each source reports access and pagination independently. Use the project report to continue that project’s document page.',
+            'Read pending commercial work, documented amounts and separately reported expected receipts for one CustomerCheck company. Uses exact visible links to ProjectCheck customers, projects, BudgetCheck workspaces and ContractCheck records. Each source reports access and pagination independently. Use the project report to continue that project’s document or receipt page.',
             CustomerCheckToolDefinition::company() + [
                 'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 20],
                 'dealOffset' => $offset, 'activityOffset' => $offset,
                 'proposalBeforeId' => $id, 'contractBeforeId' => $id,
                 'projectOffset' => $offset, 'projectLimit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 5],
                 'documentsLimit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 10],
+                'receiptsLimit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 10],
             ],
             ['workspaceId', 'companyId'],
         );
