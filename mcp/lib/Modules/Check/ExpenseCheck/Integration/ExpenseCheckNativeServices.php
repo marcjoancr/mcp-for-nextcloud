@@ -10,11 +10,13 @@ namespace OCA\Mcp\Modules\Check\ExpenseCheck\Integration;
 
 use Closure;
 
-/** Lazily resolves only the qualified ExpenseCheck 1.0.3 services and companion facades. */
+/** Lazily resolves the qualified ExpenseCheck services and companion facades. */
 final class ExpenseCheckNativeServices {
     public const APP = 'expensecheck';
     public const VERSION = '1.0.3';
-    public const QUALIFIED_VERSIONS = ['1.0.3', '1.0.3.1', '1.0.3.2'];
+    // The upstream 1.0.4 package still lacks the reimbursable-line persistence correction.
+    public const REIMBURSEMENT_LINK_VERSIONS = [self::VERSION, '1.0.3.1', '1.0.3.2'];
+    public const QUALIFIED_VERSIONS = [...self::REIMBURSEMENT_LINK_VERSIONS, '1.0.4'];
 
     /** @param Closure(string):object $resolve */
     public function __construct(private Closure $resolve) {}

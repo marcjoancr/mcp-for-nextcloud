@@ -445,7 +445,9 @@ final class CheckRegistration {
                 $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->procurementLinkStatus(...),
                 $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->projectMarginStatus(...),
                 $c->get(BudgetCheck\Import\BudgetCheckTransactionImport::class)->nativeStatus(...),
-                $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->reimbursementLinkStatus(...),
+                static fn (): string => $c->get(BudgetCheck\Integration\BudgetCheckNativeServices::class)->reimbursementLinkStatus(
+                    $c->get(IAppManager::class)->getAppVersion(ExpenseCheck\Integration\ExpenseCheckNativeServices::APP),
+                ),
             ));
         $context->registerService(MaintenanceCheck\Integration\MaintenanceCheckNativeServices::class,
             static fn (ContainerInterface $c) => new MaintenanceCheck\Integration\MaintenanceCheckNativeServices($c->get(...)));
