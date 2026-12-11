@@ -20,11 +20,13 @@ final class ReadProjectPendingWork implements Tool {
     public static function definition(): ToolDefinition {
         return ProjectCheckDefinitions::build(
             'projectcheck_read_project_pending_work', 'read',
-            'Read follow-up for an exact ProjectCheck project and its visible linked BudgetCheck workspace. Includes commercial price gaps and a page of outstanding document amounts and expense allocation reviews. Sources can be unavailable independently.',
+            'Read follow-up for an exact ProjectCheck project and its visible linked BudgetCheck workspace. Includes commercial price gaps, outstanding document amounts, expense allocation reviews and a separate page of open expected receipts. Sources can be unavailable independently.',
             [
                 'projectId' => ['type' => 'integer', 'minimum' => 1],
                 'documentsAfterId' => ['type' => 'integer', 'minimum' => 0],
                 'documentsLimit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 10],
+                'receiptsAfterId' => ['type' => 'integer', 'minimum' => 0],
+                'receiptsLimit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 10],
             ],
             ['projectId'],
         );

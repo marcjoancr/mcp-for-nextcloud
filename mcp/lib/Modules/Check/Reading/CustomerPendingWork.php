@@ -84,7 +84,8 @@ final class CustomerPendingWork {
         $partial = false;
         foreach ($page['items'] as $project) {
             $result = $this->projects->read([
-                'projectId' => $project['id'], 'documentsLimit' => $args['documentsLimit'] ?? 5,
+                'projectId' => $project['id'],
+                'documentsLimit' => $args['documentsLimit'] ?? 5, 'receiptsLimit' => $args['receiptsLimit'] ?? 5,
             ], $uid, $customerId);
             if ($result['sources']['project']['status'] !== 'available') {
                 $partial = true;

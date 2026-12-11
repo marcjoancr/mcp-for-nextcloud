@@ -75,6 +75,8 @@ Use `customercheck_read_customer_pending_work` with the CustomerCheck workspace 
 
 Use `projectcheck_read_project_pending_work` with a ProjectCheck project ID. The report shows commercial price gaps and a page of outstanding document amounts or missing visible expense allocations in the linked BudgetCheck workspace. The document cursor is independent for each project. A document amount refers to the current native accounting record. The report never calculates debt from notes or combines amounts across projects.
 
+The `expectedReceipts` source lists open incoming BudgetCheck cash commitments and preserves a missing expected date as `null`. These entries express planned cash inflows. Documented balances appear independently in `economicDocuments`. Both reports accept `receiptsLimit` for each project's receipt page. Continue a specific project's page with `receiptsAfterId` in the project tool. Follow the returned cursor even when a native page contains only payments and therefore yields no receipts.
+
 Each source reports its availability separately. An empty available page and an unavailable source are distinct. A hidden or absent link does not authorize a lookup of the target. An exact native record link is provided when available. The tool preserves the current connection’s underlying source selection and native access checks.
 
 ### Check suite integrations

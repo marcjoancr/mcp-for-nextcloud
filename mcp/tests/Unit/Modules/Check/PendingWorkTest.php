@@ -26,6 +26,15 @@ final class PendingWorkTest extends TestCase {
                         self::assertSame(['workspaceId' => 7, 'afterId' => 8, 'limit' => 3], $args);
                         return ['items' => [['id' => 12], ['id' => 13]], 'nextAfterId' => 13];
                     })(),
+                    'budgetcheck_read_treasury_cash_outlook' => (static function () use ($args): array {
+                        self::assertSame(['workspaceId' => 7, 'afterId' => 1, 'limit' => 2], $args);
+                        return ['workspaceId' => 7, 'items' => [
+                            ['id' => 2, 'workspaceId' => 7, 'direction' => 'inflow', 'state' => 'open', 'amountMinor' => 94000,
+                                'currencyCode' => 'EUR', 'currencyDecimals' => 2, 'expectedDate' => null, 'dueState' => 'unknown_date',
+                                'concept' => 'Expected receipt', 'acceptedPreviewHash' => 'Internal hash'],
+                            ['id' => 3, 'workspaceId' => 7, 'direction' => 'outflow', 'state' => 'open', 'amountMinor' => 10000],
+                        ], 'nextAfterId' => 3, 'hasMore' => true];
+                    })(),
                     'budgetcheck_read_economic_document' => $args['documentId'] === 12
                         ? ['document' => ['id' => 12, 'direction' => 'income', 'reference' => 'INV-12',
                             'totalMinor' => 92000, 'outstandingMinor' => 42000, 'currencyCode' => 'EUR', 'dueDate' => null]]
@@ -34,7 +43,22 @@ final class PendingWorkTest extends TestCase {
                 };
             },
         );
-        $result = $project->read(['projectId' => 5, 'documentsAfterId' => 8, 'documentsLimit' => 3], 'alice');
+        $result = $project->read([
+            'projectId' => 5, 'documentsAfterId' => 8, 'documentsLimit' => 3,
+            'receiptsAfterId' => 1, 'receiptsLimit' => 2,
+        ], 'alice');
+        $receipts = $result['sources']['expectedReceipts'] ?? [];
+        self::assertSame('available', $receipts['status'] ?? null);
+        self::assertSame(3, $receipts['nextAfterId']);
+        self::assertTrue($receipts['hasMore']);
+        self::assertSame([2], array_column($receipts['items'], 'id'));
+        $receipt = $receipts['items'][0];
+        self::assertSame(94000, $receipt['amountMinor']);
+        self::assertNull($receipt['expectedDate']);
+        self::assertSame('unknown_date', $receipt['dueState']);
+        self::assertArrayNotHasKey('outstandingMinor', $receipt);
+        self::assertArrayNotHasKey('acceptedPreviewHash', $receipt);
+        self::assertSame('https://nextcloud.test/budgetcheck.future_cash_commitment.read?workspaceId=7&commitmentId=2', $receipt['recordUrl']);
         self::assertSame('commercial_price_unknown', $result['sources']['project']['reason']);
         self::assertArrayNotHasKey('description', $result['sources']['project']['record']);
         $docs = $result['sources']['economicDocuments'];
@@ -56,6 +80,7 @@ final class PendingWorkTest extends TestCase {
         self::assertNull($result['project']['reason']);
         self::assertSame('not_visible_or_missing', $result['workspaceLink']['status']);
         self::assertSame('not_checked', $result['economicDocuments']['status']);
+        self::assertSame('not_checked', $result['expectedReceipts']['status'] ?? null);
     }
 
     public function testCustomerKeepsCommercialResultsWhenProjectAccessIsUnavailable(): void {
@@ -107,7 +132,24 @@ final class PendingWorkTest extends TestCase {
         self::assertSame(7, $projects['nextOffset']);
     }
 
-    public function testFullyPaidIncomeIsAnAvailableEmptyPage(): void {
+    public function testAPageWithOnlyExpectedPaymentsKeepsTheNativeCursor(): void {
+        [$report] = $this->reports(static fn (string $tool): array => match ($tool) {
+            'projectcheck_read_project' => ['project' => ['id' => 5]],
+            'budgetcheck_read_project_workspace_link' => ['link' => ['id' => 13, 'projectId' => 5, 'workspaceId' => 7]],
+            'budgetcheck_list_economic_documents' => ['items' => [], 'nextAfterId' => null],
+            'budgetcheck_read_treasury_cash_outlook' => ['workspaceId' => 7, 'items' => [
+                ['id' => 11, 'workspaceId' => 7, 'direction' => 'outflow', 'state' => 'open', 'amountMinor' => 10000],
+            ], 'nextAfterId' => 11, 'hasMore' => true],
+            default => self::fail('Unexpected source ' . $tool),
+        });
+        $receipts = $report->read(['projectId' => 5, 'receiptsLimit' => 1], 'alice')['sources']['expectedReceipts'] ?? [];
+        self::assertSame('available', $receipts['status'] ?? null);
+        self::assertSame([], $receipts['items']);
+        self::assertSame(11, $receipts['nextAfterId']);
+        self::assertTrue($receipts['hasMore']);
+    }
+
+    public function testFullyPaidIncomeIsAnAvailableEmptyPageEvenWithoutCashOutlookAccess(): void {
         [$report] = $this->reports(static fn (string $tool): array => match ($tool) {
             'projectcheck_read_project' => ['project' => ['id' => 5]],
             'budgetcheck_read_project_workspace_link' => ['link' => ['id' => 13, 'projectId' => 5, 'workspaceId' => 7]],
@@ -116,11 +158,14 @@ final class PendingWorkTest extends TestCase {
                 'id' => 12, 'direction' => 'income', 'totalMinor' => 1000, 'outstandingMinor' => 0,
             ]],
             default => self::fail('Unexpected source ' . $tool),
-        });
-        $docs = $report->read(['projectId' => 5], 'alice')['sources']['economicDocuments'];
+        }, static fn (string $uid, string $tool): bool => $tool !== 'budgetcheck_read_treasury_cash_outlook');
+        $sources = $report->read(['projectId' => 5], 'alice')['sources'];
+        $docs = $sources['economicDocuments'];
         self::assertSame('available', $docs['status']);
         self::assertSame([], $docs['items']);
         self::assertNull($docs['nextAfterId']);
+        self::assertSame('unavailable', $sources['expectedReceipts']['status'] ?? null);
+        self::assertArrayNotHasKey('items', $sources['expectedReceipts']);
     }
 
     public function testCompanyWithoutReadAccessDoesNotQueryDependentSources(): void {
