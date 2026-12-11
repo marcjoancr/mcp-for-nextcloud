@@ -69,6 +69,14 @@ write access to the CustomerCheck workspace, and native ProjectCheck app and
 customer access. Separate tools read or detach the same link under both apps’
 permissions and keep the original ProjectCheck customer.
 
+### Pending work by company or project
+
+Use `customercheck_read_customer_pending_work` with the CustomerCheck workspace and company IDs. It returns visible commercial follow-up, including open opportunities, unfinished activities, proposals awaiting recorded acceptance, recurring terms with an unconfirmed start, and linked contracts. It follows the native CustomerCheck link to the ProjectCheck customer and pages that customer’s accessible projects.
+
+Use `projectcheck_read_project_pending_work` with a ProjectCheck project ID. The report shows commercial price gaps and a page of outstanding document amounts or missing visible expense allocations in the linked BudgetCheck workspace. The document cursor is independent for each project. A document amount refers to the current native accounting record. The report never calculates debt from notes or combines amounts across projects.
+
+Each source reports its availability separately. An empty available page and an unavailable source are distinct. A hidden or absent link does not authorize a lookup of the target. An exact native record link is provided when available. The tool preserves the current connection’s underlying source selection and native access checks.
+
 ### Check suite integrations
 
 The five core Check integrations use companion packages assembled by `native/build-check-companions.sh` for the capabilities that require native changes. The source repository maintains the delivery matrix, tool inventory and declared grants.

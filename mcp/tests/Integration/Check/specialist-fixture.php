@@ -206,3 +206,62 @@ function verifyExpense104(McpClient $client, string $uid): void {
     check(!$client->tool($file, $filing)->ok(), 'Receipt filing bypassed the supplemental Files permission.');
     echo "Official ExpenseCheck 1.0.4 lists only own expenses and receipts, creates and files once on replay, and enforces the Files and native capability gates.\n";
 }
+
+function verifyScopedPendingWork(McpClient $client, string $uid): void {
+    $projectCheckClient = writeTool($client, 'projectcheck_create_customer', ['name' => 'Scoped pending client'])['customer']['id'];
+    $crmWorkspace = readTool($client, 'customercheck_list_workspaces')['workspaces'][0]['id'];
+    $company = writeTool($client, 'customercheck_create_company', ['workspaceId' => $crmWorkspace, 'name' => 'Scoped pending client', 'country' => 'ES'])['company']['id'];
+    $customer = ['workspaceId' => $crmWorkspace, 'companyId' => $company];
+    writeTool($client, 'customercheck_link_projectcheck_customer', $customer + ['existingPcCustomerId' => $projectCheckClient]);
+    $terms = writeTool($client, 'customercheck_append_commercial_terms', $customer + [
+        'expectedRevision' => 0, 'priceStatus' => 'agreed', 'amountCents' => 30000,
+        'billingCadence' => 'monthly', 'effectiveDateStatus' => 'unknown',
+    ])['seriesId'];
+    $project = ['projectId' => writeTool($client, 'projectcheck_create_project', ['customerId' => $projectCheckClient, 'name' => 'Scoped pending project'])['project']['id']];
+    $second = writeTool($client, 'projectcheck_create_project', ['customerId' => $projectCheckClient, 'name' => 'Second scoped project'])['project']['id'];
+    writeTool($client, 'projectcheck_create_internal_project', ['name' => 'Unrelated internal work']);
+    $budget = ['workspaceId' => writeTool($client, 'budgetcheck_create_workspace', [
+        'name' => 'Scoped pending economic records', 'type' => 'project', 'currencyCode' => 'EUR',
+        'projectStartDate' => '2026-01-01', 'projectEndDate' => '2026-12-31',
+    ])['workspace']['id']];
+    writeTool($client, 'budgetcheck_link_project_workspace', $project + $budget + ['requestKey' => 'scoped-pending-link']);
+    $counterparty = writeTool($client, 'budgetcheck_create_counterparty', $budget + ['name' => 'Scoped pending payer'])['payee']['id'];
+    $doc = writeTool($client, 'budgetcheck_create_economic_document', $budget + [
+        'counterpartyPayeeId' => $counterparty, 'direction' => 'income', 'reference' => 'PENDING-FIXTURE',
+        'issueDate' => '2026-11-15', 'requestKey' => 'scoped-pending-document',
+        'lines' => [['description' => 'Synthetic service', 'baseMinor' => 10000, 'taxMinor' => 2100]],
+    ])['document']['id'];
+    writeTool($client, 'budgetcheck_record_economic_document_payment', $budget + [
+        'documentId' => $doc, 'amountMinor' => 5000, 'requestKey' => 'scoped-pending-payment',
+    ]);
+
+    $projectTool = 'projectcheck_read_project_pending_work';
+    $customerTool = 'customercheck_read_customer_pending_work';
+    $byProject = readTool($client, $projectTool, $project)['sources'];
+    $byCustomer = readTool($client, $customerTool, $customer + ['projectLimit' => 1])['sources'];
+    $items = $byProject['economicDocuments']['items'];
+    check($byProject['project']['reason'] === 'commercial_price_unknown'
+        && count($items) === 1 && $items[0]['id'] === $doc && $items[0]['outstandingMinor'] === 7100
+        && $items[0]['reasons'] === ['collection_pending']
+        && str_contains($items[0]['recordUrl'], '/apps/budgetcheck/api/workspaces/' . $budget['workspaceId'] . '/documents/' . $doc)
+        && str_contains($byCustomer['commercialTerms']['items'][0]['recordUrl'], '/commercial-terms')
+        && $byCustomer['commercialTerms']['items'][0]['id'] === $terms,
+        'The new reports lost a scoped native identity, URL or the exact outstanding amount.');
+    check($byCustomer['projects']['nextOffset'] === 1
+        && $byCustomer['projects']['items'][0]['sources']['economicDocuments']['items'] === $items,
+        'The customer report lost its independent project cursor or returned different economic records.');
+    $next = readTool($client, $customerTool, $customer + ['projectOffset' => 1])['sources']['projects'];
+    check(array_column($next['items'], 'projectId') === [$second] && !$next['hasMore'],
+        'The exact customer project page returned an unrelated project.');
+    denySpecialistRead($uid, 'budgetcheck_read_economic_document');
+    $restricted = readTool($client, $projectTool, $project)['sources'];
+    check($restricted['economicDocuments']['status'] === 'partial' && $restricted['economicDocuments']['items'] === []
+        && $restricted['project']['status'] === 'available',
+        'The project report retained restricted document data or equated inaccessible details with full coverage.');
+    denySpecialistRead($uid, 'projectcheck_read_project');
+    $scoped = readTool($client, $customerTool, $customer)['sources'];
+    check($scoped['projects']['status'] === 'partial' && $scoped['projects']['items'] === []
+        && $scoped['commercialTerms']['items'][0]['id'] === $terms,
+        'Removing ProjectCheck access hid commercial work or retained restricted project identities.');
+    echo "Customer and project pending work preserved exact native links, pagination and outstanding amounts, and respected revoked source grants.\n";
+}

@@ -30,6 +30,15 @@ final class CheckSourceReader {
         return ($result['isError'] ?? false) ? null : ($result['structuredContent'] ?? null);
     }
 
+    /** Reads a source only if the connection currently exposes it. */
+    public function readAllowed(string $name, array $args, string $uid): ?array {
+        try {
+            return $this->allows($uid, $name) ? $this->read($name, $args, $uid) : null;
+        } catch (\OCA\Mcp\Access\Policy\PolicyUnavailable) {
+            return null;
+        }
+    }
+
     public function allows(string $uid, string $name): bool {
         return ($this->allows)($uid, $name);
     }

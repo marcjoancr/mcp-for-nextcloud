@@ -2363,7 +2363,7 @@ $policy = Server::get(GrantPolicy::class);
 $test = $argv[2] ?? '';
 $mode = $argv[1] ?? '';
 if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' || $mode === 'seed-history-upgrade' || $mode === 'verify-history-upgrade' || $mode === 'verify-ui-amount-revision' || $mode === 'expense-splits' || $mode === 'verify-ui-split' || $mode === 'treasury' || $mode === 'verify-ui-treasury' || $mode === 'statements' || $mode === 'verify-ui-statement' || $mode === 'economic-documents' || $mode === 'verify-ui-economic-document' || $mode === 'annual-plans' || $mode === 'verify-ui-annual-plan' || $mode === 'customer-terms' || $mode === 'verify-ui-customer-terms' || $mode === 'project-details' || $mode === 'verify-ui-project-details' || $mode === 'contract-draft' || $mode === 'verify-ui-contract-draft' || $mode === 'project-links' || $mode === 'verify-ui-project-links'
-    || in_array($mode, ['inventory-cycle-count', 'verify-ui-inventory-cycle', 'inventory-asset', 'verify-ui-inventory-asset', 'inventory-operations', 'budget-pending-work', 'budget-month-close', 'contract-renewal-task', 'budget-payment-void',
+    || in_array($mode, ['inventory-cycle-count', 'verify-ui-inventory-cycle', 'inventory-asset', 'verify-ui-inventory-asset', 'inventory-operations', 'budget-pending-work', 'scoped-pending', 'budget-month-close', 'contract-renewal-task', 'budget-payment-void',
         'customer-proposals', 'verify-ui-customer-proposals', 'inventory-tracking', 'project-onboarding', 'contract-economic-link',
         'budget-atomic-intake', 'budget-statement-chain', 'seed-statement-chain', 'verify-ui-statement-chain',
         'project-price-report', 'customer-project-link', 'inventory-asset-files', 'seed-asset-files', 'verify-ui-asset-files', 'budget-cash-commitments', 'seed-cash-browser', 'verify-ui-cash-browser', 'procurement-link', 'project-billing-batch', 'accepted-proposal-project',
@@ -2373,6 +2373,7 @@ if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' ||
     $policy->setGrant($uid, 'files', 'read', true);
     $modules = match ($mode) {
         'invoice-workflow' => ['budgetcheck', 'files'],
+        'scoped-pending' => ['customercheck', 'projectcheck', 'budgetcheck'],
         'specialist-maintenance' => ['inventorycheck', 'maintenancecheck'],
         'specialist-defect' => ['defectcheck', 'ticketcheck'],
         'specialist-expense' => ['expensecheck', 'projectcheck'],
@@ -2391,7 +2392,7 @@ if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' ||
     if (in_array($mode, ['procurement-link', 'seed-procurement-browser', 'verify-procurement-browser'], true)) {
         $policy->setGrant($uid, 'inventorycheck', 'read', true);
     }
-    if (in_array($mode, ['customer-project-link', 'accepted-proposal-project', 'commercial-dossier', 'commercial-dossier-audit', 'seed-dossier-browser', 'verify-dossier-browser'], true)) {
+    if (in_array($mode, ['scoped-pending', 'customer-project-link', 'accepted-proposal-project', 'commercial-dossier', 'commercial-dossier-audit', 'seed-dossier-browser', 'verify-dossier-browser'], true)) {
         $policy->setGrant($uid, 'projectcheck', 'link_customer', true);
     }
     if (in_array($mode, ['budget-atomic-intake', 'invoice-workflow'], true)) {
@@ -2768,6 +2769,8 @@ if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' ||
         echo "Native CustomerCheck dossier opened exact MCP links and its reviewed correction was read back through MCP.\n";
     } elseif ($mode === 'commercial-dossier-audit') {
         verifyCommercialDossier($client, $uid, false, true);
+    } elseif ($mode === 'scoped-pending') {
+        verifyScopedPendingWork($client, $uid);
     } elseif ($mode === 'transaction-import') {
         verifyTransactionImport($client, $uid);
     } elseif ($mode === 'specialist-maintenance') {

@@ -6,7 +6,7 @@ umask 077
 
 if (($# != 4)); then
     printf 'Usage: %s COMPANIONS_DIRECTORY MCP_ARCHIVE TASKS_ARCHIVE SCENARIO\n' "$0" >&2
-    printf 'Scenarios: p0 budget company project contracts inventory payments closing renewal tracking intake statement-chain statement-browser pending profitability margin-review transaction-import specialist-cross specialist-maintenance specialist-defect specialist-expense specialist-expense-104 specialist-reimbursement project-price crm-links asset-files asset-files-browser cash-outlook cash-browser procurement procurement-browser accepted-project billing-batch upgrade-budget upgrade-dossier dossier dossier-base dossier-browser integrity business-audit dossier-audit invoice-workflow contract-workflow\n' >&2
+    printf 'Scenarios: p0 budget company project contracts inventory payments closing renewal tracking intake statement-chain statement-browser pending scoped-pending profitability margin-review transaction-import specialist-cross specialist-maintenance specialist-defect specialist-expense specialist-expense-104 specialist-reimbursement project-price crm-links asset-files asset-files-browser cash-outlook cash-browser procurement procurement-browser accepted-project billing-batch upgrade-budget upgrade-dossier dossier dossier-base dossier-browser integrity business-audit dossier-audit invoice-workflow contract-workflow\n' >&2
     exit 2
 fi
 companions=$(realpath -- "$1")
@@ -14,7 +14,7 @@ mcp_package=$(realpath -- "$2")
 tasks_package=$(realpath -- "$3")
 scenario=$4
 case "$scenario" in
-    p0|budget|company|project|contracts|inventory|payments|closing|renewal|tracking|intake|statement-chain|statement-browser|pending|profitability|margin-review|transaction-import|specialist-cross|specialist-maintenance|specialist-defect|specialist-expense|specialist-expense-104|specialist-reimbursement|project-price|crm-links|asset-files|asset-files-browser|cash-outlook|cash-browser|procurement|procurement-browser|accepted-project|billing-batch|upgrade-budget|upgrade-dossier|dossier|dossier-base|dossier-browser|integrity|business-audit|dossier-audit|invoice-workflow|contract-workflow) ;;
+    p0|budget|company|project|contracts|inventory|payments|closing|renewal|tracking|intake|statement-chain|statement-browser|pending|scoped-pending|profitability|margin-review|transaction-import|specialist-cross|specialist-maintenance|specialist-defect|specialist-expense|specialist-expense-104|specialist-reimbursement|project-price|crm-links|asset-files|asset-files-browser|cash-outlook|cash-browser|procurement|procurement-browser|accepted-project|billing-batch|upgrade-budget|upgrade-dossier|dossier|dossier-base|dossier-browser|integrity|business-audit|dossier-audit|invoice-workflow|contract-workflow) ;;
     *) printf 'Unknown rehearsal: %s\n' "$scenario" >&2; exit 2 ;;
 esac
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -246,6 +246,7 @@ intake) mcp_case budget-atomic-intake budgetcheck ;;
 statement-chain) mcp_case budget-statement-chain budgetcheck ;;
 statement-browser) run_case budgetcheck seed-statement-chain budgetcheck-statement-chain verify-ui-statement-chain ;;
 pending) mcp_case budget-pending-work budgetcheck ;;
+scoped-pending) mcp_case scoped-pending customercheck ;;
 profitability) mcp_case project-profitability budgetcheck ;;
 margin-review) mcp_case project-margin-review budgetcheck ;;
 transaction-import) mcp_case transaction-import budgetcheck ;;
