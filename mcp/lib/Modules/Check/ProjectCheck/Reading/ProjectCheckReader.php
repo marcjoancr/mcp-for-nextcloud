@@ -26,9 +26,28 @@ final class ProjectCheckReader {
         $this->access->assertAppAccess($uid);
         $query = trim($args['query'] ?? '');
         $limit = $args['limit'] ?? 20;
-        $projects = ProjectCheckErrors::run(fn (): array => $this->native->projects()->searchProjects($query, $uid, $limit + 1));
-        $items = array_map(ProjectCheckRecords::projectSummary(...), array_slice($projects, 0, $limit));
-        return ['items' => $items, 'hasMore' => count($projects) > $limit];
+        if (!isset($args['customerId'])) {
+            if (isset($args['offset'])) {
+                throw new \InvalidArgumentException('Choose an exact customer ID to page the project search.');
+            }
+            $projects = ProjectCheckErrors::run(fn (): array => $this->native->projects()->searchProjects($query, $uid, $limit + 1));
+            return [
+                'items' => array_map(ProjectCheckRecords::projectSummary(...), array_slice($projects, 0, $limit)),
+                'hasMore' => count($projects) > $limit,
+            ];
+        }
+        $this->access->requireVisibleCustomer($uid, $args['customerId']);
+        $offset = $args['offset'] ?? 0;
+        $projects = ProjectCheckErrors::run(fn (): array => $this->native->projects()->getUserScopedProjects($uid, [
+            'customer_id' => $args['customerId'], 'search' => $query, 'limit' => $limit + 1,
+            'offset' => $offset, 'sort' => 'id', 'direction' => 'ASC',
+        ]));
+        $hasMore = count($projects) > $limit;
+        return [
+            'items' => array_map(ProjectCheckRecords::projectSummary(...), array_slice($projects, 0, $limit)),
+            'hasMore' => $hasMore,
+            'nextOffset' => $hasMore && $offset + $limit <= 10000 ? $offset + $limit : null,
+        ];
     }
 
     public function listWithoutCommercialPrice(array $args, string $uid): array {

@@ -15,9 +15,11 @@ final class SearchProjects implements Tool {
         return ProjectCheckDefinitions::build(
             'projectcheck_search_projects',
             'read',
-            'Search projects the current user can access.',
+            'Search projects the current user can access. An exact visible customer ID enables scoped pagination.',
             [
                 'query' => ['type' => 'string', 'minLength' => 0, 'maxLength' => 255],
+                'customerId' => ['type' => 'integer', 'minimum' => 1],
+                'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 10000],
                 'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
             ],
             ['query'],

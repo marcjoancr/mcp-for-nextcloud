@@ -12,6 +12,7 @@ use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListWorkspaces;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\SearchCompanies;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCompany;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCommercialDossier;
+use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadCustomerPendingWork;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ReadDossierLinkHistory;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListContacts;
 use OCA\Mcp\Modules\Check\CustomerCheck\Tools\ListDeals;
@@ -60,6 +61,7 @@ final class CustomerCheckToolCatalog {
             SearchCompanies::class,
             ReadCompany::class,
             ReadCommercialDossier::class,
+            ReadCustomerPendingWork::class,
             ReadDossierLinkHistory::class,
             ListContacts::class,
             ListDeals::class,

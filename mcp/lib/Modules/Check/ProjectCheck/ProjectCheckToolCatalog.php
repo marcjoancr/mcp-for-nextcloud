@@ -12,6 +12,7 @@ use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateOwnTimeEntry;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\UpdateOwnTimeEntry;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListOwnTimeEntries;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProject;
+use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ReadProjectPendingWork;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\SearchProjects;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\ListProjectsWithoutCommercialPrice;
 use OCA\Mcp\Modules\Check\ProjectCheck\Tools\CreateProject;
@@ -38,6 +39,7 @@ final class ProjectCheckToolCatalog {
             SearchProjects::class,
             ListProjectsWithoutCommercialPrice::class,
             ReadProject::class,
+            ReadProjectPendingWork::class,
             ListOwnTimeEntries::class,
             CreateOwnTimeEntry::class,
             UpdateOwnTimeEntry::class,

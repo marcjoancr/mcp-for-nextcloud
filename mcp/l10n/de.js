@@ -1,6 +1,8 @@
 OC.L10N.register(
     "mcp",
     {
+    "Read pending work for a CustomerCheck company": "Offene Aufgaben eines CustomerCheck-Unternehmens lesen",
+    "Read pending work for a ProjectCheck project": "Offene Aufgaben eines ProjectCheck-Projekts lesen",
     "Accept a CustomerCheck proposal version": "Eine CustomerCheck-Angebotsversion annehmen",
     "Activate a ContractCheck contract": "Einen ContractCheck-Vertrag aktivieren",
     "Add a ContractCheck cost": "Kosten in ContractCheck erfassen",

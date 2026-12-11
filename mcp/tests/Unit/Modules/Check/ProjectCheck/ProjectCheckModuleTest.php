@@ -68,10 +68,13 @@ final class ProjectCheckModuleTest extends TestCase {
         [$module] = $this->fixture();
         $definitions = $module->definitions();
 
-        self::assertCount(19, $definitions);
-        self::assertSame(array_fill(0, 19, 'projectcheck'), array_column($definitions, 'module'));
-        self::assertSame(array_fill(0, 19, 'projectcheck'), array_column($definitions, 'app'));
+        self::assertCount(20, $definitions);
+        self::assertSame(array_fill(0, count($definitions), 'projectcheck'), array_column($definitions, 'module'));
+        self::assertSame(array_fill(0, count($definitions), 'projectcheck'), array_column($definitions, 'app'));
         self::assertContains('query', ProjectCheckToolCatalog::definition('projectcheck_search_projects')['inputSchema']['required']);
+        $pending = ProjectCheckToolCatalog::definition('projectcheck_read_project_pending_work');
+        self::assertSame('read', $pending['operation']);
+        self::assertArrayNotHasKey('confirm', $pending['inputSchema']['properties']);
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'read'));
         self::assertFalse(GrantPolicy::defaultGranted('projectcheck', 'create'));
         self::assertArrayNotHasKey('hourly_rate', ProjectCheckToolCatalog::definition('projectcheck_create_own_time_entry')['inputSchema']['properties']);

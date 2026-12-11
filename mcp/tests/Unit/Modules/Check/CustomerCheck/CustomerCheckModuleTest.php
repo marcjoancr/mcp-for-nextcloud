@@ -82,7 +82,9 @@ final class CustomerCheckModuleTest extends TestCase {
         foreach ($module->definitions() as $definition) {
             $published[$definition['name']] = ToolPublication::present($definition);
         }
-        self::assertCount(25, $published);
+        self::assertCount(26, $published);
+        self::assertTrue($published['customercheck_read_customer_pending_work']['annotations']['readOnlyHint']);
+        self::assertArrayNotHasKey('confirm', $published['customercheck_read_customer_pending_work']['inputSchema']['properties']);
         self::assertTrue($published['customercheck_read_commercial_dossier']['annotations']['readOnlyHint']);
         self::assertTrue($published['customercheck_search_companies']['annotations']['readOnlyHint']);
         self::assertFalse($published['customercheck_create_company']['annotations']['readOnlyHint']);

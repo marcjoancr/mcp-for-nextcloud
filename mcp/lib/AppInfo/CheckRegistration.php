@@ -9,6 +9,8 @@ namespace OCA\Mcp\AppInfo;
 
 use OCA\Mcp\Modules\Check\Access\CheckWriteGrants;
 use OCA\Mcp\Modules\Check\Reading\CheckSourceReader;
+use OCA\Mcp\Modules\Check\Reading\CustomerPendingWork;
+use OCA\Mcp\Modules\Check\Reading\ProjectPendingWork;
 use OCA\Mcp\Mcp\Tools\ToolRegistry;
 use OCA\Mcp\Modules\Check\CustomerCheck;
 use OCA\Mcp\Modules\Check\ProjectCheck;
@@ -76,6 +78,15 @@ final class CheckRegistration {
                 static fn (string $name, array $args, string $uid): array => $c->get(ToolRegistry::class)->call($name, $args, $uid),
                 static fn (string $uid, string $name): bool => $c->get(ToolRegistry::class)->allowsTool($uid, $name),
             ));
+        $context->registerService(ProjectPendingWork::class,
+            static fn (ContainerInterface $c) => new ProjectPendingWork(
+                $c->get(CheckSourceReader::class), $c->get(\OCP\IURLGenerator::class),
+            ));
+        $context->registerService(CustomerPendingWork::class,
+            static fn (ContainerInterface $c) => new CustomerPendingWork(
+                $c->get(CheckSourceReader::class), $c->get(ProjectPendingWork::class),
+                $c->get(\OCP\IURLGenerator::class),
+            ));
         $context->registerService(CustomerCheck\Reading\CommercialDossier::class,
             static function (ContainerInterface $c): CustomerCheck\Reading\CommercialDossier {
                 $reader = $c->get(CheckSourceReader::class);
@@ -90,6 +101,7 @@ final class CheckRegistration {
                 'customercheck_search_companies' => static fn () => $c->get(CustomerCheck\Tools\SearchCompanies::class),
                 'customercheck_read_company' => static fn () => $c->get(CustomerCheck\Tools\ReadCompany::class),
                 'customercheck_read_commercial_dossier' => static fn () => $c->get(CustomerCheck\Tools\ReadCommercialDossier::class),
+                'customercheck_read_customer_pending_work' => static fn () => $c->get(CustomerCheck\Tools\ReadCustomerPendingWork::class),
                 'customercheck_read_dossier_link_history' => static fn () => $c->get(CustomerCheck\Tools\ReadDossierLinkHistory::class),
                 'customercheck_list_contacts' => static fn () => $c->get(CustomerCheck\Tools\ListContacts::class),
                 'customercheck_list_deals' => static fn () => $c->get(CustomerCheck\Tools\ListDeals::class),
