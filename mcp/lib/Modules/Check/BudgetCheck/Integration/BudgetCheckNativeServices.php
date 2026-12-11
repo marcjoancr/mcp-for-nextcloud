@@ -9,6 +9,7 @@ declare(strict_types=1);
 namespace OCA\Mcp\Modules\Check\BudgetCheck\Integration;
 
 use Closure;
+use OCA\Mcp\Modules\Check\ExpenseCheck\Integration\ExpenseCheckNativeServices;
 
 final class BudgetCheckNativeServices {
     public const APP = 'budgetcheck';
@@ -94,7 +95,10 @@ final class BudgetCheckNativeServices {
         return ($this->resolve)('OCA\\BudgetCheck\\Service\\ExpenseReimbursementLinkService');
     }
 
-    public function reimbursementLinkStatus(): string {
+    public function reimbursementLinkStatus(string $expenseCheckVersion): string {
+        if (!in_array($expenseCheckVersion, ExpenseCheckNativeServices::REIMBURSEMENT_LINK_VERSIONS, true)) {
+            return 'native_extension_required';
+        }
         try {
             return $this->reimbursementLinks()->supportsExpenseReimbursementLinks() ? 'available' : 'native_schema_pending';
         } catch (\Throwable) {

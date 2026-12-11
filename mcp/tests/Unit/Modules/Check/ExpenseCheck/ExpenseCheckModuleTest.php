@@ -148,8 +148,22 @@ final class ExpenseCheckModuleTest extends TestCase {
         }
     }
 
+    public function testVersion104ExposesOwnOperationsWithoutTheAllocationFacade(): void {
+        [$module, $native] = $this->fixture(version: '1.0.4', projectTotalsAvailable: false);
+        self::assertTrue($module->permits('alice'));
+        self::assertSame([
+            'expensecheck_list_own_expenses', 'expensecheck_list_own_receipt_items',
+            'expensecheck_create_own_expense_draft', 'expensecheck_file_own_inbox_receipt',
+        ], array_column($module->definitions(), 'name'));
+        $module->call('expensecheck_list_own_expenses', ['limit' => 1], 'alice');
+        self::assertSame([null, 'alice', null, 2, 0], $native->calls['findFiltered'][0]);
+
+        [$denied] = $this->fixture(version: '1.0.4', allowed: false);
+        self::assertFalse($denied->permits('alice'));
+    }
+
     public function testUnsupportedAbsentOrDeniedAppIsHidden(): void {
-        [$old] = $this->fixture(version: '1.0.4');
+        [$old] = $this->fixture(version: '1.0.5');
         self::assertFalse($old->permits('alice'));
         [$absent] = $this->fixture(nativeAvailable: false);
         self::assertFalse($absent->permits('alice'));

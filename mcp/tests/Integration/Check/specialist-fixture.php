@@ -129,6 +129,84 @@ function verifyExpenseProjectCross(McpClient $client, string $uid): void {
     echo "ExpenseCheck returned exact approved and settled native allocations plus unmapped legacy claim totals by project and currency, gated by current ProjectCheck access.\n";
 }
 
+function verifyExpense104(McpClient $client, string $uid): void {
+    check(Server::get(\OCP\App\IAppManager::class)->getAppVersion('expensecheck') === '1.0.4',
+        'This rehearsal requires the unmodified ExpenseCheck 1.0.4 release.');
+    $totals = 'expensecheck_read_project_expense_totals';
+    $reimbursementTools = ['budgetcheck_link_expense_reimbursement', 'budgetcheck_read_expense_reimbursement_link'];
+    // Grant the hidden tools explicitly so the diagnostic reaches the native gate.
+    $grants = Server::get(ToolGrantsMapper::class);
+    Server::get(PolicyTransaction::class)->runInternal([$uid], static fn () => null, static function () use ($uid, $totals, $reimbursementTools, $grants): bool {
+        foreach ([$totals, ...$reimbursementTools] as $tool) {
+            $grants->set('user', $uid, $tool, 'allow');
+        }
+        return true;
+    });
+    $status = readTool($client, 'mcp_status')['check'];
+    $supported = ['expensecheck_list_own_expenses', 'expensecheck_list_own_receipt_items',
+        'expensecheck_create_own_expense_draft', 'expensecheck_file_own_inbox_receipt'];
+    foreach ($supported as $tool) {
+        check($status['expensecheck'][$tool]['state'] === 'available',
+            $tool . ' is not available on the official package: ' . $status['expensecheck'][$tool]['state']);
+    }
+    check($status['expensecheck'][$totals]['state'] === 'native_extension_required',
+        'Allocation totals diagnostic: ' . $status['expensecheck'][$totals]['state']);
+    foreach ($reimbursementTools as $tool) {
+        check($status['budgetcheck'][$tool]['state'] === 'native_extension_required',
+            $tool . ' diagnostic: ' . $status['budgetcheck'][$tool]['state']);
+    }
+    check(!$client->tool('expensecheck_read_project_expense_totals', ['projectId' => 1])->ok()
+        && !$client->tool('budgetcheck_read_expense_reimbursement_link', ['workspaceId' => 1, 'transactionId' => 1])->ok()
+        && !$client->tool('budgetcheck_link_expense_reimbursement', ['workspaceId' => 1, 'transactionId' => 1, 'claimId' => 1])->ok(),
+        'A direct call bypassed the discovery gates.');
+
+    $draft = writeTool($client, 'expensecheck_create_own_expense_draft', [
+        'title' => 'Synthetic 1.0.4 compatibility draft', 'currency' => 'EUR',
+    ], true)['claim'];
+    $ownerScope = ['claimId' => $draft['id']];
+    $lifecycle = Server::get(\OCA\ExpenseCheck\Service\ClaimLifecycleService::class);
+    $claim = $lifecycle->loadVisible($draft['id'], $uid);
+    $foreign = $lifecycle->createDraft('fixture-party', 'Synthetic private claim', 'EUR');
+    $items = readTool($client, 'expensecheck_list_own_expenses')['items'];
+    check($claim->getUserId() === $uid && $claim->getStatus() === 'draft' && array_column($items, 'id') === [$draft['id']],
+        'Draft replay did not preserve the exact native expense or the list included another user’s claim.');
+
+    $categories = Server::get(\OCA\ExpenseCheck\Service\CategoryService::class);
+    $category = $categories->saveCategory(null, ['code' => 'MCP-COMPAT-104', 'name' => 'Synthetic expense', 'active' => true], $uid);
+    $center = $categories->saveCostCenter(null, ['code' => 'MCP-104-CENTER', 'name' => 'Synthetic cost center', 'active' => true], $uid);
+    $line = Server::get(\OCA\ExpenseCheck\Service\ClaimLineService::class)->addLine($claim, [
+        'line_type' => 'receipt', 'occurred_on' => '2026-03-10', 'category_id' => $category->getId(),
+        'amount' => '25.00', 'reimbursable' => true,
+    ], [['cost_center_id' => $center->getId(), 'amount_minor' => 2500]], $uid);
+    $files = Server::get(\OCA\ExpenseCheck\Service\AttachmentService::class);
+    $receipt = $files->store($uid, null, null, 'inbox', 'synthetic-own.pdf', 'application/pdf', "%PDF-1.4\n%%EOF\n");
+    $foreignReceipt = $files->store('fixture-party', null, null, 'inbox', 'synthetic-foreign.pdf', 'application/pdf', "%PDF-1.4\n%%EOF\n");
+    $list = 'expensecheck_list_own_receipt_items';
+    $file = 'expensecheck_file_own_inbox_receipt';
+    $filing = $ownerScope + ['receiptId' => $receipt->getId(), 'lineId' => $line->getId()];
+    $inbox = readTool($client, $list)['attachments'];
+    check(array_column($inbox, 'id') === [$receipt->getId()]
+        && !$client->tool($list, ['claimId' => $foreign->getId()])->ok()
+        && !$client->tool($file, ['receiptId' => $foreignReceipt->getId()] + $filing)->ok(),
+        'An expense or inbox receipt owned by another user became visible or writable.');
+    $plan = readTool($client, $file, $filing);
+    check(($plan['requiresConfirmation'] ?? false) === true && array_column(readTool($client, $list)['attachments'], 'id') === [$receipt->getId()],
+        'Preparing receipt filing moved the receipt before confirmation.');
+    $confirmed = $filing + ['confirm' => true, 'plan_state' => $plan['plan_state'], 'operation_id' => $plan['operation_id']];
+    $result = readTool($client, $file, $confirmed);
+    $replay = readTool($client, $file, $confirmed);
+    $filed = $result['receipt'];
+    check(($result['operation']['state'] ?? null) === 'succeeded' && ($replay['operation']['replayed'] ?? false) === true
+        && $replay['receipt'] === $filed && $filed['id'] === $receipt->getId() && $filed['lineId'] === $line->getId()
+        && array_column(readTool($client, $list, $ownerScope)['attachments'], 'id') === [$receipt->getId()]
+        && readTool($client, $list)['attachments'] === [],
+        'Filing or replay duplicated the receipt or lost its native line.');
+
+    Server::get(\OCA\Mcp\Access\Grants\GrantPolicy::class)->setGrant($uid, 'files', 'read', false);
+    check(!$client->tool($file, $filing)->ok(), 'Receipt filing bypassed the supplemental Files permission.');
+    echo "Official ExpenseCheck 1.0.4 lists only own expenses and receipts, creates and files once on replay, and enforces the Files and native capability gates.\n";
+}
+
 function verifyScopedPendingWork(McpClient $client, string $uid): void {
     $projectCheckClient = writeTool($client, 'projectcheck_create_customer', ['name' => 'Scoped pending client'])['customer']['id'];
     $crmWorkspace = readTool($client, 'customercheck_list_workspaces')['workspaces'][0]['id'];

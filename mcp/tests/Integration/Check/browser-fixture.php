@@ -2367,7 +2367,7 @@ if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' ||
         'customer-proposals', 'verify-ui-customer-proposals', 'inventory-tracking', 'project-onboarding', 'contract-economic-link',
         'budget-atomic-intake', 'budget-statement-chain', 'seed-statement-chain', 'verify-ui-statement-chain',
         'project-price-report', 'customer-project-link', 'inventory-asset-files', 'seed-asset-files', 'verify-ui-asset-files', 'budget-cash-commitments', 'seed-cash-browser', 'verify-ui-cash-browser', 'procurement-link', 'project-billing-batch', 'accepted-proposal-project',
-        'seed-ui-debt', 'verify-ui-debt', 'verify-upgrade-project', 'commercial-dossier', 'commercial-dossier-base', 'seed-procurement-browser', 'verify-procurement-browser', 'project-profitability', 'project-margin-review', 'transaction-import', 'specialist-maintenance', 'specialist-defect', 'specialist-expense', 'specialist-reimbursement', 'workspace-integrity', 'seed-dossier-upgrade', 'verify-dossier-upgrade', 'invoice-workflow', 'contract-workflow', 'business-audit', 'commercial-dossier-audit', 'seed-dossier-browser', 'verify-dossier-browser'], true)) {
+        'seed-ui-debt', 'verify-ui-debt', 'verify-upgrade-project', 'commercial-dossier', 'commercial-dossier-base', 'seed-procurement-browser', 'verify-procurement-browser', 'project-profitability', 'project-margin-review', 'transaction-import', 'specialist-maintenance', 'specialist-defect', 'specialist-expense', 'specialist-expense-104', 'specialist-reimbursement', 'workspace-integrity', 'seed-dossier-upgrade', 'verify-dossier-upgrade', 'invoice-workflow', 'contract-workflow', 'business-audit', 'commercial-dossier-audit', 'seed-dossier-browser', 'verify-dossier-browser'], true)) {
     $policy->setGlobalEnabled(true);
     $policy->setEligible($uid, true);
     $policy->setGrant($uid, 'files', 'read', true);
@@ -2377,6 +2377,7 @@ if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' ||
         'specialist-maintenance' => ['inventorycheck', 'maintenancecheck'],
         'specialist-defect' => ['defectcheck', 'ticketcheck'],
         'specialist-expense' => ['expensecheck', 'projectcheck'],
+        'specialist-expense-104' => ['expensecheck', 'projectcheck', 'budgetcheck'],
         'specialist-reimbursement' => ['budgetcheck', 'expensecheck'],
         'project-links', 'verify-ui-project-links', 'project-profitability', 'project-margin-review' => ['budgetcheck', 'projectcheck'],
         'contract-economic-link' => ['contractcheck', 'budgetcheck'],
@@ -2403,8 +2404,12 @@ if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' ||
     if ($mode === 'transaction-import') {
         $policy->setGrant($uid, 'budgetcheck', 'edit', true);
     }
-    if ($mode === 'specialist-reimbursement') {
+    if (in_array($mode, ['specialist-reimbursement', 'specialist-expense-104'], true)) {
         $policy->setGrant($uid, 'expensecheck', 'read', true);
+    }
+    if ($mode === 'specialist-expense-104') {
+        $policy->setGrant($uid, 'budgetcheck', 'read', true);
+        $policy->setGrant($uid, 'budgetcheck', 'edit', true);
     }
     if ($mode === 'specialist-maintenance') {
         Server::get(\OCP\IConfig::class)->setAppValue('inventorycheck', 'maint_flange_enabled', '1');
@@ -2776,6 +2781,8 @@ if ($mode === 'seed' || $mode === 'settings' || $mode === 'recurring-history' ||
         verifyReimbursementLink($client, $uid);
     } elseif ($mode === 'specialist-expense') {
         verifyExpenseProjectCross($client, $uid);
+    } elseif ($mode === 'specialist-expense-104') {
+        verifyExpense104($client, $uid);
     } elseif ($mode === 'project-margin-review') {
         verifyReviewedProjectMargin($client);
     } elseif ($mode === 'project-profitability') {
